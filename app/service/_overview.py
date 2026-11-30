@@ -99,7 +99,8 @@ def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> d
             "glossary_version": info.extra.get("glossary_version"), "groups": groups,
             "card_limit": workspace.card_limit(info),
             "review": review,
-            "next_step": _next_step(info, groups, review), "next_key": _next_key(info, groups, review)}
+            "next_step": _next_step(info, groups, review, source_fix),
+            "next_key": _next_key(info, groups, review, source_fix)}
 
 
 _TRANSLATED_CACHE: dict = {}
@@ -142,9 +143,10 @@ def _translated_files(info) -> dict[str, bool]:
         return {}
 
 
-def _next_key(info, groups: list[dict], review: dict | None = None) -> str:
+def _next_key(info, groups: list[dict], review: dict | None = None, source_fix: int | None = None) -> str:
     """다음에 누를 단계 버튼 키 (화면의 ‘다음 할 일’ 버튼). _next_step 문장과 같은 순서로 판단한다.
-    add | regions | extract | glossary | translate | check | compose | results
+    add | regions | extract | review | glossary | translate | check | compose | results
+    source_fix: ② 원문 확인의 ‘고칠 것’ 영역 수. 추출이 끝나도 남았으면 ③ 용어집이 아니라 ② 원문 확인 (None = 못 셈: 예전처럼)
     (③ 용어집은 후보 만들기와 확정을 한 버튼으로, 글자 지우기는 ⑥ 한글 넣기가 먼저 한다)"""
     if not groups or not any(g["files"] for g in groups):
         return "add"
@@ -154,7 +156,9 @@ def _next_key(info, groups: list[dict], review: dict | None = None) -> str:
         if any(f["no_regions"] for g in groups if g.get("per_card") for f in g["files"]):
             return "regions"
         left = [f for g in groups for f in g["files"] if f["extracted"] < f["included"]]
-        return "extract" if left else "glossary"
+        if left:
+            return "extract"
+        return "review" if source_fix else "glossary"
     if info.status == "glossary_review":
         return "glossary"
     if info.status in ("glossary_confirmed", "translating"):
@@ -167,7 +171,7 @@ def _next_key(info, groups: list[dict], review: dict | None = None) -> str:
     return "results"
 
 
-def _next_step(info, groups: list[dict], review: dict | None = None) -> str:
+def _next_step(info, groups: list[dict], review: dict | None = None, source_fix: int | None = None) -> str:
     if not groups or not any(g["files"] for g in groups):
         return "파일을 넣으세요"
     no_regions = [g["name"] for g in groups if not g["has_regions"]]
@@ -179,7 +183,11 @@ def _next_step(info, groups: list[dict], review: dict | None = None) -> str:
         return f"카드마다 영역을 지정하세요 (남은 카드: {', '.join(missing)})"
     left = [f["key"] for g in groups for f in g["files"] if f["extracted"] < f["included"]]
     if info.status == "extracting":
-        return f"글자를 추출하세요 ({len(left)}개 파일 남음)" if left else "‘③ 용어집’으로 용어집을 만드세요"
+        if left:
+            return f"글자를 추출하세요 ({len(left)}개 파일 남음)"
+        if source_fix:
+            return f"‘② 원문 확인’에서 고칠 것 {source_fix}곳을 고치세요"
+        return "‘③ 용어집’으로 용어집을 만드세요"
     if info.status == "glossary_review":
         return "‘③ 용어집’에서 용어 번역을 확인하고 확정하세요"
     if info.status in ("glossary_confirmed", "translating"):

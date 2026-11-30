@@ -101,6 +101,22 @@ def test_overview_and_next_step(tmp_path):
         service.set_pages(fd, [9])
 
 
+def test_next_step_after_extract_goes_to_source_check_when_fix_left():
+    """추출이 끝나도 ② 원문 확인에 ‘고칠 것’이 남았으면 다음 할 일은 ③ 용어집이 아니라 ② 원문 확인."""
+    from types import SimpleNamespace
+
+    from app.service import _overview
+
+    info = SimpleNamespace(status="extracting")
+    groups = [{"name": "g", "has_regions": True, "per_card": False,
+               "files": [{"key": "a", "extracted": 3, "included": 3, "no_regions": []}]}]
+    assert _overview._next_key(info, groups, None, 2) == "review"
+    assert "② 원문 확인" in _overview._next_step(info, groups, None, 2) and "2곳" in _overview._next_step(info, groups, None, 2)
+    for fix in (0, None):  # 고칠 것이 없거나 못 셌으면 예전처럼 ③ 용어집
+        assert _overview._next_key(info, groups, None, fix) == "glossary"
+        assert "③ 용어집" in _overview._next_step(info, groups, None, fix)
+
+
 def test_region_editor_draw_edit_save_keeps_unknown_keys(qapp, tmp_path):
     from app.qt.region_editor import RegionEditor
 
