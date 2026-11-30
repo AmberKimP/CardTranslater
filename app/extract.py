@@ -75,10 +75,13 @@ Rules:
   A line inside the region made only of icons, signs and numbers (e.g. a coin icon followed by +2, written
   [[?]] +2) IS text: keep it as its own line. Skip only decorative art, big stat numbers printed outside the
   region's text (card corners, badges), and small icons above a title.
-- Word formatting: when a word or phrase inside a line looks different from the rest of that line, wrap it:
+- Formatting: wrap text that looks different from the region's ordinary text:
   <b>..</b> bolder, <i>..</i> slanted, <c1>..</c1> a different color (<c2> for a second different color, in
-  order of first appearance on the card). Do not tag a whole line or a whole region: only the words that
-  differ from their line. If nothing differs, use no tags.
+  order of first appearance on the card).
+  Tag words inside a line that differ from the rest of that line, and also tag a whole line that differs
+  from the other lines of the region (e.g. a bold heading line above regular lines: "<b>During this round
+  only...</b>", an italic flavor line). Tag each line separately (open and close the tag on the same line).
+  Do not tag when the whole region looks the same. If nothing differs, use no tags.
 - If the region has no text, return an empty string.
 - Set uncertain=true when any character is hard to read or you are guessing, and say which in note.
   Otherwise uncertain=false and note is an empty string."""
@@ -1132,11 +1135,15 @@ PUNCT_PREFER = {"、": "，", "。": "．"}
 _PUNCT_SAME = {"、": ("，", ","), "。": ("．", ".")}  # 그 부호와 맞서는 것 (반각도 NFKC로 같은 글)
 
 
+FORMAT_TAG_RE = re.compile(r"</?(?:b|i|c\d+)>")  # 읽기가 붙이는 서식 태그 (<b> <i> <c1>)
+
+
 def _agree_norm(s) -> str:
-    """두 읽기를 견줄 글: _norm에 더해 ‘、’=‘，’, ‘。’=‘．’로 본다 (그 차이만 있으면 같게 읽은 것)."""
+    """두 읽기를 견줄 글: _norm에 더해 ‘、’=‘，’, ‘。’=‘．’로 보고 서식 태그는 빼고 본다 (그 차이만 있으면 같게 읽은 것).
+    통째로 굵은 줄에도 태그를 붙이게 한 뒤(1.38.4) 두 모델이 태그만 다르게 붙여 ‘다르게 읽음’이 늘지 않게."""
     if isinstance(s, list):
         s = "\n".join(s)
-    s = s or ""
+    s = FORMAT_TAG_RE.sub("", s or "")  # 서식 태그만 다르면 같게 읽은 것 (글자는 같다. 서식은 첫 읽기를 따른다)
     for a, b in PUNCT_PREFER.items():
         s = s.replace(a, b)
     return _norm(s)

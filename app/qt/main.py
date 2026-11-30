@@ -1218,6 +1218,57 @@ def main(argv: list[str] | None = None) -> int:
     return app.exec()
 
 
+def exit_process(code: int, wait_ms: int = -1) -> None:
+    """main()이 끝난 뒤 프로세스를 끝낸다: 작업 스레드를 기다리고 로그를 비운 뒤, 파이썬의 마무리 정리 없이 바로 끝낸다.
+
+    파이썬이 끝나면서 남은 Qt 객체(창·위젯·스레드 풀)를 아무 순서로 지우다 Qt 안에서 죽었다 (crash.log
+    ‘Fatal Python error: Aborted’ + access violation, 파이썬 줄 없음; 테스트도 모두 통과한 뒤 같은 모양으로 절반쯤 죽음).
+    할 일은 이미 끝났으므로 정리를 건너뛴다. 저장은 쓰는 그 자리에서 끝내고(원자적 쓰기), 지우던 파일은
+    창을 닫을 때 멈추고 기다린다 (MainWindow.closeEvent)."""
+    import logging
+    import os
+
+    from PySide6.QtCore import QThreadPool
+
+    try:  # 남은 작업(뒤에서 다시 읽기 등)은 끝까지 기다린다: 예전에도 Qt가 끝낼 때 스레드 풀을 끝까지 기다렸다
+        QThreadPool.globalInstance().waitForDone(wait_ms)
+    except RuntimeError:  # 이미 지워진 Qt 객체
+        pass
+    try:  # 그래도 남은 작업 프로세스(동시 처리)는 멈춘다: 정리 없이 끝내면 join 없이 남아 다음 실행과 겹칠 수 있다
+        import multiprocessing
+
+        for child in multiprocessing.active_children():
+            child.terminate()
+    except Exception:  # noqa: BLE001 - 끝내는 중
+        pass
+    try:
+        logging.shutdown()
+    except Exception:  # noqa: BLE001 - 끝내는 중
+        pass
+    terminate_now(int(code or 0))
+
+
+def terminate_now(code: int) -> None:
+    """표준 출력을 비우고 프로세스를 바로 끝낸다. Windows는 TerminateProcess: os._exit(ExitProcess)도 DLL마다
+    끝내기 정리(Qt의 전역 C++ 소멸자)를 돌려 그 안에서 죽었다 (화면 테스트를 다 통과한 뒤 3번 중 3번 access violation,
+    faulthandler 위치가 os._exit 줄). 파일은 이미 다 썼고 닫혔다고 보고 부른다."""
+    import os
+
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa: BLE001 - 콘솔 없는 exe
+            pass
+    if sys.platform == "win32":
+        import ctypes
+
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.TerminateProcess.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+        k32.TerminateProcess(k32.GetCurrentProcess(), code & 0xFFFFFFFF)
+    os._exit(code)
+
+
 def _start_log() -> None:
     """동작 로그 시작 (도움말 > 로그 묶어서 저장). 로그를 못 열어도 프로그램은 계속 쓴다."""
     try:

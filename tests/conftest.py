@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -23,11 +24,27 @@ def pytest_sessionstart(session):
 
 
 def pytest_sessionfinish(session, exitstatus):
+    session.config._ct_session = session
     before = getattr(session.config, "_real_user_files", {})
     changed = [str(p) for p, d in before.items() if _digest(p) != d]
     if changed:
         session.exitstatus = 1
         print("\n[conftest] 테스트가 실제 사용자 파일을 바꿨습니다: " + ", ".join(changed))
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_unconfigure(config):
+    """Qt 화면 테스트를 돌렸으면 파이썬 마무리 정리 없이 끝낸다 (결과·요약·캐시는 이미 다 썼다).
+    다 통과해도 파이썬이 남은 Qt 객체를 아무 순서로 지우다 절반쯤 죽어(0xC0000409, ‘Fatal Python error: Aborted’)
+    release.py가 테스트 실패로 멈췄다. os._exit도 Qt의 전역 소멸자를 돌려 죽으므로 TerminateProcess로 끝낸다
+    (app.qt.main.terminate_now: 앱도 같은 방법으로 끝낸다).
+    CT_PYTEST_FULL_TEARDOWN=1이면 예전처럼 정리한다 (끝날 때 죽는지 볼 때)."""
+    session = getattr(config, "_ct_session", None)
+    if session is None or "PySide6.QtWidgets" not in sys.modules or os.environ.get("CT_PYTEST_FULL_TEARDOWN"):
+        return
+    from app.qt.main import terminate_now
+
+    terminate_now(int(session.exitstatus))
 
 
 @pytest.fixture(autouse=True)

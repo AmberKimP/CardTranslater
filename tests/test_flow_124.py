@@ -347,3 +347,15 @@ def test_punct_parens_and_spacing_follow_precise_reading():
     assert [compare_unit(u) for u in ("、", "，", ",", "（", " ", "\n", "[[?]]")] == [",", ",", ",", "(", None, None,
                                                                                     "[[?]]"]
 
+
+
+def test_agree_norm_ignores_format_tags_and_prefer_punct_keeps_first_reading_tags():
+    """통째로 굵은 줄에도 태그를 붙이게 한 뒤(1.38.4): 두 읽기가 서식 태그만 다르면 같게 읽은 것. 원문은 첫 읽기(태그 포함)."""
+    from app.extract import SYSTEM_PROMPT, _agree_norm, prefer_punct
+
+    a = "<b>During this round only...</b>\nBefore Heroes choose"
+    b = "During this round only...\nBefore Heroes choose"
+    assert _agree_norm(a) == _agree_norm(b)
+    assert _agree_norm("a<c1>b</c1>、") == _agree_norm("ab，")
+    assert prefer_punct(a, b) == a
+    assert "whole line" in SYSTEM_PROMPT and "Do not tag a whole line" not in SYSTEM_PROMPT
