@@ -840,3 +840,24 @@ def test_cut_sheet_touching_marks_equal_size_as_touching(monkeypatch):
                               junctions=junctions)
         images._apply_equal_size(rgb, cut)
     assert seen == [True, False, False]  # 틈을 찾았거나 같은 간격으로 나눈 시트는 예전처럼 넓게 찾는다
+
+
+def test_cut_sheet_cards_touching_edges_with_margin_on_one_side(tmp_path):
+    """카드가 위·왼쪽·아래 끝에 닿고 오른쪽에만 흰 여백 (치언 시트): 여백은 카드로 자르지 않는다.
+    (네 변 중앙값을 바탕으로 보면 카드도 종이도 아닌 색이 되어 그림 전체를 4열로 나눴다)"""
+    cols, rows, cw, ch, margin = 4, 4, 380, 590, 270
+    rng = np.random.default_rng(0)
+    a = np.full((rows * ch, cols * cw + margin, 3), 255, np.uint8)
+    for r in range(rows):
+        for c in range(cols):
+            base = np.array([90 + 25 * ((r + c) % 3), 30 + 10 * c, 20 + 10 * r], np.int16)
+            cell = base + rng.integers(-40, 40, (ch, cw, 3))
+            cell[:4], cell[:, :4] = 30, 30  # 카드 사이 어두운 경계 선 (가는 선)
+            a[r * ch:(r + 1) * ch, c * cw:(c + 1) * cw] = np.clip(cell, 0, 255)
+    p = tmp_path / "edge.png"
+    Image.fromarray(a).save(p, dpi=(300, 300))
+    cut = images.cut_sheet(p, cols, rows)
+    assert len(cut.boxes) == cols * rows
+    assert max(b[2] for b in cut.boxes) <= cols * cw + 20  # 흰 여백까지 넓히지 않는다
+    for b in cut.boxes:
+        assert abs((b[2] - b[0]) - cw) <= cw * 0.05

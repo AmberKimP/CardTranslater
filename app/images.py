@@ -115,11 +115,35 @@ def image_dpi(path: Path | str) -> float:
     return v if 72 <= v <= 2400 else DEFAULT_DPI  # 72 미만·비정상 값은 사진 기본값일 때가 많다
 
 
+BG_MATCH_PX = 30  # 그림 네 변의 픽셀이 바탕색(중앙값)과 이만큼 안이면 바탕과 같은 색
+BG_MATCH_MIN = 0.5  # 네 변의 이만큼도 중앙값과 같지 않으면 중앙값은 바탕이 아니다 (카드가 일부 변에 닿음)
+BG_SIDE_SPREAD = 25  # 그때 바탕으로 볼 변: 픽셀 90%가 그 변의 중앙값과 이만큼 안 (고른 여백)
+BG_SIDE_DEPTH = 0.015  # 그 변에서 안쪽으로 볼 띠 두께 (그림 긴 변 대비)
+
+
 def _content_mask(rgb: np.ndarray) -> np.ndarray:
     """배경(가장자리 색)과 다른 픽셀."""
-    border = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]]).astype(np.float32)
+    sides = [rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]]
+    border = np.concatenate(sides).astype(np.float32)
     bg = np.median(border, axis=0)
     dist_border = np.abs(border - bg).max(axis=1)
+    if float((dist_border <= BG_MATCH_PX).mean()) < BG_MATCH_MIN:
+        # 네 변의 중앙값이 바탕이 아니다: 카드가 그림 끝까지 닿아 바탕(여백)은 일부 변에만 있다
+        # (치언 시트: 위·왼쪽·아래는 카드, 오른쪽만 흰 종이 → 중앙값은 카드도 종이도 아닌 갈색).
+        # 가장 고른 변의 색을 바탕으로 본다 (그런 변이 없으면 예전 그대로).
+        # 변 한 줄이 아니라 안쪽으로 조금 들어간 띠까지 본다: 카드 끝의 가는 테두리 선도 한 줄로는 고르다
+        d_ = max(1, int(BG_SIDE_DEPTH * max(rgb.shape[:2])))
+        bands = [rgb[:d_], rgb[-d_:], rgb[:, :d_], rgb[:, -d_:]]
+        best = None
+        for s in bands:
+            s = s.reshape(-1, s.shape[-1])[::7].astype(np.float32)
+            med = np.median(s, axis=0)
+            d = np.abs(s - med).max(axis=1)
+            spread = float(np.percentile(d, 90))
+            if spread <= BG_SIDE_SPREAD and (best is None or spread < best[0]):
+                best = (spread, med, d)
+        if best is not None:
+            bg, dist_border = best[1], best[2]
     # 바탕의 잡음(스캔·JPG)보다 확실히 다르면 카드. 흰 테두리 카드(255)와 회색 바탕(232)처럼 차이가 작아도 가른다
     thr = float(np.clip(np.percentile(dist_border, 98) * 1.5, 12, 40))
     return np.abs(rgb.astype(np.float32) - bg).max(axis=2) > thr
