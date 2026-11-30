@@ -38,6 +38,7 @@ class SheetCut:
     warnings: list[str] = field(default_factory=list)
     frame: int = 0  # 여러 쪽 TIFF의 몇 번째 쪽
     junctions: bool = False  # 틈이 안 보여 네 카드가 만나는 점으로 잘랐다 (붙은 배열)
+    stars: bool = False  # 붙은 카드의 네 귀 사이 별을 모두 찾아 그 점으로 잘랐다 (카드 크기를 같게 맞추지 않는다)
 
     def layout(self) -> dict:
         """file.json에 남길 배치 (결과를 원래 시트로 다시 합칠 때 쓴다)."""
@@ -123,6 +124,12 @@ BG_SIDE_DEPTH = 0.015  # 그 변에서 안쪽으로 볼 띠 두께 (그림 긴 �
 
 def _content_mask(rgb: np.ndarray) -> np.ndarray:
     """배경(가장자리 색)과 다른 픽셀."""
+    bg, thr = _background(rgb)
+    return np.abs(rgb.astype(np.float32) - bg).max(axis=2) > thr
+
+
+def _background(rgb: np.ndarray) -> tuple[np.ndarray, float]:
+    """바탕색(가장자리 색)과, 그 색과 이만큼 넘게 다르면 바탕이 아니라고 볼 차이."""
     sides = [rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]]
     border = np.concatenate(sides).astype(np.float32)
     bg = np.median(border, axis=0)
@@ -146,7 +153,7 @@ def _content_mask(rgb: np.ndarray) -> np.ndarray:
             bg, dist_border = best[1], best[2]
     # 바탕의 잡음(스캔·JPG)보다 확실히 다르면 카드. 흰 테두리 카드(255)와 회색 바탕(232)처럼 차이가 작아도 가른다
     thr = float(np.clip(np.percentile(dist_border, 98) * 1.5, 12, 40))
-    return np.abs(rgb.astype(np.float32) - bg).max(axis=2) > thr
+    return bg, thr
 
 
 def _cut_positions(profile: np.ndarray, n: int, lo: int, hi: int) -> tuple[list[tuple[int, int]], bool]:
@@ -266,6 +273,96 @@ def _junction(rgb: np.ndarray, cx: int, cy: int, rx: int, ry: int) -> tuple[floa
     gx = xa + int(np.argmax(cols[xa:xb])) if xb > xa and cols[xa:xb].max() > 0 else cx_
     gy = ya + int(np.argmax(rows[ya:yb])) if yb > ya and rows[ya:yb].max() > 0 else cy_
     return x0 + float(gx), y0 + float(gy)
+
+
+STAR_SEARCH = 0.12  # 네 귀 사이 별을 찾는 범위: 칸 크기의 ±12% (별 모양은 뚜렷해 넓게 찾아도 다른 것을 잡지 않는다)
+STAR_MIN = 0.025  # 별 크기: 칸 크기(짧은 쪽)의 이만큼 이상
+STAR_MAX = 0.25  # 이만큼 이하
+STAR_BG_DIFF = 60  # 별(바탕)로 볼 색 차이: 바탕색과 이만큼 안
+STAR_SEAM_TOL = 0.05  # 같은 경계 위의 별끼리 이만큼(칸 크기 대비) 안에 있어야 믿는다 (카드가 조금 비뚤게 놓인 정도)
+STAR_CELL_TOL = 0.10  # 별로 자른 칸 크기가 중앙값에서 이만큼 안이어야 믿는다
+
+
+def _star(rgb: np.ndarray, cx: int, cy: int, rx: int, ry: int, bg: np.ndarray, thr: float, cell: float
+          ) -> tuple[float, float] | None:
+    """(cx, cy) 근처에서 붙어 놓인 네 카드의 둥근 귀 사이로 보이는 바탕(별 모양)의 가운데. 못 찾으면 None.
+
+    별: 바탕색이고, 상자의 네 구석은 비었고(카드 귀), 가운데 가로·세로줄은 거의 끝까지 바탕(카드 사이 경계의 끝).
+    카드 안의 글자·그림은 바탕색이어도 이 모양이 아니다."""
+    import cv2
+
+    H, W = rgb.shape[:2]
+    x0, x1, y0, y1 = max(0, cx - rx), min(W, cx + rx), max(0, cy - ry), min(H, cy + ry)
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return None
+    win = rgb[y0:y1, x0:x1, :3].astype(np.float32)
+    # 별은 카드 귀와 대비가 크다: 바탕 잡음 기준(thr)보다 넉넉히 잡아 흐린(JPG·확대) 끝도 넣고, 작은 구멍은 메운다
+    m = (np.abs(win - bg).max(axis=2) <= max(thr, STAR_BG_DIFF)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, lab, st, _c = cv2.connectedComponentsWithStats(m, connectivity=8)
+    lo, hi = max(6.0, STAR_MIN * cell), STAR_MAX * cell
+    best, best_d = None, None
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in st[i])
+        if not (lo <= w <= hi and lo <= h <= hi) or max(w, h) > 2 * min(w, h):
+            continue
+        if x == 0 or y == 0 or x + w >= x1 - x0 or y + h >= y1 - y0:  # 창에 잘린 덩이는 모양을 알 수 없다
+            continue
+        blob = lab[y:y + h, x:x + w] == i
+        if area > 0.6 * w * h:  # 꽉 찬 덩이 (카드 안 흰 칸)
+            continue
+        qw, qh = max(1, w // 4), max(1, h // 4)
+        corners = [blob[:qh, :qw], blob[:qh, -qw:], blob[-qh:, :qw], blob[-qh:, -qw:]]
+        if max(float(c.mean()) for c in corners) > 0.15:
+            continue
+        mid_r = blob[max(0, h // 2 - 1):h // 2 + 2].any(axis=0).mean()
+        mid_c = blob[:, max(0, w // 2 - 1):w // 2 + 2].any(axis=1).mean()
+        if mid_r < 0.6 or mid_c < 0.6:
+            continue
+        sx, sy = x0 + x + w / 2.0, y0 + y + h / 2.0
+        d = float(np.hypot(sx - cx, sy - cy))
+        if best_d is None or d < best_d:
+            best, best_d = (sx, sy), d
+    return best
+
+
+def _star_cuts(rgb: np.ndarray, xs_: list[int], ys_: list[int], cols: int, rows: int
+               ) -> tuple[list[list[int]], list[list[int]]] | None:
+    """붙어 놓인 카드의 네 귀 사이 별을 안쪽 만나는 점마다 모두 찾으면 그 점으로 자른다 (vx[행][경계], hy[열][경계]).
+    카드 크기를 같게 맞추지 않는다: 스캔이 늘어나 줄마다 카드 높이가 다른 시트(치언: 570·592·611·627px)도 맞게 자른다.
+    하나라도 못 찾거나 별끼리 어긋나면 None (예전 방식으로)."""
+    if cols * rows <= 1 or min(cols, rows) < 2:
+        return None
+    cw = (xs_[-1] - xs_[0]) / cols
+    ch = (ys_[-1] - ys_[0]) / rows
+    bg, thr = _background(rgb)
+    rx, ry = int(cw * STAR_SEARCH) + 4, int(ch * STAR_SEARCH) + 4
+    J = {}
+    for c in range(1, cols):
+        for r in range(1, rows):
+            p = _star(rgb, round(xs_[0] + cw * c), round(ys_[0] + ch * r), rx, ry, bg, thr, min(cw, ch))
+            if p is None:
+                return None
+            J[(c, r)] = p
+    for c in range(1, cols):
+        xs = [J[(c, r)][0] for r in range(1, rows)]
+        if max(xs) - min(xs) > STAR_SEAM_TOL * cw:
+            return None
+    for r in range(1, rows):
+        ys = [J[(c, r)][1] for c in range(1, cols)]
+        if max(ys) - min(ys) > STAR_SEAM_TOL * ch:
+            return None
+    vx = [[xs_[0]] + [round(np.mean([J[(c, rr)][0] for rr in (r, r + 1) if (c, rr) in J])) for c in range(1, cols)]
+          + [xs_[-1]] for r in range(rows)]
+    hy = [[ys_[0]] + [round(np.mean([J[(cc, r)][1] for cc in (c, c + 1) if (cc, r) in J])) for r in range(1, rows)]
+          + [ys_[-1]] for c in range(cols)]
+    ws = [row[i + 1] - row[i] for row in vx for i in range(cols)]
+    hs = [col[i + 1] - col[i] for col in hy for i in range(rows)]
+    for v in (ws, hs):
+        med = float(np.median(v))
+        if any(abs(x - med) > STAR_CELL_TOL * med for x in v):
+            return None
+    return vx, hy
 
 
 def _refine_cuts(rgb: np.ndarray, xs_: list[int], ys_: list[int], cols: int, rows: int
@@ -479,6 +576,8 @@ def _apply_equal_size(rgb: np.ndarray, cut: SheetCut) -> None:
     hs = [b[3] - b[1] for b in inner]
     spread = max((max(ws) - min(ws)) / max(1.0, float(np.median(ws))), (max(hs) - min(hs)) / max(1.0, float(np.median(hs))))
     if cut.gutters_found and spread <= EQUAL_SIZE_SPREAD:  # 틈이 보이고 크기도 고르다: 그대로
+        return
+    if cut.stars:  # 네 귀 사이 별로 자른 경계는 실제 카드 경계다 (줄마다 카드 높이가 달라도 그대로)
         return
     # 틈이 안 보여 네 카드가 만나는 점으로 자른 경계는 실제 카드 경계다: 경계 자리는 조금만 옮긴다.
     # (붙은 카드는 끝 선이 거의 없어, 넓게 찾으면 카드 안 글상자 테두리처럼 긴 밝은·어두운 선을 끝 선으로 잡는다 — 공주와 기사 시트)
@@ -982,8 +1081,14 @@ def _cut_grid(rgb: np.ndarray, cols: int, rows: int, cut: SheetCut) -> None:
     else:
         # 틈이 안 보이는 배열(카드가 붙었거나 틈이 아주 좁음): 카드가 반듯하게 놓이지 않아 줄·열마다 경계가
         # 조금씩 다르다. 네 카드가 만나는 점을 찾아 이웃 카드 사이마다 따로 자른다
-        vx, hy, moved, missing = _refine_cuts(rgb, xs_, ys_, cols, rows)
         cut.junctions = True
+        star = _star_cuts(rgb, xs_, ys_, cols, rows)
+        if star is not None:
+            vx, hy = star
+            moved, missing = 0, 0
+            cut.stars = True
+        else:
+            vx, hy, moved, missing = _refine_cuts(rgb, xs_, ys_, cols, rows)
         if missing:
             cut.warnings.append(f"카드 사이 경계를 찾지 못한 {missing}곳은 같은 간격으로 나눴습니다 (미리 보기로 확인하세요)")
         if moved:

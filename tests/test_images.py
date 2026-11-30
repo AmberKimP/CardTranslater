@@ -861,3 +861,31 @@ def test_cut_sheet_cards_touching_edges_with_margin_on_one_side(tmp_path):
     assert max(b[2] for b in cut.boxes) <= cols * cw + 20  # 흰 여백까지 넓히지 않는다
     for b in cut.boxes:
         assert abs((b[2] - b[0]) - cw) <= cw * 0.05
+
+
+def test_cut_sheet_touching_rounded_cards_uneven_rows_cut_at_stars(tmp_path):
+    """붙어 놓인 둥근 귀 카드 사이 별(바탕)을 모두 찾으면 그 점으로 자른다: 스캔이 늘어나 줄마다 카드 높이가
+    다른 시트(치언)도 위아래가 맞는다 (같은 크기로 맞추면 아래 줄이 작게 잘렸다)."""
+    cols, cw, margin = 4, 380, 270
+    heights = [570, 592, 611, 627]
+    rng = np.random.default_rng(1)
+    H = sum(heights)
+    im = Image.new("RGB", (cols * cw + margin, H), (254, 254, 254))
+    d = ImageDraw.Draw(im)
+    y = 0
+    for r, h in enumerate(heights):
+        for c in range(cols):
+            d.rounded_rectangle([c * cw, y, (c + 1) * cw - 1, y + h - 1], radius=22,
+                                fill=tuple(int(v) for v in rng.integers(20, 120, 3)))
+        y += h
+    a = np.asarray(im).astype(np.int16)
+    a = np.clip(a + rng.integers(-6, 6, a.shape), 0, 255).astype(np.uint8)
+    p = tmp_path / "uneven.png"
+    Image.fromarray(a).save(p, dpi=(300, 300))
+    cut = images.cut_sheet(p, cols, 4)
+    assert cut.stars
+    tops = np.cumsum([0] + heights)
+    for i, b in enumerate(cut.boxes):
+        r, c = divmod(i, cols)
+        assert abs(b[1] - tops[r]) <= 4 and abs(b[3] - tops[r + 1]) <= 4, (i, b)
+        assert abs(b[0] - c * cw) <= 4, (i, b)
