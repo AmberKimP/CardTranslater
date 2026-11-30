@@ -94,7 +94,9 @@ class TextStyle:
     rotate: int = 0
     pivot: tuple | None = None
     respect_manual: bool = True
-    join_two: bool = True  # 딱 두 줄로 된 문장이 같은 크기로 한 줄에 들어가면 한 줄로
+    # 딱 두 줄로 된 문장이 같은 크기로 한 줄에 들어가면 한 줄로. 기본은 끔: 번역 칸의 줄바꿈 그대로 (T2 2쪽에서
+    # ‘…주요 구역이 / 연결되어 있다.’가 한 줄로 이어져 결과 보기의 번역 칸과 달랐다). 영역 서식 "join_two": true로 켠다
+    join_two: bool = False
 
     @classmethod
     def from_region_style(cls, style: dict, base_dir: str | Path = ROOT, **overrides) -> "TextStyle":

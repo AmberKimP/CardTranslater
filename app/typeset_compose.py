@@ -24,7 +24,7 @@ import pymupdf
 from app import report
 from app.icons import style_for_compose as icon_style_for
 from app.project import ensure_not_source, load_project, parse_page_spec, sha256_file
-from app.erase_text import is_icon_line
+from app.erase_text import is_icon_line, split_bold_lines
 from app.typeset_layout import (STATUS_OVERFLOW, STATUS_TAG_MISMATCH, check_tags, close_tags_per_line, join_lines_at,
                                  min_size_rule, parse_markup, strip_tags, two_line_sentences, wrap_sentence_fonts)
 from app.font_files import resolve as resolve_font
@@ -1170,6 +1170,8 @@ def _layout_good_lines(layout: dict, source_text: str | None) -> list[dict] | No
         return None
     # 아이콘 자리에서 잰 색은 <cN> 색이 아니다 (돌리기 전 페이지 좌표에서 아이콘 상자와 견준다)
     good = [{**ln, "accents": text_accents(ln, layout.get("icons") or [])} for ln in good]
+    # 굵기를 다시 고른다: 지운 뒤에 고친 판단(획 두께로 굵은 줄 가리기)을 다시 지우지 않은 카드에도 쓴다
+    split_bold_lines(good)
     src_of = _source_lines_for(good, source_text)
     good = order_tag_accents(swap_line_accents(good, src_of), src_of)
     if src_of:  # 줄마다 원문 (문장 묶음의 왼쪽 시작점을 잴 때 괄호로 시작하는 줄을 가린다)
@@ -1314,8 +1316,9 @@ def _paragraph(ctx: _LayoutCtx, src: list[dict], sec: dict):
 
 def _join_two(ctx: _LayoutCtx, src: list[dict], sec: dict, kos: list[str]):
     """딱 두 줄로 된 문장이 원래 크기로 한 줄에 들어가면 한 줄로 이은 (줄 목록, 칸, 서식, 위). 못 하면 None.
-    한 묶음의 줄이 모두 같은 모양(색·크기·굵기)이고 아이콘만 남긴 줄이 없을 때만 한다."""
-    if (ctx.icon_lines_out or len(src) < 2 or (ctx.style_d.get("align") or "") == "original"
+    한 묶음의 줄이 모두 같은 모양(색·크기·굵기)이고 아이콘만 남긴 줄이 없을 때만 한다.
+    영역 서식에 "join_two": true일 때만 (기본은 번역 칸의 줄바꿈 그대로: TextStyle.join_two)."""
+    if (not ctx.style_d.get("join_two") or ctx.icon_lines_out or len(src) < 2 or (ctx.style_d.get("align") or "") == "original"
             or any(ln.get("keep") for ln in src)
             or len({ln["_g"] for ln in src}) > 1 or len({bool(ln.get("bold")) for ln in src}) > 1):
         return None

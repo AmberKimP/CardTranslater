@@ -285,10 +285,12 @@ def _plain_lines(*ys, bold=False):
 
 
 def test_compose_layout_joins_two_line_sentence_into_one_line():
-    """원문 두 줄이 한 문장이고 한글이 한 줄에 들어가면 한 줄로 (첫 줄 자리에서, 다음 문장은 바로 아래 줄로)."""
+    """영역 서식 join_two를 켜면: 원문 두 줄이 한 문장이고 한글이 한 줄에 들어가면 한 줄로 (첫 줄 자리에서, 다음 문장은
+    바로 아래 줄로). 기본(끔)은 번역의 줄바꿈 그대로."""
     doc = pymupdf.open()
     page = doc.new_page(width=180, height=110)
-    rec = compose_layout_region(page, (10, 10, 170, 100), "카드를\n한 장 뽑는다.\n버린다.", {}, _plain_lines(20, 32, 44))
+    rec = compose_layout_region(page, (10, 10, 170, 100), "카드를\n한 장 뽑는다.\n버린다.", {"join_two": True},
+                                _plain_lines(20, 32, 44))
     assert rec["line_modes"] == ["joined"] and rec["lines"] == ["카드를 한 장 뽑는다.", "버린다."]
     b = rec["line_boxes_pt"]
     assert abs((b[0][1] + b[0][3]) / 2 - 24) < 2.5 and abs((b[1][1] + b[1][3]) / 2 - 36) < 2.5
@@ -298,6 +300,10 @@ def test_compose_layout_joins_two_line_sentence_into_one_line():
 def test_compose_layout_keeps_lines_when_not_two_line_sentence_or_too_long():
     doc = pymupdf.open()
     lay = _plain_lines(20, 32, 44)
+    # 기본: 두 줄 문장이 한 줄에 들어가도 번역의 줄바꿈 그대로 (결과 보기 번역 칸과 같게)
+    rec = compose_layout_region(doc.new_page(width=180, height=110), (10, 10, 170, 100),
+                                "카드를\n한 장 뽑는다.\n버린다.", {}, lay)
+    assert rec["line_modes"] == ["slot"] * 3
     # 세 줄 문장: 그대로
     rec = compose_layout_region(doc.new_page(width=180, height=110), (10, 10, 170, 100),
                                 "카드를\n한 장\n뽑는다.", {}, lay)
@@ -310,7 +316,7 @@ def test_compose_layout_keeps_lines_when_not_two_line_sentence_or_too_long():
     mixed = _plain_lines(20, 32, 44)
     mixed["lines"][1]["bold"] = True
     rec = compose_layout_region(doc.new_page(width=180, height=110), (10, 10, 170, 100),
-                                "카드를\n한 장 뽑는다.\n버린다.", {}, mixed)
+                                "카드를\n한 장 뽑는다.\n버린다.", {"join_two": True}, mixed)
     assert rec["line_modes"] == ["slot"] * 3
 
 

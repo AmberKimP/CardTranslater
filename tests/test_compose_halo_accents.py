@@ -109,7 +109,7 @@ def test_join_two_rejected_when_joined_sentence_wraps_again():
     page = doc.new_page(width=180, height=110)
     lay = {"lines": [_ln(20), _ln(32)], "dividers_pt": []}
     ko = "민심 보드에 있는 자신의 나무 큐브의\n두 배만큼 구슬을 얻는다."
-    rec = compose_layout_region(page, (10, 10, 170, 100), ko, {}, lay)
+    rec = compose_layout_region(page, (10, 10, 170, 100), ko, {"join_two": True}, lay)
     assert rec["line_modes"] == ["slot", "slot"]
     assert rec["lines"] == ["민심 보드에 있는 자신의 나무 큐브의", "두 배만큼 구슬을 얻는다."]
     assert not rec["warnings"]

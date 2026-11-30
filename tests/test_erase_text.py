@@ -332,6 +332,31 @@ def test_even_bold_small_text_lines_share_one_weight():
     assert all(x["bold"] for x in lines)
 
 
+def test_even_bold_splits_by_stroke_thickness_when_line_heights_differ():
+    """T2 2쪽 본문2: 짧은 줄은 글자 높이가 작게 재져 굵기(획/높이)가 커 보통 줄이 굵게 잡혔다. 획 두께로 가른다."""
+    from app.erase_text import _even_bold as even_bold, split_bold_lines
+
+    rows = [(0.184, 4.8), (0.120, 4.56), (0.138, 4.32), (0.186, 4.8), (0.134, 4.32), (0.162, 3.6)]
+    lines = [{"weight": w, "glyph_h_pt": g, "bold": w >= 0.13, "stroke_color": None} for w, g in rows]
+    even_bold(lines, gh_key="glyph_h_pt")
+    assert [x["bold"] for x in lines] == [True, False, False, True, False, False]
+    split_bold_lines(lines)  # 다시 불러도 같다 (한글 넣기가 메타 줄로 다시 고른다)
+    assert [x["bold"] for x in lines] == [True, False, False, True, False, False]
+    # 크기가 다른 줄이 섞이면(작은 글씨는 굵기를 크게 잰다) 줄마다 잰 값 그대로
+    mixed = [{"weight": w, "glyph_h": g, "bold": w >= 0.13, "stroke_color": None}
+             for w, g in [(0.16, 10.0), (0.137, 4.0), (0.193, 10.0), (0.19, 4.0)]]
+    even_bold(mixed)
+    assert all(x["bold"] for x in mixed)
+    # 가는 글꼴의 보통 줄: 한 줄만 획이 1.25배여도 굵은 글자 두께가 아니면 가르지 않는다
+    thin = [{"weight": w, "glyph_h": 10.0, "bold": False, "stroke_color": None} for w in (0.08, 0.081, 0.105)]
+    even_bold(thin)
+    assert not any(x["bold"] for x in thin)
+    # 잉크를 못 잰 줄(굵기 0)이 다른 줄을 모두 굵게 만들지 않는다
+    zero = [{"weight": w, "glyph_h": 10.0, "bold": False, "stroke_color": None} for w in (0.0, 0.1, 0.11)]
+    even_bold(zero)
+    assert not any(x["bold"] for x in zero)
+
+
 def _label_card(band_w=260):
     """넓은 종이 영역 안의 작은 파란 이름표 띠 + 흰 글자 (‘常時効果’ 모양: 띠 폭이 영역의 25%보다 좁다)."""
     img = np.full((400, 1200, 3), (236, 230, 214), np.uint8)

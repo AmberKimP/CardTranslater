@@ -1,8 +1,8 @@
 """영역 지정 창의 ‘미리보기’: 지금 영역을 다른 카드 16장(4×4)에 겹쳐 보여 준다.
 
 - 썸네일 그림은 한 번만 만들어 두고(파일·쪽마다), 영역을 고칠 때는 사각형·주의 표시만 다시 그린다.
-- 주의: 영역 안의 줄이 밝은 줄과 어두운 줄로 섞여 있으면(적은 쪽이 WARN_SHARE 이상) 그림·테두리가 걸친 것으로 본다.
-  글자 상자가 밝든 어둡든 상자 전체가 한 가지면 주의가 아니다.
+- 주의: 영역 안 줄의 바탕(글자를 뺀 밝기)이 상자 바탕과 다른 줄이 WARN_SHARE 이상이면 그림·테두리가 걸친 것으로 본다.
+  글자 상자가 밝든 어둡든 상자 전체가 한 가지면 주의가 아니다. 글자 자체(굵은 큰 제목)는 바탕으로 세지 않는다.
 - 카드를 누르면 신호 open_page(쪽). 오른쪽 메뉴: 이 카드 편집 / 이 카드만 따로 영역 / 공통 영역으로 되돌리기 / 빼기·되살리기.
 - [뺌] 체크·메뉴는 신호 set_excluded(쪽, 뺄지).
 - 자동 정렬: 영역은 카드마다 맞춘 자리로 그려 받는다. ‘정렬 확인 필요’ 카드는 주의처럼 표시하고 ‘정렬 확인 카드만’으로 모아 본다.
@@ -26,7 +26,8 @@ from app.qt.dialogs import grey_note, section_title
 PER_PAGE = 16
 COLS = 4
 WARN_SHARE = 0.2  # 영역 안 줄 가운데 ‘다른 바탕’ 줄이 이만큼 넘으면 주의
-DARK = 150  # 줄의 밝기 가운데값이 이보다 어두우면 어두운 줄
+BG_PCT = 80  # 줄의 바탕 밝기: 어두운 글자면 이 백분위 (글자 획은 어두운 쪽 20% 안), 밝은 글자면 100 - 이 값
+BG_DIFF = 45  # 줄 바탕이 상자 바탕(줄 바탕들의 가운데값)과 이만큼 넘게 다르면 그림·테두리가 걸친 줄
 THUMB_DPI = 40
 REGION_COLORS = [QColor(40, 120, 255), QColor(0, 160, 90), QColor(150, 60, 200), QColor(230, 120, 0),
                  QColor(0, 150, 170), QColor(200, 60, 120)]
@@ -34,15 +35,23 @@ PROTECT_COLOR = QColor(220, 40, 40)
 
 
 def mixed_share(gray: np.ndarray, rect: dict) -> float:
-    """영역(비율 rect) 안 줄 가운데 바탕이 다른 줄의 비율 (밝은 줄과 어두운 줄 중 적은 쪽). gray: 0~255 2차원."""
+    """영역(비율 rect) 안 줄 가운데 바탕이 상자 바탕과 다른 줄의 비율 (최대 0.5). gray: 0~255 2차원.
+
+    줄마다 글자를 뺀 바탕 밝기를 잰다: 밝은 쪽 BG_PCT 백분위(어두운 글자)와 어두운 쪽(밝은 글자) 가운데 다른 줄이 적은 쪽.
+    상자 밝기로 고르면 중간 밝기 명판(T2 제목 ≈150)에서 글자 쪽을 바탕으로 볼 수 있었다.
+    예전에는 줄의 밝기 가운데값을 봐서, 미리보기(40dpi)에서 굵은 큰 제목이 지나가는 줄이 ‘어두운 줄’로 잡혀
+    그림이 없는 제목 영역도 주의가 떴다 (T2 1~3쪽 본문 22~44%)."""
     h, w = gray.shape
     x0, y0 = max(0, int(rect["x"] * w)), max(0, int(rect["y"] * h))
     x1, y1 = min(w, int((rect["x"] + rect["w"]) * w)), min(h, int((rect["y"] + rect["h"]) * h))
     sub = gray[y0:y1, x0:x1]
     if sub.size == 0 or sub.shape[0] < 2:
         return 0.0
-    dark = float((np.median(sub, axis=1) < DARK).mean())
-    return min(dark, 1.0 - dark)
+    best = 1.0
+    for pct in (BG_PCT, 100 - BG_PCT):  # 밝은 쪽·어두운 쪽 가운데 줄마다 고른 쪽이 바탕 (글자 쪽은 줄마다 흔들린다)
+        bg = np.percentile(sub, pct, axis=1)
+        best = min(best, float((np.abs(bg - np.median(bg)) > BG_DIFF).mean()))
+    return min(best, 0.5)
 
 
 class CardThumb(QFrame):

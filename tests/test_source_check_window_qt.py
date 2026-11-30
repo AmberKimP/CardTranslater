@@ -334,6 +334,20 @@ def test_opening_selects_first_problem_card(qapp, tmp_path):
     dlg2.close()
 
 
+def test_opening_picks_problem_mode_only_when_problems_exist(qapp, tmp_path):
+    """2A를 열 때: 문제 카드가 있으면 ‘문제 있는 카드만’, 없으면 ‘전체’ (빈 목록으로 열지 않는다)."""
+    from app.qt.source_check import SourceCheckDialog
+
+    info, fd, dlg = _open(tmp_path, "startmode", pages=2)
+    assert dlg.mode_problem.isChecked() and len(_heads(dlg)) == 2
+    dlg.close()
+    service.stage_icon_names(info.dir, [{"group": _group(info, p), "name": "lily", "ko": "백합"} for p in (1, 2)])
+    assert service.confirm_regions(info.dir, [(fd, 1, "본문"), (fd, 2, "본문")])["state"] == "confirmed"
+    dlg2 = SourceCheckDialog(info.dir, _files(fd))
+    assert dlg2.mode_all.isChecked() and len(_heads(dlg2)) == 2
+    dlg2.close()
+
+
 def test_preview_panel_follows_selection_and_opens_card_view(qapp, tmp_path, monkeypatch):
     """오른쪽 미리 보기 (카드 보기 배치의 일부): 고른 영역의 카드 그림·원문, ‘카드 보기 열기’(Enter)는 더블클릭과 같다."""
     info, fd, dlg = _open(tmp_path, "preview", pages=2)

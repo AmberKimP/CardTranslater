@@ -55,6 +55,8 @@ COLOR_TOL = 45.0  # 같은 색으로 묶는 거리
 BOLD_WEIGHT = 0.13  # 획 두께 / 글자 높이가 이 이상이면 굵은 글자 (줄 하나만 있을 때)
 BOLD_UNIFORM = 0.15  # 굵기가 고른 여러 줄: 가운데 값이 이 이상이어야 모두 굵은 글자 (기울인 작은 보통 글씨가 0.12~0.14)
 BOLD_SPREAD = 0.2  # 줄 굵기의 (최대-최소)/가운데 값이 이보다 작으면 같은 굵기의 줄들로 본다
+BOLD_STROKE_GAP = 1.25  # 굵기가 고르지 않을 때: 획 두께가 이 배 이상 벌어진 틈이 있으면 그 위 무리만 굵은 글자
+BOLD_SAME_SIZE = 0.7  # 그리고 모든 줄 글자 높이가 기준 높이의 이 배 이상일 때만 (크기가 다른 줄이 섞이면 줄마다)
 
 
 def _lum(a: np.ndarray) -> np.ndarray:
@@ -836,12 +838,15 @@ def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -
     return {"lines": lines, "dividers": divs, "box_x": [x0, x1], "cuts": cuts}
 
 
-def _even_bold(lines: list[dict]) -> None:
+def _even_bold(lines: list[dict], gh_key: str = "glyph_h", uniform: bool = True) -> None:
     """줄마다 잰 굵기는 작은 글씨에서 흔들린다 (0.12~0.14): 같은 글씨인 줄 몇 개만 굵은 글자로 잡혀 한글이 줄마다
     굵었다 가늘었다 했다 (1·3·4·5·7·8·9쪽 본문3, 기울인 작은 글씨). 테두리 없는 글 줄끼리 견준다:
     - 굵기가 고르면(차이 BOLD_SPREAD 미만) 모두 같게: 가운데 값이 BOLD_UNIFORM 이상일 때만 굵은 글자.
-    - 고르지 않으면 예전처럼 줄마다 (BOLD_WEIGHT): 크기가 다른 줄이 섞인 영역 (작은 글씨는 굵기를 크게 잰다).
+    - 고르지 않으면: 같은 크기 줄의 획 두께가 두 무리로 갈리면 두꺼운 무리만 굵은 글자 (_split_bold_by_stroke).
+      그 밖에는 예전처럼 줄마다 (BOLD_WEIGHT): 크기가 다른 줄이 섞인 영역 (작은 글씨는 굵기를 크게 잰다).
       굵은 글씨 영역(기본판 캐릭터 4쪽 0.137~0.19)이 가늘게 바뀌지 않게.
+    gh_key: 줄의 글자 높이 키 (지울 때 px ‘glyph_h’, 메타에 쓴 pt ‘glyph_h_pt’). 몇 번 불러도 결과가 같다.
+    uniform=False: 고른 줄은 건드리지 않고 획 두께로 가르기만 (한글 넣기가 이미 지운 카드의 메타 줄에 쓸 때).
     테두리 글자(이름표 띠)는 따로 둔다."""
     body = [ln for ln in lines if not ln.get("stroke_color") and ln.get("weight") is not None]
     if len(body) < 2:
@@ -851,8 +856,43 @@ def _even_bold(lines: list[dict]) -> None:
     if med <= 0:
         return
     if (ws[-1] - ws[0]) / med < BOLD_SPREAD:
-        for ln in body:
-            ln["bold"] = med >= BOLD_UNIFORM
+        if uniform:
+            for ln in body:
+                ln["bold"] = med >= BOLD_UNIFORM
+        return
+    _split_bold_by_stroke(body, gh_key)
+
+
+def split_bold_lines(lines: list[dict], gh_key: str = "glyph_h_pt") -> None:
+    """한글 넣기가 메타의 줄로 굵기를 다시 고를 때 (typeset_compose): 획 두께로 가르기만 한다."""
+    _even_bold(lines, gh_key, uniform=False)
+
+
+def _split_bold_by_stroke(body: list[dict], gh_key: str) -> None:
+    """굵기가 고르지 않은 같은 크기 글 줄: 획 두께(굵기 × 글자 높이)가 두 무리로 뚜렷이 갈리면 두꺼운 무리만 굵은 글자.
+    굵기는 줄의 글자 높이로 나눈 값이라, 높은 획이 적은 짧은 줄(“at round's end.”)은 높이가 작게 재져 보통 글씨가
+    굵게 잡혔다 (T2 1~3쪽 본문2: 보통 줄 0.12~0.16, 굵은 제목 줄 0.18). 획 두께는 보통 0.55~0.61, 굵은 0.86~0.91로
+    깨끗이 갈린다. 크기가 다른 줄이 섞였거나(작은 글씨는 굵기를 크게 잰다) 뚜렷한 틈이 없으면 줄마다 잰 값 그대로."""
+    if any(ln.get(gh_key) is None for ln in body):
+        return
+    ghs = sorted(float(ln[gh_key]) for ln in body)
+    gh_ref = ghs[min(len(ghs) - 1, int(0.75 * len(ghs)))]  # 높은 획이 있는 줄의 높이 (대문자·올림 획)
+    if gh_ref <= 0 or ghs[0] < BOLD_SAME_SIZE * gh_ref:
+        return
+    strokes = sorted((float(ln["weight"]) * float(ln[gh_key]), i) for i, ln in enumerate(body))
+    if strokes[0][0] <= 0:  # 잉크를 못 잰 줄이 있으면 가르지 않는다 (0으로 나눈 틈이 다른 줄을 모두 굵게 만든다)
+        return
+    ratios = [(strokes[k + 1][0] / strokes[k][0], k) for k in range(len(strokes) - 1)]
+    gap, k = max(ratios)
+    if gap < BOLD_STROKE_GAP:
+        return
+    upper = [s for s, _ in strokes[k + 1:]]
+    if upper[len(upper) // 2] / gh_ref < BOLD_WEIGHT:  # 두꺼운 무리도 굵은 글자만큼 두껍지 않다: 가는 글꼴의 잡음
+        return
+    lower = [s for s, _ in strokes[:k + 1]]
+    lower_bold = lower[len(lower) // 2] / gh_ref >= BOLD_UNIFORM
+    for j, (_s, i) in enumerate(strokes):
+        body[i]["bold"] = True if j > k else lower_bold
 
 
 def _center_widest(lines: list[dict], x0: float, x1: float, cuts: list) -> None:

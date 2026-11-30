@@ -356,14 +356,15 @@ def test_two_line_sentence_rules():
 
 def test_fit_joins_two_line_sentence_only_when_it_fits_one_line():
     # "카드를 한 장 뽑는다." = 9글자 + 빈칸 3 = 105: 폭 120이면 한 줄로
-    r = _fit("카드를 한\n장 뽑는다.", 120, 40, 10)
+    r = _fit("카드를 한\n장 뽑는다.", 120, 40, 10, join_two=True)
     assert r.line_texts == ["카드를 한 장 뽑는다."] and r.size == 10 and r.status == []
     # 한 줄 폭을 넘으면 원래 두 줄 그대로 (글자를 줄여 합치지 않는다)
-    r = _fit("카드를 한\n장 뽑는다.", 100, 40, 10)
+    r = _fit("카드를 한\n장 뽑는다.", 100, 40, 10, join_two=True)
     assert r.line_texts == ["카드를 한", "장 뽑는다."] and r.size == 10
     # 세 줄 문장은 줄이지 않는다
-    assert _fit("가나\n다라\n마바.", 200, 60, 10).line_texts == ["가나", "다라", "마바."]
+    assert _fit("가나\n다라\n마바.", 200, 60, 10, join_two=True).line_texts == ["가나", "다라", "마바."]
     # 문장이 끝난 줄바꿈은 그대로, 뒤의 두 줄 문장만 한 줄로
-    assert _fit("끝났다.\n카드를\n뽑는다.", 200, 60, 10).line_texts == ["끝났다.", "카드를 뽑는다."]
-    # 끄면 예전처럼 사람이 넣은 줄 그대로
+    assert _fit("끝났다.\n카드를\n뽑는다.", 200, 60, 10, join_two=True).line_texts == ["끝났다.", "카드를 뽑는다."]
+    # 끄면(기본) 사람이 넣은 줄 그대로
     assert _fit("카드를 한\n장 뽑는다.", 120, 40, 10, join_two=False).line_texts == ["카드를 한", "장 뽑는다."]
+    assert _fit("카드를 한\n장 뽑는다.", 120, 40, 10).line_texts == ["카드를 한", "장 뽑는다."]

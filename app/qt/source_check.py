@@ -109,6 +109,7 @@ class SourceCheckDialog(QDialog):
         self._build_ui()
         self._load_dictionary()
         self.refresh()
+        self._pick_start_mode()
         if not (focus and self.focus_on(focus)):
             self.select_first_problem()
 
@@ -561,6 +562,12 @@ class SourceCheckDialog(QDialog):
         # 쪽 순서만 (문제 카드를 위로 올리지 않는다: 사용자 요청). 처음 열 때 첫 문제 카드를 고른다 (select_first_problem)
         out.sort(key=lambda c: (fidx.get(c["file_dir"], 0), c["page"]))
         return out
+
+    def _pick_start_mode(self):
+        """처음 열 때: 문제 있는 카드가 있으면 ‘문제 있는 카드만’, 없으면 ‘전체’ (빈 목록으로 열지 않게)."""
+        if self.mode_problem.isChecked() and not self._visible:
+            self.mode_all.setChecked(True)
+            self._rebuild_tree()
 
     def select_first_problem(self) -> bool:
         """목록에서 문제 있는 첫 카드를 골라 펼쳐 보인다. 없으면 False (첫 카드를 고른다)."""

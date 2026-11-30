@@ -3091,6 +3091,11 @@ def test_region_preview_warning_measure():
     assert mixed_share(img, whole) >= WARN_SHARE
     assert mixed_share(img, {"x": 0.0, "y": 0.6, "w": 1.0, "h": 0.4}) == 0.0  # 밝은 상자만
     assert mixed_share(img, {"x": 0.0, "y": 0.0, "w": 1.0, "h": 0.45}) == 0.0  # 어두운 상자만 (흰 글자 상자)
+    # 중간 밝기 명판 위 굵은 큰 제목 (T2 본문): 글자가 지나가는 줄은 어둡지만 바탕은 한 가지라 주의 아님
+    plate = np.full((9, 42), 152, np.uint8)
+    plate[3:7, 2:40:3] = 40
+    plate[3:7, 3:40:3] = 40  # 줄의 2/3가 굵은 획
+    assert mixed_share(plate, whole) == 0.0
 
 
 def test_region_override_keeps_empty_and_follows_common_style(qapp, tmp_path):

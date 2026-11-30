@@ -726,6 +726,26 @@ def source_has_no_text(source, has_source: bool) -> bool:
     return has_source and isinstance(source, str) and all(erase_text.is_icon_line(t) for t in source.split("\n"))
 
 
+MISS_ROW_SHARE = 0.8  # 색으로 고른 글자 픽셀이 이만큼 이상 찾은 줄 안에 있고
+MISS_CORE_SHARE = 0.5  # 그림 방식 글자가 그 줄 안 색 글자 픽셀의 이만큼도 안 되면: 굵은 글자를 일부만 잡은 것
+
+
+def _misses_solid_glyphs(pic: PictureText, tm) -> bool:
+    """그림 방식이 굵은 글자의 일부만 잡았나. 거친 무늬 명판 위 굵은 제목(T2 3쪽 ‘Security Checks’: 무늬가 거칠어
+    그림 배경으로 봄)은 색으로 고른 글자(tm.core)가 거의 다 그림 방식이 찾은 줄 안에 있는데, 그림 방식은 가는 획 기준이라
+    굵은 획의 22%만 잡아 글자가 반쯤 남았다. 진짜 그림 배경이면 색으로 고른 픽셀이 줄 밖 그림에 흩어져 있다."""
+    in_rows = np.zeros(tm.core.shape, bool)
+    m = max(1, int(0.3 * pic.glyph_px))
+    for r in pic.rows:
+        x0, y0, x1, y1 = r["box"]
+        in_rows[max(0, y0 - m):y1 + m, max(0, x0 - m):x1 + m] = True
+    total = int(tm.core.sum())
+    inside = int((tm.core & in_rows).sum())
+    if total == 0 or inside < MISS_ROW_SHARE * total:
+        return False
+    return int((pic.core & in_rows).sum()) < MISS_CORE_SHARE * inside
+
+
 def region_text_mask(sub: np.ndarray, region_box: tuple[int, int, int, int], protect: np.ndarray | None, tm,
                      source, has_source: bool):
     """erase_page가 영역 하나에 부른다: (PictureText 또는 None, 쓸 TextMask).
@@ -748,7 +768,7 @@ def region_text_mask(sub: np.ndarray, region_box: tuple[int, int, int, int], pro
             pic = drop_label_rows(pic, len(pic.rows) - n_text)
         if n_text and len(pic.rows) > n_text:  # 그래도 많으면: 원문의 '/' 목록 줄(그림마다 붙은 이름표)로 고른다
             pic = keep_list_rows(pic, [t for t in source.split("\n") if t.strip() and not erase_text.is_icon_line(t)])
-    if pic is None:
+    if pic is None or _misses_solid_glyphs(pic, tm):
         return None, tm
     return pic, erase_text.TextMask(pic.mask.copy(), pic.core.copy(), True, tm.texture, pic.glyph_px,
                                     ["복잡한 그림 배경: 줄지어 선 가는 획을 글자로 봄"], tm.dividers)

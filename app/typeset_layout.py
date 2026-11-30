@@ -596,8 +596,8 @@ class FitParams:
     size_step: float = 0.05
     line_pitch: float | None = None  # start_size에서의 줄 간격(pt). None이면 1.2 x 크기
     respect_manual: bool = True
-    # 사람이 넣은 줄바꿈을 지킬 때도, 딱 두 줄로 된 문장이 같은 크기로 한 줄에 들어가면 한 줄로 넣는다
-    join_two: bool = True
+    # True면 사람이 넣은 줄바꿈을 지킬 때도, 딱 두 줄로 된 문장이 같은 크기로 한 줄에 들어가면 한 줄로 넣는다 (기본 끔)
+    join_two: bool = False
 
     def min_size(self) -> float:
         return min_size_rule(self.start_size, self.min_ratio, self.floor_pt)

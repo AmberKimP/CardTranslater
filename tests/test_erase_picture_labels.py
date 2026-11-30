@@ -135,3 +135,30 @@ def test_no_list_line_leaves_rows_alone():
     img, *_ = _card()
     pic = erase_picture.picture_text_mask(img, BOX, expected_rows=2)
     assert erase_picture.keep_list_rows(pic, ["選択し実行する", "工房 馬車 商館"]) is pic
+
+
+def test_misses_solid_glyphs_falls_back_when_picture_rows_catch_only_part_of_bold_letters():
+    """T2 3쪽 제목: 거친 무늬 명판 위 굵은 글자. 색으로 고른 글자는 거의 다 찾은 줄 안인데 그림 방식은 22%만 잡았다."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from app.erase_picture import PictureText, _misses_solid_glyphs
+
+    h, w = 100, 340
+    color_core = np.zeros((h, w), bool)
+    color_core[50:72, 40:300] = True  # 굵은 글자 줄 (색으로 고름)
+    part = np.zeros((h, w), bool)
+    part[50:72, 40:95] = True  # 그림 방식: 일부만
+    empty = np.zeros((h, w), bool)
+
+    def pic(core):
+        return PictureText(core.copy(), core.copy(), empty, empty, 18.0, -1,
+                           [{"box": (38, 51, 302, 72), "core": core, "under_icon": False}])
+
+    assert _misses_solid_glyphs(pic(part), SimpleNamespace(core=color_core))
+    assert not _misses_solid_glyphs(pic(color_core), SimpleNamespace(core=color_core))
+    # 진짜 그림 배경: 색으로 고른 픽셀이 줄 밖 그림에 흩어져 있으면 그림 방식을 쓴다
+    busy = color_core.copy()
+    busy[0:45, :] = True
+    assert not _misses_solid_glyphs(pic(part), SimpleNamespace(core=busy))
