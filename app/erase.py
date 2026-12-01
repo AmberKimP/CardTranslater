@@ -1022,6 +1022,7 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
     # 그림을 넓게 지우려 할 때만 바꾼다 (단색·무늬 배경과 기존 방식이 잘 맞은 그림 배경은 그대로)
     tr.picture_bg = bool(tm.busy)
     tr.picture_tried = mode == "picture" or (mode == "auto" and tr.picture_bg)
+    choice: list = []  # 기존 방식이 고를 획 방식 결과 (_stroke_choice): 그림 방식을 버릴지 물을 때 잰 것을 다시 쓴다
     if tr.picture_tried:
         # ‘복잡한 그림 배경’ (사람이 골랐거나, 자동인데 배경이 그림): 따로 만든 방식으로 찾고 채운다.
         # 글자 줄을 못 찾으면 아래 기존 방식으로 (자동이면 획 방식, 사람이 골랐으면 색으로 고른 결과)
@@ -1030,19 +1031,23 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
         tr.picture_bg = True
         src0 = (sources or {}).get(name)
         has_src = name in (sources or {})
-        tr.pic, tr.tm = erase_picture.region_text_mask(sub, lb_region, prot, tr.tm, src0, has_src)
+
+        def color_kept() -> bool:
+            """기존 방식으로 가면 색으로 고른 글자를 그대로 쓰나 (획 방식으로 바꾸지 않나)."""
+            if not choice:
+                choice.append(_stroke_choice(tr))
+            alt_, _unnarrow, tm_ = choice[0]
+            return not prefer_picture_mask(tm_, alt_)
+
+        tr.pic, tr.tm = erase_picture.region_text_mask(sub, lb_region, prot, tr.tm, src0, has_src,
+                                                       color_kept=color_kept if mode == "auto" else None)
         tr.no_text = tr.pic is None and erase_picture.source_has_no_text(src0, has_src)
         if tr.pic is not None:
             tr.lb, tr.core, tr.look = lb_region, lb_region, sub
     if tr.picture_bg and tr.pic is None and mode == "auto" and not tr.no_text:
-        alt = picture_text_mask(tr.look, tr.lb, prot, tr.tm.texture)
-        if tr.lb != lb_region and _box_area(tr.lb) < PICTURE_FULL_RECHECK * _box_area(lb_region):
-            # 그림 배경에서는 '글자 상자'로 좁힌 것이 빗나갈 수 있다 (밝은 그림 띠를 상자로 봄): 영역 전체에서
-            # 글자 줄이 뚜렷이 더 잡히면 좁히지 않는다
-            full = picture_text_mask(sub, lb_region, prot, tr.tm.texture)
-            if full is not None and full.core.sum() > PICTURE_UNNARROW * (alt.core.sum() if alt is not None else 0):
-                alt, tr.lb, tr.core, tr.look = full, lb_region, lb_region, sub
-                tr.tm = erase_text.text_mask(tr.look, tr.lb, prot, size_box=lb_region)
+        alt, unnarrow, tm2 = choice[0] if choice else _stroke_choice(tr)
+        if unnarrow:
+            tr.lb, tr.core, tr.look, tr.tm = lb_region, lb_region, sub, tm2
         if prefer_picture_mask(tr.tm, alt):
             alt.texture = tr.tm.texture  # 좁힌 상자를 풀었으면 tm을 다시 쟀으므로 그 값으로
             tr.tm, tr.picture_strokes = alt, True
@@ -1060,6 +1065,22 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
     lay["edge_y"] = [lb[1], lb[3]]  # 영역 위·아래 끝 (끝에 닿은 짧은 조각을 원문에 없는 줄로 먼저 뺀다)
     tr.lay = lay
     return tr
+
+
+def _stroke_choice(tr: _TextRegion) -> tuple:
+    """그림 배경에서 기존 방식이 견줄 획 방식 결과: (획 방식 TextMask 또는 None, 좁힌 상자를 풀까, 그때 쓸 TextMask).
+    tr은 바꾸지 않는다 (그림 방식을 버릴지 정할 때도 미리 물어본다)."""
+    from app import erase_text
+
+    prot, lb_region = tr.prot, tr.lb_region
+    alt = picture_text_mask(tr.look, tr.lb, prot, tr.tm.texture)
+    if tr.lb != lb_region and _box_area(tr.lb) < PICTURE_FULL_RECHECK * _box_area(lb_region):
+        # 그림 배경에서는 '글자 상자'로 좁힌 것이 빗나갈 수 있다 (밝은 그림 띠를 상자로 봄): 영역 전체에서
+        # 글자 줄이 뚜렷이 더 잡히면 좁히지 않는다
+        full = picture_text_mask(tr.sub, lb_region, prot, tr.tm.texture)
+        if full is not None and full.core.sum() > PICTURE_UNNARROW * (alt.core.sum() if alt is not None else 0):
+            return full, True, erase_text.text_mask(tr.sub, lb_region, prot, size_box=lb_region)
+    return alt, False, tr.tm
 
 
 def _text_region_match(tr: _TextRegion, regs_by_name: dict, sources: dict | None, keep_lines: dict | None,

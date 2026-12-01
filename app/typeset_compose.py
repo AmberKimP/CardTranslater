@@ -757,6 +757,42 @@ def measured_icon_scales(layout: dict) -> dict:
     return {k: float(np.median(v)) for k, v in by.items()}
 
 
+BOX_ICON_SCALE_RANGE = (0.8, 4.5)  # 지우기가 크기를 남기지 않은 아이콘을 상자로 잴 때 믿을 범위 (글자 높이 대비).
+# 지우기는 글자 높이의 3배까지만 크기로 남기지만(INLINE_ICON_SCALE_RANGE) 4.5배(그 1.5배)까지는 글 속 아이콘으로 지운다.
+
+
+def box_icon_scales(layout: dict) -> dict:
+    """지우기가 크기(scale)를 남기지 않은 글 속 아이콘의 크기를 그 상자 높이 ÷ 가장 가까운 줄 글자 높이로 잰 것
+    {이름: 배율} (같은 이름이 여럿이면 가운데 값). 두 줄에 걸친 줄 앞 아이콘(SEV_07 2쪽 모자 쓴 사람, 글자 높이의
+    3.5배)은 지우기가 크기를 남기지 않아 사전 기본 크기(1.3)로, 원본의 3분의 1 남짓으로 그려졌다."""
+    lines = [ln for ln in layout.get("lines") or [] if ln.get("glyph_h_pt")]
+    by: dict[str, list[float]] = {}
+    for ic in layout.get("icons") or []:
+        bx = ic.get("bbox_pt")
+        if ic.get("scale") or not bx or not lines:
+            continue
+        cy = (bx[1] + bx[3]) / 2
+        near = [ln for ln in lines
+                if ln["bbox_pt"][1] - ln["glyph_h_pt"] <= cy <= ln["bbox_pt"][3] + ln["glyph_h_pt"]]
+        if not near:
+            continue
+        ln = min(near, key=lambda l_: abs((l_["bbox_pt"][1] + l_["bbox_pt"][3]) / 2 - cy))
+        v = (bx[3] - bx[1]) / ln["glyph_h_pt"]
+        if BOX_ICON_SCALE_RANGE[0] <= v <= BOX_ICON_SCALE_RANGE[1]:
+            by.setdefault(ic["name"], []).append(float(v))
+    return {k: round(float(np.median(v)), 3) for k, v in by.items()}
+
+
+def layout_icon_scales(layout: dict, text: str | None, dict_scales: dict | None = None) -> dict:
+    """줄 자리 배치에 쓸 글 속 아이콘 크기: 지우기가 잰 크기, 못 잰 아이콘은 같은 칸의 잰 크기(가운데 값), 그리고
+    지우기가 크기를 남기지 않았지만 상자가 있는 아이콘은 그 상자로 잰 크기 (box_icon_scales, 다른 아이콘 짐작보다 먼저).
+    상자로 잰 큰 아이콘은 다른 아이콘의 짐작에 섞지 않는다 (줄 앞 큰 아이콘 하나가 글 속 작은 아이콘까지 키우지 않게)."""
+    measured = measured_icon_scales(layout)
+    fit = with_guessed_icon_scales(measured, text, dict_scales)
+    fit.update({k: v for k, v in box_icon_scales(layout).items() if k not in measured})
+    return fit
+
+
 def with_guessed_icon_scales(icon_fit: dict, text: str | None, dict_scales: dict | None = None) -> dict:
     """지우기 때 크기를 재지 못한 글 속 아이콘은 같은 칸에서 잰 다른 아이콘 크기(가운데 값)를 쓴 사본.
     한 카드의 글 속 아이콘은 보통 크기가 같다: 재지 못한 아이콘(가로로 긴 세트 그림 등)만 사전 기본 크기(1.1→1.3)로
@@ -1106,7 +1142,7 @@ def fit_whole_region(page: pymupdf.Page, rect, text: str, style_d: dict, layout:
         pitch = float(np.median(np.diff(tops))) or None
     top = max(rect.y0, min(min(tops), rect.y1 - gh))
     boxes = [pymupdf.Rect(rect.x0, top, rect.x1, rect.y1), rect]  # 원문 첫 줄 위부터, 안 되면 영역 전체
-    icon_fit = with_guessed_icon_scales(measured_icon_scales(layout), text, style_d.get("icon_scales"))
+    icon_fit = layout_icon_scales(layout, text, style_d.get("icon_scales"))
     st = _line_style(style_d, base_dir, ln0, [], None, icon_fit, line_pitch_pt=pitch)
     mode = style_d.get("align") or ""
     if mode in ("left", "center", "right"):
@@ -1211,11 +1247,32 @@ def _prepare_text(text: str, source_text: str | None) -> tuple[list, str]:
     return tag_errors, text
 
 
-def _drop_icon_lines(ko_lines: list[str], lines_all: list[dict], para_starts: set[int] | None):
-    """아이콘만 있는 줄(큰 칼 두 개 등)은 원본 그대로 남겼다: 글 줄 수가 남은 줄 자리와 맞으면 그 줄들은 빼고 넣는다.
+def _icon_only_kept(ko_lines: list[str], lines_all: list[dict], source_text: str | None) -> bool:
+    """번역의 아이콘만 있는 줄이 원문의 아이콘만 있는 줄(지우기가 지우지 않고 원본 그대로 둔다)과 같은 아이콘들이고,
+    원문에서 그 줄을 뺀 글 줄 수가 지우기가 잰 줄 자리 수와 같다 (그 줄은 줄 자리가 없다). 번역이 줄 수를 바꿨어도
+    그 아이콘 줄은 이미 쪽에 그대로 있으니 다시 그리지 않는다 (SEV_07 1쪽: 큰 인물·주먹 그림 아래에 작게 한 번 더 그렸다)."""
+    from collections import Counter
+
+    src = [t for t in (source_text or "").split("\n") if t.strip()]
+    src_icon = [t for t in src if is_icon_line(strip_tags(t))]
+    ko_icon = [t for t in ko_lines if is_icon_line(strip_tags(t))]
+    if not src_icon or not ko_icon or len(src) - len(src_icon) != sum(1 for ln in lines_all if not ln.get("keep")):
+        return False
+
+    def names(lines):
+        return Counter(n for t in lines for n in re.findall(r"\[\[([^\]]+)\]\]", t))
+
+    return bool(names(ko_icon)) and names(ko_icon) == names(src_icon)
+
+
+def _drop_icon_lines(ko_lines: list[str], lines_all: list[dict], para_starts: set[int] | None,
+                     source_text: str | None = None):
+    """아이콘만 있는 줄(큰 칼 두 개 등)은 원본 그대로 남겼다: 글 줄 수가 남은 줄 자리와 맞거나, 원문의 아이콘만 있는
+    줄과 같은 아이콘이고 그 줄에 줄 자리가 없으면(_icon_only_kept) 그 줄들은 빼고 넣는다.
     빼면 (번역 줄, 원문 줄, 문단 시작) 새 값, 아니면 None."""
     ko_text = [t for t in ko_lines if not is_icon_line(strip_tags(t))]
-    if len(ko_text) < len(ko_lines) and len(ko_text) == sum(1 for ln in lines_all if not ln.get("keep")):
+    if len(ko_text) < len(ko_lines) and (len(ko_text) == sum(1 for ln in lines_all if not ln.get("keep"))
+                                         or _icon_only_kept(ko_lines, lines_all, source_text)):
         if para_starts is not None:  # 뺀 아이콘 줄에서 시작하던 문단은 다음 글 줄에서
             kept_idx = [i for i, t in enumerate(ko_lines) if not is_icon_line(strip_tags(t))]
             para_starts = {j for j, i in enumerate(kept_idx)
@@ -1261,19 +1318,152 @@ def _group_style_lines(lines_all: list[dict], secs: list[dict]) -> list[dict]:
     return [{**ln, "color": gid[id(ln)][1], "glyph_h_pt": gid[id(ln)][2], "_g": gid[id(ln)][0]} for ln in lines_all]
 
 
+def whole_line_tags(line: str) -> frozenset:
+    """줄의 보이는 글자 전체를 감싼 서식 태그 (예: ‘<b>…<i>…</i>…</b>’ → {"b"}). 태그가 깨졌거나 없으면 빈 집합.
+    아이콘·공백은 보지 않는다. 글꼴 태그(fN)는 서식이 아니라 빼고 본다."""
+    spans, errs = parse_markup(line or "")
+    if errs:
+        return frozenset()
+    vis = [sp.fmt for sp in spans if re.sub(r"\[\[[^\]]*\]\]|\s", "", sp.text)]
+    if not vis:
+        return frozenset()
+    tags = set()
+    if all(f.bold for f in vis):
+        tags.add("b")
+    if all(f.italic for f in vis):
+        tags.add("i")
+    if vis[0].color_tag and all(f.color_tag == vis[0].color_tag for f in vis):
+        tags.add(vis[0].color_tag)
+    return frozenset(tags)
+
+
+SPLIT_MAX_CELLS = 200_000  # 번역 줄 나누기 DP의 칸 수(묶음 × 줄 × 줄) 상한 (넘으면 예전 규칙 assign_lines)
+
+
+def _tag_want(sec: dict):
+    """묶음 원문 줄(_src) 중 줄 전체 서식이 있는 줄의 수 {서식: 줄 수}."""
+    from collections import Counter
+
+    return Counter(t for ln in sec["lines"] for t in [whole_line_tags(ln.get("_src") or "")] if t)
+
+
+def _ends_sentence(line: str) -> bool:
+    return bool(_SENTENCE_END.search(re.sub(r"<[^>]+>", "", line)))
+
+
+def _src_ends_sentence(sec: dict) -> bool:
+    """묶음 마지막 원문 줄(_src)이 문장 끝인가. 제목처럼 문장 부호 없이 끝나는 묶음(‘Night Phase’)은 번역 줄도
+    문장 끝일 필요가 없다 (그렇지 않으면 아래 본문 문장을 제목 묶음으로 끌어올린다)."""
+    lines = sec.get("lines") or []
+    return bool(lines) and _ends_sentence(lines[-1].get("_src") or "")
+
+
+def _split_score(parts: list[list[str]], secs: list[dict]) -> tuple[int, int, int]:
+    """번역 줄 나눔 하나의 어긋남 (작을수록 좋다, 튜플 차례로 견준다): (줄 전체 서식 수 어긋남, 문장 끝이 아닌 묶음
+    경계 수, 줄 수 차이). 줄 전체 서식: 묶음 안 원문 줄(_src) 중 줄 전체가 <b> 등으로 감싸인 줄의 수와 번역 줄의 그 수
+    (머리 줄 ‘<b>The Master Plan does not advance if...</b>’가 구분선 위 묶음에 있으면 번역의 굵은 머리 줄도 그 묶음으로).
+    문장 끝 경계는 원문 묶음이 문장 끝으로 끝날 때만 센다 (_src_ends_sentence)."""
+    from collections import Counter
+
+    sig = 0
+    for p_, sec in zip(parts, secs):
+        want = _tag_want(sec)
+        got = Counter(t for k in p_ for t in [whole_line_tags(k)] if t)
+        sig += sum(((want - got) + (got - want)).values())
+    ends = sum(1 for p_, sec in zip(parts[:-1], secs) if p_ and _src_ends_sentence(sec) and not _ends_sentence(p_[-1]))
+    dev = sum(abs(len(p_) - len(sec["lines"])) for p_, sec in zip(parts, secs))
+    return sig, ends, dev
+
+
+def split_by_source(ko_lines: list[str], secs: list[dict]) -> tuple[list[list[str]], tuple] | None:
+    """번역 줄을 묶음마다 이어진 덩어리로 나누는 가장 잘 맞는 방법과 그 어긋남 (_split_score). 묶음마다 적어도 한 줄.
+    어긋남(튜플 차례)이 같으면 예전 규칙(assign_lines: 아래 묶음부터 원문 줄 수만큼)에 가까운 것. 나눌 수 없으면 None.
+    어긋남은 묶음마다 더한 값이라 나눌 자리를 앞에서부터 고르는 DP로 찾는다 (줄 전체 서식은 줄마다 한 번만 읽고
+    서식별 누적 수로 센다): 모든 나눔을 견주면 22줄·5묶음에 2초 남짓 걸렸다."""
+    n, k = len(ko_lines), len(secs)
+    if k == 0 or n < k or k * n * n > SPLIT_MAX_CELLS:
+        return None
+    base_len = [len(p_) for p_ in assign_lines(ko_lines, [len(s_["lines"]) for s_ in secs])]
+    tags = [whole_line_tags(t) for t in ko_lines]
+    wants = [_tag_want(sec) for sec in secs]
+    kinds = sorted({t for t in tags if t} | {t for w in wants for t in w}, key=sorted)
+    pre = {t: [0] * (n + 1) for t in kinds}  # pre[t][i]: ko_lines[:i] 중 줄 전체 서식이 t인 줄 수
+    for t in kinds:
+        for i, x in enumerate(tags):
+            pre[t][i + 1] = pre[t][i] + (x == t)
+    ends_ok = [_ends_sentence(t) for t in ko_lines]
+    src_end = [_src_ends_sentence(s_) for s_ in secs]
+
+    def cost(j: int, a: int, b: int) -> tuple[int, int, int, int]:
+        sig = sum(abs(wants[j].get(t, 0) - (pre[t][b] - pre[t][a])) for t in kinds)
+        end = 0 if j == k - 1 or not src_end[j] or ends_ok[b - 1] else 1
+        return sig, end, abs((b - a) - len(secs[j]["lines"])), abs((b - a) - base_len[j])
+
+    # best[j][b]: 묶음 0..j에 ko_lines[:b]를 나눈 가장 작은 (어긋남 합, 앞 묶음 끝 b0)
+    inf = None
+    best: list[list] = [[inf] * (n + 1) for _ in range(k)]
+    for b in range(1, n - k + 2):
+        best[0][b] = (cost(0, 0, b), 0)
+    for j in range(1, k):
+        for b in range(j + 1, n - (k - 1 - j) + 1):
+            cand = None
+            for a in range(j, b):
+                if best[j - 1][a] is None:
+                    continue
+                c = tuple(x + y for x, y in zip(best[j - 1][a][0], cost(j, a, b)))
+                if cand is None or c < cand[0]:
+                    cand = (c, a)
+            best[j][b] = cand
+    if best[k - 1][n] is None:
+        return None
+    bounds = [n]
+    for j in range(k - 1, 0, -1):
+        bounds.append(best[j][bounds[-1]][1])
+    bounds.append(0)
+    bounds.reverse()
+    parts = [ko_lines[bounds[j]:bounds[j + 1]] for j in range(k)]
+    return parts, best[k - 1][n][0][:3]
+
+
 def _sections_and_parts(layout: dict, rect, ko_lines: list[str], lines_all: list[dict]):
     """(묶음, 묶음마다 번역 줄)."""
     secs = layout_sections(layout, rect)
     parts = assign_lines(ko_lines, [len(s["lines"]) for s in secs])
-    if len(ko_lines) != sum(len(s_["lines"]) for s_ in secs):
-        # 번역 줄 수가 원문과 다르면 묶음 안에서 줄바꿈해 넣는다. 원문 줄 사이가 유난히 넓은 곳(못 찾은 구분선·문단
-        # 사이)도 묶음 경계로 나눠 본다: 나눈 자리 앞 번역 줄이 문장 끝으로 끝나면 그렇게 넣는다 (결과 보기에서 줄 수를
-        # 바꿔 고친 8쪽이 구분선 위아래를 한 문단으로 이어 넣어 아래 줄들이 원래 자리를 벗어났다)
-        secs2 = layout_sections(layout, rect, gap_cuts(lines_all))
-        if len(secs2) > len(secs):
-            parts2 = assign_lines(ko_lines, [len(s_["lines"]) for s_ in secs2])
-            if all(parts2) and all(_SENTENCE_END.search(re.sub(r"<[^>]+>", "", p_[-1])) for p_ in parts2[:-1]):
-                secs, parts = secs2, parts2
+    if len(ko_lines) == sum(len(s_["lines"]) for s_ in secs):
+        # 줄 수가 같으면 차례대로. 다만 줄 전체 서식(굵은 머리 줄 등)이 다른 묶음으로 갔으면 원문에 맞춰 다시 나눈다
+        # (다른 나눔이 서식을 모두 맞추고, 문장 중간에서 나누는 자리가 더 늘지 않을 때만: 번역이 줄 전체 서식을 원문과
+        #  다르게 달았을 때 서식 수만 보고 줄을 옮기면 구분선 위 줄이 아래로 내려가고 두 묶음이 문단 배치로 바뀐다)
+        cur = _split_score(parts, secs)
+        if len(secs) > 1 and cur[0]:
+            alt = split_by_source(ko_lines, secs)
+            if alt is not None and alt[1][0] == 0 and alt[1][1] <= cur[1]:
+                parts = alt[0]
+        return secs, parts
+    # 번역 줄 수가 원문과 다르면 묶음 안에서 줄바꿈해 넣는다. 원문 줄 사이가 유난히 넓은 곳(못 찾은 구분선·문단
+    # 사이)도 묶음 경계로 나눠 본다 (결과 보기에서 줄 수를 바꿔 고친 8쪽이 구분선 위아래를 한 문단으로 이어 넣어 아래
+    # 줄들이 원래 자리를 벗어났다). 번역 줄은 아래 묶음부터 원문 줄 수만큼 주지 않고, 원문 줄 전체 서식(굵은 머리
+    # 줄)·묶음 앞 문장 끝·줄 수가 가장 잘 맞게 나눈다: SEV_07 1쪽은 번역이 한 줄 짧아 구분선 위 굵은 머리 줄이
+    # 구분선 아래 묶음 첫 줄 자리로 내려가고 아래 문단이 위 문단과 섞여 보였다
+    cands = [secs]
+    secs2 = layout_sections(layout, rect, gap_cuts(lines_all))
+    if len(secs2) > len(secs):
+        cands.insert(0, secs2)  # 어긋남이 같으면 더 잘게 나눈 쪽 (예전에도 문장 끝이 맞으면 그쪽을 썼다)
+    def all_end(ps):
+        return all(ps) and all(_ends_sentence(p_[-1]) for p_ in ps[:-1])
+
+    best = None
+    for c in cands:
+        alt = split_by_source(ko_lines, c)
+        if alt is None or (c is secs2 and not all_end(alt[0])):
+            continue  # 줄 사이로 더 나눈 묶음은 나눈 자리 앞 번역 줄이 모두 문장 끝일 때만 (예전 규칙 그대로)
+        if best is None or tuple(alt[1]) < best[0]:  # (서식 어긋남, 문장 중간 경계, 줄 수 차이) 차례로
+            best = (tuple(alt[1]), c, alt[0])
+    if best is not None:
+        secs, parts = best[1], best[2]
+    elif len(cands) > 1:  # 줄이 너무 많아 나눔을 못 찾았으면 예전 규칙: 더 나눈 묶음은 모두 문장 끝일 때만
+        parts2 = assign_lines(ko_lines, [len(s_["lines"]) for s_ in secs2])
+        if all_end(parts2):
+            secs, parts = secs2, parts2
     return secs, parts
 
 
@@ -1290,13 +1480,40 @@ def _seg_plan(ctx: _LayoutCtx, ln: dict, ko: str):
     return ctx.seg_cache[key]
 
 
+def paragraph_align(src: list[dict]) -> str:
+    """묶음 전체를 한 글 칸으로 넣을 때의 정렬. 줄이 둘 이상이면 원문 줄의 왼쪽 끝·오른쪽 끝·가운데 중 가장 고르게
+    맞은 쪽 (지우기가 줄마다 본 정렬과 left 가운데서만, sentence_blocks와 같은 규칙). 줄마다 본 정렬의 다수결은
+    가운데 정렬 문단에서 짧은 줄만 center, 긴 줄은 left로 보여 표가 갈리고, 같은 표면 set 순서(실행마다 다름)로
+    정해졌다 (SEV_07 1쪽 구분선 아래 문단: center 2·left 2). 고르게 맞은 쪽이 같으면 다수결, 그래도 같으면 left."""
+    aligns = [ln.get("align", "left") for ln in src]
+    order = ("left", "center", "right")
+    vote = sorted(set(aligns), key=lambda a: (-aligns.count(a), order.index(a) if a in order else 9))[0]
+    if len(src) < 2:
+        return vote
+    x0s = [ln["bbox_pt"][0] for ln in src]
+    x1s = [ln["bbox_pt"][2] for ln in src]
+    cxs = [(a + b) / 2 for a, b in zip(x0s, x1s)]
+    spread = {"left": max(x0s) - min(x0s), "right": max(x1s) - min(x1s), "center": max(cxs) - min(cxs)}
+    allowed = {"left"} | set(aligns)
+    spread = {k: v for k, v in spread.items() if k in allowed}
+    gh = float(np.median([ln["glyph_h_pt"] for ln in src]))
+    wmax = max(x1s) - min(x0s)
+    if (all(b - a >= JUSTIFIED_FULL * wmax for a, b in zip(x0s, x1s))
+            and min(max(x0s) - min(x0s), max(x1s) - min(x1s)) <= gh):
+        return "left"  # 모든 줄이 칸을 꽉 채운 양쪽 맞춤: 정렬을 알 수 없어 왼쪽 (sentence_blocks와 같다)
+    best = min(spread.values())
+    ties = [k for k, v in spread.items() if v - best <= 0.1 * gh]
+    if len(ties) == 1:
+        return ties[0]
+    return vote if vote in ties else sorted(ties, key=order.index)[0]
+
+
 def _paragraph(ctx: _LayoutCtx, src: list[dict], sec: dict):
     """묶음 전체를 한 글 칸으로: (사각형, 서식, 첫 줄 위)."""
     rect = ctx.rect
     ln0 = dict(src[0])
     ln0["glyph_h_pt"] = float(np.median([ln["glyph_h_pt"] for ln in src]))
-    aligns = [ln.get("align", "left") for ln in src]
-    ln0["align"] = max(set(aligns), key=aligns.count)
+    ln0["align"] = paragraph_align(src)
     pitch = (float(np.median([src[i + 1]["bbox_pt"][1] - src[i]["bbox_pt"][1] for i in range(len(src) - 1)]))
              if len(src) > 1 else None)
     st = _line_style(ctx.style_d, ctx.base_dir, ln0, ctx.region_accents, ctx.pivot, ctx.icon_fit, line_pitch_pt=pitch)
@@ -1482,13 +1699,15 @@ def _fit_slot_sizes(ctx: _LayoutCtx, slots: list[dict]) -> None:
         st.fixed_size_pt = None
 
 
-def _center_left_block(ctx: _LayoutCtx, slots: list[dict], results: list, has_keep: bool) -> None:
+def _center_left_block(ctx: _LayoutCtx, slots: list[dict], paras: list[dict], has_keep: bool) -> None:
     """2차: 왼쪽 정렬 줄이 원문보다 짧으면 글 덩어리(영역의 왼쪽 정렬 줄 전부)를 원문 글 칸 가운데 쪽으로 같은 만큼 옮긴다.
     원문(일본어 등)은 글자가 넓어 줄이 칸을 꽉 채우는데 한글은 짧아져, 원문 줄 시작점에 맞추면 글이 왼쪽으로 쏠려 보인다.
     옮기지 않는 경우: 줄 앞에 지우지 않은 그림이 붙은 줄이 있을 때(그림과 글 사이가 벌어진다), 줄 수가 달라 묶음 안에서
-    줄바꿈한 묶음이 있을 때(그 묶음과 시작점이 어긋난다), 넘친 줄이 있을 때"""
+    줄바꿈한 왼쪽 정렬 묶음이 있을 때(그 묶음과 시작점이 어긋난다), 넘친 줄이 있을 때.
+    paras: 묶음 전체를 한 칸으로 넣을 것들 ({"st": 서식, ...}). 가운데 정렬 문단은 맞출 시작점이 없어 옮김을 막지 않는다
+    (SEV_07 1쪽: 가운데 정렬 문단 사이 굵은 머리 줄 하나만 원문 왼쪽 끝에 붙어 2쪽과 달리 왼쪽으로 쏠렸다)."""
     group = [s for s in slots if s["st"].align == "left"]
-    para_left = any(m_ in ("paragraph", "joined") for _r, m_ in results)
+    para_left = any(p_["st"].align == "left" for p_ in paras)
     if (ctx.auto_mode and ctx.pivot is None and ctx.style_d.get("block_center", True) and group and not para_left
             and not has_keep and not any(s["pinned"] or s["dry"].overflow_text for s in group)):
         ends = [b[2] for s in group for b in s["dry"].line_boxes]
@@ -1581,14 +1800,14 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
     # 문단이 시작하는 번역 줄 (ko_lines 번호): 사람이 정한 문단 나눔이 있을 때만
     para_starts: set[int] | None = None if para_breaks is None else {int(i) for i in para_breaks}
     icon_lines_out = False  # 아이콘 줄을 뺐으면 그 앞뒤 줄은 이어진 문장이 아니다 (두 줄 합치기 안 함)
-    dropped = _drop_icon_lines(ko_lines, lines_all, para_starts)
+    dropped = _drop_icon_lines(ko_lines, lines_all, para_starts, source_text)
     if dropped is not None:
         icon_lines_out = True
         ko_lines, lines_all, para_starts = dropped
         if not lines_all:
             return None
         layout = {**layout, "lines": lines_all}
-    icon_fit = with_guessed_icon_scales(measured_icon_scales(layout), text, style_d.get("icon_scales"))
+    icon_fit = layout_icon_scales(layout, text, style_d.get("icon_scales"))
     region_accents = _region_accents(lines_all)
     lines_all = _group_style_lines(lines_all, layout_sections(layout, rect))
     layout = {**layout, "lines": lines_all}
@@ -1611,6 +1830,10 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
             acc += len(p)
     joined_note: list[str] = []
     seg_note: list[str] = []
+    # 그릴 차례 = 묶음 차례 (위에서 아래로: 결과 PDF의 글 추출 순서도 읽는 순서가 된다). 줄 자리(slot)는 크기를 함께
+    # 맞춘 뒤 그리므로, 묶음 전체를 한 칸으로 넣는 것(paragraph·joined)도 그 자리에서 그리지 않고 차례만 남긴다
+    order: list[dict] = []
+    paras: list[dict] = []
     for sec, kos in zip(secs, parts):
         if not kos:
             continue
@@ -1618,7 +1841,8 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
         jt = _join_two(ctx, src, sec, kos) if len(kos) == len(src) else None
         if jt is not None:
             new_kos, r, st, top = jt
-            results.append((typeset_region(page, r, "\n".join(new_kos), st, top_anchor=top, draw=draw), "joined"))
+            paras.append({"mode": "joined", "r": r, "ko": "\n".join(new_kos), "st": st, "top": top})
+            order.append(paras[-1])
             joined_note.append(f"{len(kos)}줄 → {len(new_kos)}줄")
             continue
         if len(kos) == len(src):
@@ -1626,13 +1850,21 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
             if para_starts is not None and id(kos) in part_off:  # 사람이 정한 문단 나눔: 그 줄에서 새 묶음
                 off = part_off[id(kos)]
                 starts = {id(ln) for j, ln in enumerate(src) if off + j in para_starts}
+            n0 = len(slots)
             _section_line_slots(ctx, src, kos, lines_all, starts, slots, seg_note)
+            order.extend(slots[n0:])
         else:  # 줄 수가 다르면 묶음 안에서 줄바꿈
             r, st, top = _paragraph(ctx, src, sec)
-            results.append((typeset_region(page, r, "\n".join(kos), st, top_anchor=top, draw=draw), "paragraph"))
+            paras.append({"mode": "paragraph", "r": r, "ko": "\n".join(kos), "st": st, "top": top})
+            order.append(paras[-1])
     _fit_slot_sizes(ctx, slots)
-    _center_left_block(ctx, slots, results, has_keep)
-    _draw_slots(ctx, slots, results)
+    _center_left_block(ctx, slots, paras, has_keep)
+    for it in order:
+        if it.get("mode") in ("paragraph", "joined"):
+            results.append((typeset_region(page, it["r"], it["ko"], it["st"], top_anchor=it["top"], draw=draw),
+                            it["mode"]))
+        else:
+            _draw_slots(ctx, [it], results)
     return _layout_region_result(results, tag_errors, source_text, ko_lines, lines_all, secs, joined_note, seg_note,
                                  pivot)
 

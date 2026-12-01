@@ -1,0 +1,147 @@
+"""1.39 화면 손질: 번역 검수 ‘확인 → 다음 칸’의 이슈 순서·닫고 ⑥ 한글 넣기, 한글 넣기 뒤 바로 결과 보기,
+카드 보기 아이콘 칸 배치."""
+
+from __future__ import annotations
+
+import os
+import types
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from tests.test_qt import (_answers, _no_modal_boxes, _review, qapp)  # noqa: E401,F401
+
+
+def _issues(dlg, *levels):
+    """검수 창의 줄에 이슈(꼭 고칠·확인해 볼 칸) 모양을 입힌다 (저장하지 않은 화면 자료만)."""
+    for r, lv in zip(dlg.rows, levels):
+        r["level"] = lv
+        r["status"] = []
+    dlg.view.setCurrentIndex(1)  # 확인 안 한 칸
+    dlg._apply_filter(force=True)
+
+
+def test_review_confirm_goes_to_next_issue_then_first_then_closes(qapp, tmp_path, monkeypatch):
+    info, fd, dlg = _review(tmp_path, monkeypatch)
+    _answers(monkeypatch)
+    _issues(dlg, "must", "look")
+    assert dlg.current_row()["page"] == 1
+    dlg.confirm_next()  # 뒤에 남은 이슈 -> 다음 이슈
+    assert dlg.current_row()["page"] == 2 and not dlg.resolved_all
+    # 앞(1쪽)을 다시 이슈로 만들어 두고 뒤에는 없는 상태: 첫 이슈로
+    r1 = dlg.by_id[dlg.view_ids[0]]
+    r1["checked"], r1["level"] = False, "must"
+    dlg._fill_table()
+    dlg.confirm_next()
+    assert dlg.current_row()["page"] == 1 and not dlg.resolved_all
+    dlg.confirm_next()  # 마지막 이슈까지 처리: 창이 닫힌다
+    assert dlg.resolved_all and dlg._closed
+
+
+def test_review_without_any_issue_keeps_plain_next_row(qapp, tmp_path, monkeypatch):
+    info, fd, dlg = _review(tmp_path, monkeypatch)
+    _answers(monkeypatch)
+    dlg.confirm_next()
+    assert dlg.current_row()["page"] == 2 and not dlg.resolved_all and not dlg._closed
+    dlg.done(0)
+
+
+def test_review_reopened_after_all_issues_checked_keeps_plain_next_row(qapp, tmp_path, monkeypatch):
+    """예전에 이슈를 모두 확인한 범위(level은 남고 checked)를 다시 열어 보통 칸을 확인하면 닫지 않고 다음 줄."""
+    info, fd, dlg = _review(tmp_path, monkeypatch)
+    _answers(monkeypatch)
+    for r in dlg.rows:
+        r["level"], r["checked"] = "must", True
+    dlg._fill_table()
+    dlg._select_id(dlg.view_ids[0])
+    dlg.confirm_next()
+    assert not dlg.resolved_all and not dlg._closed
+    dlg.done(0)
+
+
+def test_review_issue_hidden_by_filter_does_not_close(qapp, tmp_path, monkeypatch):
+    """남은 이슈가 지금 거르기에 안 보이면 닫지도 옮기지도 않고 알린다."""
+    info, fd, dlg = _review(tmp_path, monkeypatch)
+    _answers(monkeypatch)
+    _issues(dlg, "must", "must")
+    dlg.view_ids = dlg.view_ids[:1]  # 2쪽 이슈를 목록에서만 뺀다
+    dlg._fill_table()
+    dlg._select_id(dlg.view_ids[0])
+    dlg.confirm_next()
+    assert not dlg.resolved_all and not dlg._closed and dlg.current_row()["page"] == 1
+    assert "보이지 않습니다" in dlg.flash_label.text()
+    dlg.done(0)
+
+
+def test_review_translation_clicks_compose_after_resolved_close(qapp, tmp_path, monkeypatch):
+    """이슈를 모두 처리하고 닫히면 ⑥ 한글 넣기 단추(0B-11)를 누른다."""
+    from PySide6.QtWidgets import QPushButton
+
+    from app.qt import review, steps
+
+    clicks = []
+
+    class FakeDlg:
+        resolved = True
+
+        def __init__(self, *a, **k):
+            self.resolved_all = FakeDlg.resolved
+
+        def exec(self):
+            return 1
+
+        def closing_message(self):
+            return ""
+
+    monkeypatch.setattr(review, "TranslationReviewDialog", FakeDlg)
+    compose = QPushButton("⑥ 한글 넣기")
+    compose.clicked.connect(lambda: clicks.append(1))
+    page = types.SimpleNamespace(project_dir=tmp_path, step_buttons={"compose": compose}, win=None,
+                                 _selected=lambda: None, refresh=lambda: None)
+    act = steps.StepActions(page)
+    act.review_translation()
+    assert clicks == [1]
+    compose.setEnabled(False)  # 아직 못 하는 상태면 누르지 않는다
+    act.review_translation()
+    assert clicks == [1]
+    compose.setEnabled(True)
+    FakeDlg.resolved = False  # 그냥 닫으면 누르지 않는다
+    act.review_translation()
+    assert clicks == [1]
+
+
+def test_compose_done_goes_straight_to_results(qapp, tmp_path, monkeypatch):
+    """한글 넣기가 모두 잘 끝나면 묻지 않고 결과 보기로, 문제가 있으면 예전처럼 알림 창."""
+    from PySide6.QtWidgets import QMessageBox
+
+    from app import service
+    from app.qt import results
+
+    shown = []
+    boxes = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: boxes.append(self.text()) or 0)
+    from PySide6.QtWidgets import QWidget
+
+    page = QWidget()
+    page.project_dir, page.refresh = tmp_path, lambda: None
+    acts = results.OutputActions(page)
+    monkeypatch.setattr(acts, "results", lambda note="": shown.append(note))
+    ok = service.ProjectStepResult("done")
+    ok.files = [{"file": "a", "state": "done", "from": "초벌"}]
+    acts._compose_done(ok)
+    assert shown == [""] and not boxes
+    warn = service.ProjectStepResult("done")
+    warn.files = [{"file": "a", "state": "done", "summary": {"넘침": 2}, "sheet_error": "합치지 못했습니다"}]
+    acts._compose_done(warn)  # 알림은 창 대신 결과 보기 안내에
+    assert not boxes and "넘침 2" in shown[-1] and "합치지 못했습니다" in shown[-1]
+    re_ = service.ProjectStepResult("done")
+    re_.files = [{"file": "a", "state": "done", "reused": 5, "composed": 2,
+                  "sheet_images": [str(tmp_path / "sheets" / "s1.png")]}]
+    acts._compose_done(re_)  # 바뀐 카드만 다시 넣음·배열 이미지 폴더도 안내에 (리뷰 LOW)
+    assert not boxes and "2장만 다시" in shown[-1] and "배열 이미지 1장" in shown[-1]
+    shown.clear()
+    bad = service.ProjectStepResult("blocked", reason="a: 지운 결과가 없습니다")
+    bad.files = [{"file": "a", "state": "blocked", "reason": "x", "blocking": ["x"]}]
+    acts._compose_done(bad)
+    assert shown == [] and len(boxes) == 1 and "지운 결과" in boxes[0]

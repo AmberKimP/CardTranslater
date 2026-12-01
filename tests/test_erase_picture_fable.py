@@ -279,3 +279,30 @@ def test_picture_mode_listed_for_ui():
     from app import service
 
     assert dict(service.ERASE_MODES)["picture"].startswith("복잡한 그림 배경")
+
+
+@pytest.mark.parametrize("stroke_preferred, expect_picture", [(False, False), (True, True)])
+def test_auto_borderline_picture_falls_back_only_when_color_mask_is_kept(picture_card, monkeypatch,
+                                                                        stroke_preferred, expect_picture):
+    """그림 방식이 줄 안 색 글자의 절반~MISS_CORE_SHARE_KEPT만 잡은 칸 (T2 SEV_07 1쪽: 50%): 자동 방식이면
+    기존 방식이 색으로 고른 글자를 그대로 쓸 때만 기존 방식으로 지운다. 기존 방식도 획 방식으로 바꿀 칸
+    (기본판 5·14쪽처럼 획 방식이 다른 줄을 잡는 칸)은 그림 방식 그대로. 사람이 그림 방식을 고른 칸은 묻지 않는다."""
+    img, _ink, _icon_m = picture_card
+    monkeypatch.setattr(erase_picture, "_miss_share", lambda pic, tm: 0.55)
+    asked = []
+    monkeypatch.setattr(erase, "prefer_picture_mask", lambda tm, alt: asked.append(1) or stroke_preferred)
+    src = {"본문": "가나다라마바사아자차카타파하가나\n가나다라마바사아자차카타"}
+    doc, page = _page(img)
+    r = erase.erase_page(page, _template("auto"), seed=3, sources=src)
+    tmm = r.meta["regions"][0]["erase"]["text_mask"]
+    assert (tmm["used"] == "picture") is expect_picture
+    assert asked  # 기존 방식의 획 방식 판정을 물었다
+    if not expect_picture:
+        assert tmm["picture"]["detector"] == "color" and tmm["mask_ratio"] > 0
+        assert len(asked) == 2  # 물을 때 잰 획 방식 결과를 실제 기존 방식에서 다시 쓴다 (판정은 같은 값)
+    doc.close()
+    asked.clear()
+    doc, page = _page(img)
+    r = erase.erase_page(page, _template("picture"), seed=3, sources=src)
+    assert r.meta["regions"][0]["erase"]["text_mask"]["used"] == "picture" and asked == []
+    doc.close()

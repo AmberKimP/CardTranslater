@@ -40,6 +40,7 @@ PROBLEM = ("fix", "check", "reading")
 KIND_STATE = {"lost": "위치 못 찾음", "unnamed": "이름 없음", "no_ko": "한국어 이름 없음", "pending": "확정 전",
               "ok": "확정됨"}
 
+PROBLEM_MODE_TEXT, NO_PROBLEM_TEXT = "문제 있는 카드만", "문제 없음"
 ROLE_ITEM = Qt.ItemDataRole.UserRole  # ("card", key) | ("region", key)
 ROLE_BAR = Qt.ItemDataRole.UserRole + 1  # 빨강 표시줄을 그릴 줄
 
@@ -132,7 +133,7 @@ class SourceCheckDialog(QDialog):
         top.addWidget(self.pending_label)
 
         # ---- 카드·영역 탭
-        self.mode_problem = QPushButton("문제 있는 카드만")
+        self.mode_problem = QPushButton(PROBLEM_MODE_TEXT)
         self.mode_all = QPushButton("전체")
         seg = QButtonGroup(self)
         seg.setExclusive(True)
@@ -143,7 +144,8 @@ class SourceCheckDialog(QDialog):
             b.setStyleSheet("QPushButton { background: white; border: 1px solid #D1D1D6; padding: 5px 14px;"
                             f" border-radius: {radius}; min-height: 20px; }}"
                             "QPushButton:checked { background: #E5F0FD; color: #0071E3; border-color: #0071E3;"
-                            " font-weight: bold; }")
+                            " font-weight: bold; }"
+                            "QPushButton:disabled { background: #F2F2F7; color: #8E8E93; border-color: #E5E5EA; }")
             seg.addButton(b)
         self.mode_problem.setChecked(True)
         seg.buttonClicked.connect(lambda _b: self._rebuild_tree())
@@ -624,6 +626,21 @@ class SourceCheckDialog(QDialog):
         if not self._visible:
             self.empty_label.setText("조건에 맞는 카드가 없습니다." if self._cards else "아직 읽은 카드가 없습니다.")
         self.empty_label.setVisible(not self._visible)
+        self._sync_problem_mode()
+
+    def _sync_problem_mode(self):
+        """문제 있는 카드가 하나도 없으면 ‘문제 있는 카드만’ 단추를 ‘문제 없음’으로 바꿔 끄고 ‘전체’를 누른다.
+        문제가 다시 생기면 원래 글자로 되돌리고 켠다."""
+        b = self.mode_problem
+        if any(self._is_problem_card(c) for c in self._cards):
+            if not b.isEnabled():
+                b.setText(PROBLEM_MODE_TEXT)
+                b.setEnabled(True)
+        elif b.isEnabled():
+            b.setText(NO_PROBLEM_TEXT)
+            b.setEnabled(False)
+            if b.isChecked():
+                self.mode_all.click()  # 목록을 ‘전체’로 다시 만든다 (이 함수는 다시 불려도 아무것도 안 한다)
 
     def _remember_expand(self, item: QTreeWidgetItem, on: bool):
         if self._building:

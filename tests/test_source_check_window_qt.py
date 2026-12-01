@@ -114,7 +114,8 @@ def test_kinds_tab_stage_name_makes_regions_pending_and_confirm_all_writes(qapp,
     _name_kind(dlg)
     assert dlg.confirm_btn.text() == "모두 확정 (2)" and dlg.confirm_btn.isEnabled()
     assert dlg.pending_label.text() == "확정 전 2개 영역"
-    assert _heads(dlg) == []  # 사람이 고른 이름의 확정 전은 문제가 아니다 (문제 있는 카드만에서 빠짐)
+    # 사람이 고른 이름의 확정 전은 문제가 아니다: 문제 있는 카드가 없어 ‘문제 없음’(꺼짐)이 되고 ‘전체’로 바뀐다
+    assert not dlg.mode_problem.isEnabled() and dlg.mode_problem.text() == "문제 없음" and dlg.mode_all.isChecked()
     dlg.mode_all.click()
     row = _heads(dlg)[0].child(0)
     assert "확정 전" in row.text(0) and "AB[[lily]]CD" in row.text(2)
@@ -361,3 +362,47 @@ def test_preview_panel_follows_selection_and_opens_card_view(qapp, tmp_path, mon
     assert opened and opened[0][1] == 1
     assert dlg.preview_open.property("ui_code_late")  # 버튼 코드는 맨 뒤에 센다 (예전 번호 그대로)
     dlg.done(0)
+
+
+def test_no_problem_cards_disables_problem_mode_and_picks_all(qapp, tmp_path):
+    """문제 있는 카드가 하나도 없으면 ‘문제 있는 카드만’이 ‘문제 없음’(꺼짐)이 되고 ‘전체’가 눌린다.
+    문제가 다시 생기면 원래 글자로 켜진다."""
+    info, fd, dlg = _open(tmp_path, "noprob", pages=2)
+    assert dlg.mode_problem.isEnabled() and dlg.mode_problem.text() == "문제 있는 카드만" and dlg.mode_problem.isChecked()
+    service.stage_icon_names(info.dir, [{"group": _group(info, 1), "name": "lily", "ko": "백합"},
+                                        {"group": _group(info, 2), "name": "lily", "ko": "백합"}])
+    dlg.refresh()
+    assert not dlg.mode_problem.isEnabled() and dlg.mode_problem.text() == "문제 없음"
+    assert dlg.mode_all.isChecked() and not dlg.mode_problem.isChecked() and len(_heads(dlg)) == 2
+    dlg.refresh()  # 다시 불러도 그대로 (되풀이하지 않는다)
+    assert dlg.mode_all.isChecked() and not dlg.mode_problem.isEnabled()
+    # 문제가 다시 생김: 한 아이콘을 이름 없음으로 되돌린다
+    service.stage_icon_names(info.dir, [{"group": _group(info, 1), "name": ""}])
+    dlg.refresh()
+    assert dlg.mode_problem.isEnabled() and dlg.mode_problem.text() == "문제 있는 카드만"
+    assert dlg.mode_all.isChecked()  # 고른 보기는 그대로 둔다
+    dlg.close()
+
+
+def test_card_viewer_icon_panel_layout_keeps_button_codes(qapp, tmp_path):
+    """저장·삭제(2B-02·04)가 같은 모양·추가(2B-01·03) 위에, 문장 단추(2B-07)는 조작 줄 오른쪽 끝. 코드 순서는 그대로."""
+    from app.qt import ui_codes
+
+    info, fd, dlg = _open(tmp_path, "viewer-layout", pages=1)
+    v = dlg.open_viewer((str(fd), 1, "본문"))
+    v.resize(1300, 800)
+    v.show()
+    qapp.processEvents()
+    codes = {ui_codes.button_code(b): b for b in (v.same_shape, v.save_btn, v.add_btn, v.del_btn, v.merge_btn,
+                                                 v.restore_btn, v.sentence_btn)}
+    assert list(codes) == ["2B-01", "2B-02", "2B-03", "2B-04", "2B-05", "2B-06", "2B-07"]
+
+    def y(w):
+        return w.mapTo(v, w.rect().topLeft()).y()
+
+    assert y(v.save_btn) < y(v.same_shape) and y(v.del_btn) < y(v.add_btn)
+    assert y(v.same_shape) < y(v.merge_btn)
+    assert v.sentence_btn.mapTo(v, v.sentence_btn.rect().topRight()).x() > v.merge_btn.mapTo(v, v.merge_btn.rect().topRight()).x()
+    assert v.sentence_btn.geometry().right() > v.icon_panel.width() * 0.6  # 오른쪽 끝에 붙어 있다
+    v.close()
+    dlg.close()

@@ -162,3 +162,45 @@ def test_misses_solid_glyphs_falls_back_when_picture_rows_catch_only_part_of_bol
     busy = color_core.copy()
     busy[0:45, :] = True
     assert not _misses_solid_glyphs(pic(part), SimpleNamespace(core=busy))
+
+
+def test_misses_solid_glyphs_borderline_asks_whether_color_mask_is_kept():
+    """T2 SEV_07 1쪽 제목: 그림 방식이 굵은 글자를 꼭 절반(50%)만 잡아 그림 방식이 남았고, 채운 자리에 원래 글자가
+    읽혔다. 절반~MISS_CORE_SHARE_KEPT 사이면 기존 방식이 색으로 고른 글자를 그대로 쓸 때(획 방식으로 바꾸지 않을 때)만
+    기존 방식으로 간다. 묻는 함수가 없으면(사람이 그림 방식을 고름) 예전처럼 절반 기준만 본다."""
+    from types import SimpleNamespace
+
+    from app.erase_picture import MISS_CORE_SHARE_KEPT, PictureText, _miss_share, _misses_solid_glyphs
+
+    h, w = 100, 340
+    color_core = np.zeros((h, w), bool)
+    color_core[50:72, 40:300] = True
+    empty = np.zeros((h, w), bool)
+
+    def pic(x1):
+        core = np.zeros((h, w), bool)
+        core[50:72, 40:x1] = True
+        return PictureText(core.copy(), core.copy(), empty, empty, 18.0, -1,
+                           [{"box": (38, 51, 302, 72), "core": core, "under_icon": False}])
+
+    tm = SimpleNamespace(core=color_core)
+    half = pic(170)  # 260px 중 130px = 꼭 50% (SEV_07 1쪽: 931/1862)
+    assert _miss_share(half, tm) == 0.5
+    asked = []
+
+    def kept(v):
+        return lambda: asked.append(v) or v
+
+    assert _misses_solid_glyphs(half, tm, kept(True))  # 기존 방식이 색 글자를 쓴다: 기존 방식으로
+    assert not _misses_solid_glyphs(half, tm, kept(False))  # 기존 방식도 획 방식으로 바꾼다: 그림 방식 그대로
+    assert not _misses_solid_glyphs(half, tm, None)  # 사람이 그림 방식을 고름: 절반 기준만
+    assert asked == [True, False]
+    asked.clear()
+    most = pic(40 + int(260 * (MISS_CORE_SHARE_KEPT + 0.05)))
+    assert not _misses_solid_glyphs(most, tm, kept(True))  # 충분히 잡았다: 묻지도 않는다
+    assert _misses_solid_glyphs(pic(95), tm, kept(False))  # 절반도 못 잡았다 (T2 3쪽): 묻지 않고 기존 방식
+    assert asked == []
+    busy = color_core.copy()
+    busy[0:45, :] = True  # 진짜 그림 배경: 색 픽셀이 줄 밖에 흩어짐
+    assert _miss_share(half, SimpleNamespace(core=busy)) is None
+    assert not _misses_solid_glyphs(half, SimpleNamespace(core=busy), kept(True)) and asked == []

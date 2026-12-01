@@ -81,6 +81,7 @@ class TranslationReviewDialog(QDialog):
         self._pv_gen = 0
         self._pv_pending = 0
         self._closed = False
+        self.resolved_all = False  # ‘확인 → 다음 칸’으로 마지막 고칠 칸까지 처리하고 창을 닫음 (부른 쪽이 ⑥ 한글 넣기로 이어감)
         self._first = True
         self._text_font = source_font(self.font(), 1)
 
@@ -386,6 +387,7 @@ class TranslationReviewDialog(QDialog):
         self.b_xl_open.clicked.connect(self.open_excel)
         self.b_xl_make.clicked.connect(self.export_excel)
         close = QPushButton("닫기")
+        self.close_btn = close
         close.clicked.connect(self.accept)
         for b in (self.next_btn, self.save_btn, self.preview_btn, self.base_btn, self.keep_app, self.keep_now,
                   self.b_xl_open, self.b_xl_make, close):
@@ -953,8 +955,38 @@ class TranslationReviewDialog(QDialog):
             self._show_row(cur, keep_text=True)
         return True
 
+    @staticmethod
+    def _is_issue(r: dict) -> bool:
+        """아직 확인하지 않은 꼭 고칠 칸·확인해 볼 칸."""
+        return not r["checked"] and r["level"] in ("must", "look")
+
     def confirm_next(self):
-        self._commit(advance=True)
+        """확인하고 다음으로. 고칠 칸(이슈)이 있는 범위면 이슈 순서로 간다:
+        뒤에 남은 이슈가 있으면 그 다음 이슈, 뒤에 없고 앞에 남았으면 첫 이슈, 모두 처리했으면 창을 닫는다
+        (닫으면 부른 쪽이 ⑥ 한글 넣기로 이어 간다). 처음부터 이슈가 없는 범위는 그냥 다음 줄."""
+        # 지금 남은(확인 안 한) 이슈가 있을 때만 이슈 순서로 간다. level은 글자 검사 결과라 확인한 뒤에도 그대로라,
+        # 예전에 다 확인한 범위를 다시 열어 보통 칸을 고칠 때 창이 닫히지 않게 확인 여부까지 본다.
+        had_issues = any(self._is_issue(r) for r in self.rows)
+        if not had_issues:
+            self._commit(advance=True)
+            return
+        if not self._commit(advance=False):
+            return
+        left = [r["id"] for r in self.rows if self._is_issue(r)]
+        if not left:
+            self.resolved_all = True
+            self.close_btn.click()
+            return
+        ids = self.view_ids
+        i = self._row_index(self._shown_id)
+        later = [j for j in range(i + 1, len(ids)) if self._is_issue(self.by_id[ids[j]])]
+        before = [j for j in range(0, max(i, 0)) if self._is_issue(self.by_id[ids[j]])]
+        target = (later or before or [None])[0]
+        if target is None:  # 남은 이슈가 지금 거르기에 안 보인다
+            self.flash_label.flash(f"남은 고칠 칸 {len(left)}개가 지금 거르기에 보이지 않습니다", "warn")
+            return
+        self.table.setCurrentCell(target, 0)
+        self.edit.setFocus()
 
     def save_here(self):
         self._commit(advance=False)

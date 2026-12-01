@@ -248,6 +248,46 @@ def _merge_rows(items, overlap: float = 0.3) -> list[list[int]]:
     return bands
 
 
+ICON_ROW_MAX_EMS = 6.0  # 아이콘만 있는 원문 줄에 짝지은 띠의 글자 크기 덩어리 폭 합이 글자 높이의 이 배(그리고 원문 칸 수의 2.5배) 이상이면 글 줄
+SPECK_REL_H = 0.8  # 줄 띠의 글자 크기 덩어리가 모두 보통 글자 높이의 이 배보다 낮고 잉크도 적으면 잡티 띠
+SIDE_ICON_MIN_GLYPHS = 3 # 큰 아이콘 옆으로 이어지는 글 줄로 보려면 그 줄에 아이콘 밖 글자 덩어리가 이만큼 있어야 한다
+
+
+def _beside_text_lines(c, bands, text) -> bool:
+    """큰 덩어리 c가 글 줄 둘 이상의 옆에 걸쳐 있는가 (줄 높이의 절반 이상 겹치고, 그 줄마다 c의 왼쪽·오른쪽에 글자 덩어리가
+    SIDE_ICON_MIN_GLYPHS개 이상). 배경 얼룩 조각만 모인 가짜 줄(글자 한두 개)은 세지 않는다."""
+    x0, y0, x1, y1 = c[0], c[1], c[0] + c[2], c[1] + c[3]
+    n = 0
+    for b0, b1 in bands:
+        if min(y1, b1) - max(y0, b0) < 0.5 * max(1, b1 - b0):
+            continue
+        out = sum(1 for t in text if b0 <= t[1] + t[3] / 2 <= b1 and (t[0] >= x1 or t[0] + t[2] <= x0))
+        n += out >= SIDE_ICON_MIN_GLYPHS
+    return n >= 2
+
+
+def _side_icons(comps, bands) -> list[tuple[tuple, int]]:
+    """글 두 줄 이상의 왼쪽·오른쪽에 걸친 큰 아이콘 덩어리와 그 아이콘을 둘 줄 띠(걸친 줄 중 맨 위) [(덩어리, 띠 번호)].
+    큰 덩어리 = 글자 크기(넓이 30 이상 덩어리 높이 중간값)의 1.6배보다 높음. 그 덩어리의 가로 범위 안에 글자가 있으면
+    (글 위에 겹친 그림·위아래 줄을 감싼 상자) 옆 아이콘이 아니다. tall_box_problem의 ‘모든 글자의 왼쪽이나 오른쪽’ 규칙과 같은 뜻."""
+    if not comps or len(bands) < 2:
+        return []
+    big = [c for c in comps if c[4] >= 30] or comps
+    hs = sorted(c[3] for c in big)
+    med = hs[len(hs) // 2]
+    text = [c for c in comps if med * 0.5 <= c[3] <= med * 1.6]
+    out = []
+    for c in comps:
+        if c[3] <= med * 1.6 or c[4] < 0.15 * c[2] * c[3] or not _beside_text_lines(c, bands, text):
+            continue
+        x0, y0, x1, y1 = c[0], c[1], c[0] + c[2], c[1] + c[3]
+        if any(x0 < t[0] + t[2] / 2 < x1 and y0 <= t[1] + t[3] / 2 <= y1 for t in text):
+            continue
+        home = next(i for i, (b0, b1) in enumerate(bands) if min(y1, b1) - max(y0, b0) >= 0.5 * max(1, b1 - b0))
+        out.append((c, home))
+    return out
+
+
 def _bands_text_first(comps: list[tuple[int, int, int, int, int]],
                 rules: list[tuple[int, int]] = ()) -> list[tuple[int, int]]:
     """덩어리들을 세로로 겹치는 것끼리 묶어 줄 띠 (y0, y1)로. 구분선 높이에 걸친 띠는 뺀다.
@@ -263,8 +303,20 @@ def _bands_text_first(comps: list[tuple[int, int, int, int, int]],
     text = [c for c in comps if med * 0.5 <= c[3] <= med * 1.6]  # 글자 크기
     tall = [c for c in comps if c[3] > med * 1.6]  # 아이콘 등
     bands = _merge_rows(text)
-    # 아이콘만 있는 줄: 어느 글자 줄에도 가운데가 들지 않는 큰 덩어리
-    lone = [c for c in tall if not any(b0 <= c[1] + c[3] / 2 <= b1 for b0, b1 in bands)]
+    # 잡티만 있는 줄: 띠에 든 글자 크기 덩어리가 모두 글자보다 낮고(SPECK_REL_H) 잉크를 다 합쳐도 보통 글자 하나의 절반이
+    # 안 됨 (누런 종이 얼룩·가장자리 조각. SEV_07 1쪽 큰 그림 줄 위아래에 이런 띠가 둘 생겨 원문 줄과 3줄이 달라 짝을 못
+    # 지었다). 글자 높이의 가는 글자 하나(‘1’·‘l’)만 있는 줄은 잉크가 적어도 남긴다
+    if text:
+        amed = sorted(c[4] for c in text)[len(text) // 2]
+
+        def real_line(b) -> bool:
+            cs = [c for c in text if b[0] <= c[1] + c[3] / 2 <= b[1]]
+            return any(c[3] >= SPECK_REL_H * med for c in cs) or sum(c[4] for c in cs) >= 0.5 * amed
+        bands = [b for b in bands if real_line(b)]
+    # 아이콘만 있는 줄: 어느 글자 줄에도 가운데가 들지 않는 큰 덩어리. 다만 글 두 줄 옆에 걸친 큰 아이콘(가운데가 두 줄
+    # 사이 틈에 옴)은 아이콘 줄이 아니다: 줄로 더하면 두 글 줄이 한 띠로 붙어 줄 수가 모자란다 (SEV_07 1쪽 모자 쓴 사람)
+    lone = [c for c in tall if not any(b0 <= c[1] + c[3] / 2 <= b1 for b0, b1 in bands)
+            and not _beside_text_lines(c, bands, text)]
     for b0, b1 in _merge_rows(lone):
         bands.append([b0, b1])
     bands.sort()
@@ -505,10 +557,27 @@ def _locate_once(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int
         em = sorted(b[1] - b[0] for b in bands)[len(bands) // 2]  # 보통 글자 줄 높이
         comps = [(x, y, w, h, a) for x, y, w, h, a in all_comps if y0 - band_h * 0.2 <= y + h / 2 <= y1 + band_h * 0.2]
         comps = [c for c in comps if not _cells._light_drawing(img, lum, ink, c)] or comps
+        # 글 두 줄 이상 옆에 걸친 큰 아이콘은 그 맨 윗줄의 칸으로만 센다 (가운데가 줄 사이라 어느 줄에도 들지 않거나 아랫줄
+        # 칸으로 잘못 세어진다: SEV_07 1쪽 ‘[[?]] The Heroes…’의 모자 쓴 사람)
+        # 아이콘만 있는 원문 줄에는 주지 않는다: 그 줄이 글 줄 띠에 짝지어지면 옆 아이콘을 그 줄의 아이콘으로 잡아 두 글 줄을
+        # ‘아이콘 줄’로 만들고, 지우기가 그 두 줄을 남겼다 (SEV_07 1쪽 사람이 고친 원문, 지우기 비율 0.19 → 0.14)
+        side = _side_icons(all_comps, bands)
+        wordy = any(_cells._WORDY_CH.match(t) for t in _cells._line_cells(lines[line_no]))
+        mine = [c for c, home in side if home == band_i] if wordy else []
+        comps = [c for c in comps if not any(c == s for s, _h in side)] + mine
         if not comps:
             return None, "그 줄에 잉크가 없음"
         seq = _cells._line_cells(lines[line_no])  # 원문 줄을 글자·아이콘 칸으로 (공백 제외)
-        cells = _cells._glyph_cells(comps, em, (y0, y1))
+        if not wordy and text_h:
+            # 글자 없는 아이콘 줄이 글자로 가득한 띠에 짝지어짐: 그림에 그 아이콘 줄이 없다 (원문이 틀렸거나 그림 줄이 영역
+            # 밖). 그 띠의 글자를 아이콘으로 잡으면 지우기가 그 글 줄을 아이콘 줄로 보고 남긴다 (SEV_07 1쪽)
+            # 글자 크기 덩어리 폭의 합으로 잰다 (낮은 해상도에서는 낱말이 한 덩어리라 개수로는 적게 나온다)
+            w_gl = sum(c[2] for c in comps if c[4] >= 30 and 0.6 * text_h <= c[3] <= 1.4 * text_h)
+            if w_gl >= max(ICON_ROW_MAX_EMS, 2.5 * len(seq)) * text_h:
+                return None, "아이콘 줄인데 그림에서는 글 줄과 짝지어짐"
+        cells = _cells._glyph_cells([c for c in comps if c not in mine], em, (y0, y1))
+        if mine:  # 옆 아이콘은 여러 줄 높이라 글자 칸 묶기(줄 높이의 2.6배까지)에서 빠진다: 한 칸으로 넣는다
+            cells = sorted(cells + [(c[0], c[1], c[0] + c[2], c[1] + c[3]) for c in mine])
         if len(cells) > len(seq):  # 줄 양 끝에 붙은 배경 그림 조각(집 그림 선 등)을 빼면 맞는가
             _hs = sorted(c[3] for c in comps if c[4] >= 30)
             cells = _cells._trim_edge_scraps(cells, len(seq), float(_hs[len(_hs) // 2]) * 1.15 if _hs else em)
@@ -533,10 +602,15 @@ def _locate_once(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int
         colored = _cells._colored_icon_boxes(img, lum, ink, comps, em_line,
                                       [t for t in seq if not _cells._DIGIT_CH.match(t)] if text_line else seq,
                                       min_gray_fill=0.45 if text_line else 0.3)
+        by_word = None
         if colored is not None:  # 글자(검정)와 색이 다른 덩어리 = 아이콘. 수가 맞으면 순서대로 (가장 믿을 만함)
             box = colored[k]
         elif len(cells) == len(seq):  # 칸 수가 같으면 순서대로 짝짓는다 (가장 믿을 만함)
             box = cells[tok_pos]
+        elif (by_word := _cells._word_icon_cell(cells, lines[line_no], len(TOKEN_RE.findall(before)), em_line)) is not None:
+            # 띄어 쓰는 글에서 아이콘이 따로 떨어진 낱말: 낱말 틈으로 묶은 그 낱말 자리 (영어 글자는 붙어서 칸 수가 잘 안 맞고,
+            # 아이콘이 글자보다 크지 않아 ‘크고 가까운 칸’이 옆 낱말을 골랐다: SEV_07 1쪽 ‘Trust ▸ Identify’의 ▸ 대신 ‘Id’)
+            box = by_word
         elif _cells._ordinal_icon_cell(cells, seq, tok_pos, band_h, em) is not None:
             # 칸 수는 달라도 아이콘 크기 칸의 수가 원문 아이콘 수와 같으면 순서대로 (같은 칸을 두 번 고르지 않는다)
             box = _cells._ordinal_icon_cell(cells, seq, tok_pos, band_h, em)
@@ -556,26 +630,34 @@ def _locate_once(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int
             return None, "아이콘 자리로 짐작한 곳이 글자임"
         # 원문이 한 칸으로 읽은 세트 아이콘(예: 큰 숫자 3 + 검, 검 + 1 타일)은 붙은 칸까지 하나로.
         # 칸 수가 원문과 꼭 맞아 순서로 짝지은 경우만 빼고 늘 본다 (배경 그림 조각 때문에 칸 수가 어긋나기도 한다)
-        if len(cells) != len(seq) or colored is not None:
+        if (len(cells) != len(seq) or colored is not None) and by_word is None:
             box = _cells._set_partner(box, cells, seq, tok_pos, em_line, em, img, lum, ink)
         if no_lines and colored is None:
             # 긴 선을 지우면 상자 모양 아이콘(나무 상자)의 위·아래 테두리도 지워져 위가 잘렸다 (이세계 3쪽 ‘5 + 상자’).
             # 지우기 전 그림에서 그 칸 폭 안에 들어가는 덩어리로 다시 넓힌다 (띠 테두리처럼 칸보다 넓은 선은 넣지 않는다)
             box = _cells._regrow_erased_edges(box, ink, (y0, y1), band_h)
         bx0, by0, bx1, by1 = _cells._grow_box(box, comps)
-        # 아래·위 그림 조각이 붙어 길어진 칸은 그 줄 높이 근처로 자른다
-        by0, by1 = max(by0, y0 - 0.4 * band_h), min(by1, y1 + 0.4 * band_h)
+        # 옆에 걸친 큰 아이콘을 골랐으면 그 덩어리 그대로 (여러 줄 높이가 맞다: 줄 높이로 자르거나 크기로 버리지 않는다)
+        on_side = next((c for c in mine if _box_iou((bx0, by0, bx1, by1), (c[0], c[1], c[0] + c[2], c[1] + c[3])) >= 0.5),
+                       None)
+        if on_side is not None:
+            bx0, by0, bx1, by1 = (min(bx0, on_side[0]), min(by0, on_side[1]),
+                                  max(bx1, on_side[0] + on_side[2]), max(by1, on_side[1] + on_side[3]))
+        else:
+            # 아래·위 그림 조각이 붙어 길어진 칸은 그 줄 높이 근처로 자른다
+            by0, by1 = max(by0, y0 - 0.4 * band_h), min(by1, y1 + 0.4 * band_h)
         box = (bx0, by0, bx1, by1)
         # 아이콘만 있는 줄은 아이콘이 글자보다 훨씬 클 수 있다 (줄 높이 = 아이콘 높이): 그 줄 높이로 크기를 잰다
         em = em if text_line else max(em, band_h / 2.2)
-        if (not (em * 0.35 <= bx1 - bx0 <= em * 3.0) or by1 - by0 > em * 2.5 or by1 - by0 < em * 0.3
+        if (not (em * 0.35 <= bx1 - bx0 <= em * 3.0) or (by1 - by0 > em * 2.5 and on_side is None)
+                or by1 - by0 < em * 0.3
                 or bx1 - bx0 < 0.55 * (by1 - by0)  # 세로로 가늘고 긴 것은 배경 그림 조각
                 or bx1 - bx0 > 2.4 * (by1 - by0)  # 가로로 긴 것은 라벨 띠
                 or float(ink[int(by0):int(by1), int(bx0):int(bx1)].mean()) < 0.15):  # 드문드문한 선 = 그림
             return None, "찾은 덩어리 크기가 아이콘 같지 않음"
         if by1 - by0 >= TALL_ICON * em and tall_box_problem(img, text, (bx0, by0, bx1, by1)):
             return None, "찾은 덩어리가 글자 두 줄 높이 (위아래 아이콘 두 개?)"
-        if text_line and text_h and by1 - by0 > INLINE_ICON_MAX * text_h:
+        if text_line and text_h and by1 - by0 > INLINE_ICON_MAX * text_h and on_side is None:
             # 글 줄 안의 아이콘은 글자 높이의 2배를 넘지 않는다 (사용자 규칙). 줄 띠가 색 판 전체로 잡혀 위아래 줄의 아이콘을
             # 한 상자로 감싸거나(5쪽 톱니+동전), 글 줄 아이콘을 아래 큰 아이콘 줄(포션)에 짝지은 경우: 다음 방법으로 다시 찾는다
             return None, "글 줄의 아이콘인데 글자 높이의 2배보다 큼 (다른 줄까지 잡힘)"

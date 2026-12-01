@@ -75,6 +75,10 @@ Rules:
   A line inside the region made only of icons, signs and numbers (e.g. a coin icon followed by +2, written
   [[?]] +2) IS text: keep it as its own line. Skip only decorative art, big stat numbers printed outside the
   region's text (card corners, badges), and small icons above a title.
+  Pictures much bigger than the letters (taller than two text lines) standing on their own line above the
+  region's text are card art, not text, even when they show game pieces: skip them. A small icon beside the
+  text, even one as tall as two lines, is still [[?]] at the start of the line it begins on.
+- An arrow or triangle printed between phrases (▶ ▸ ➤ →) is copied as that character, never as the ASCII >.
 - Formatting: wrap text that looks different from the region's ordinary text:
   <b>..</b> bolder, <i>..</i> slanted, <c1>..</c1> a different color (<c2> for a second different color, in
   order of first appearance on the card).

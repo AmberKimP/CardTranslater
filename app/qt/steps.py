@@ -468,3 +468,7 @@ class StepActions:
         self.page.refresh()
         if msg and getattr(self.page, "win", None) is not None:
             self.page.win.statusBar().showMessage(msg)
+        if dlg.resolved_all:  # 고칠 칸을 모두 처리하고 닫음: 이어서 ⑥ 한글 넣기 (0B의 ⑥ 단추를 누른 것과 같음)
+            b = self.page.step_buttons.get("compose")
+            if b is not None and b.isEnabled():
+                b.click()

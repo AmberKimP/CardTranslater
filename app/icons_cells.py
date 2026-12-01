@@ -189,6 +189,36 @@ def _set_partner(box, cells, seq, tok_pos: int, em_line: float, em: float, img=N
     return tuple(out)
 
 
+WORD_GAP_RATIO = 2.0  # 낱말 틈(고른 틈 중 가장 좁은 것)이 글자 틈(나머지 중 가장 넓은 것)의 이 배 이상이어야 낱말로 나눈다
+WORD_GAP_MIN_EM = 0.12  # 그리고 글자 높이의 이 비율 이상
+
+
+def _word_icon_cell(cells, line: str, k: int, em: float):
+    """띄어 쓰는 글(영어 등)에서 줄의 k번째 아이콘 토큰이 앞뒤 빈칸으로 떨어진 한 낱말이면, 그림의 칸을 낱말 틈으로 묶어
+    그 낱말 자리의 상자. 원문 낱말 수만큼 가장 넓은 틈으로 나누되, 그 틈들이 나머지(글자 사이) 틈보다 뚜렷이 넓을 때만
+    (WORD_GAP_RATIO·WORD_GAP_MIN_EM). 못 정하면 None. 일본어처럼 띄어 쓰지 않는 줄은 낱말이 하나라 늘 None."""
+    mark = "\u25a0"
+    words = [w for w in _ic.TOKEN_RE.sub(mark, line).split() if any(ch not in SMALL_MARKS for ch in w)]
+    marks = [i for i, w in enumerate(words) for _ch in range(w.count(mark))]
+    if len(words) < 2 or not (0 <= k < len(marks)) or words[marks[k]] != mark or len(cells) < len(words):
+        return None
+    wi = marks[k]
+    cells = sorted(cells, key=lambda c: c[0])
+    gaps = [cells[i + 1][0] - cells[i][2] for i in range(len(cells) - 1)]
+    order = sorted(range(len(gaps)), key=lambda i: -gaps[i])
+    cut, rest = sorted(order[:len(words) - 1]), order[len(words) - 1:]
+    narrowest = min(gaps[i] for i in cut) if cut else 0
+    widest_rest = max([gaps[i] for i in rest] or [0])
+    if narrowest < max(WORD_GAP_RATIO * max(widest_rest, 1), WORD_GAP_MIN_EM * em):
+        return None
+    bounds = [0] + [i + 1 for i in cut] + [len(cells)]
+    grp = cells[bounds[wi]:bounds[wi + 1]]
+    box = (min(c[0] for c in grp), min(c[1] for c in grp), max(c[2] for c in grp), max(c[3] for c in grp))
+    if box[2] - box[0] > 3.0 * em:  # 아이콘 하나로 보기엔 너무 넓은 묶음 (낱말 나눔이 틀림)
+        return None
+    return box
+
+
 def _ordinal_icon_cell(cells, seq, tok_pos: int, band_h: float, em: float):
     """아이콘 크기 칸(줄 높이의 70% 이상이거나 보통 글자보다 넓은 것)이 원문의 아이콘 수와 같으면 k번째 아이콘 칸."""
     n_tok = sum(1 for t in seq if t == "\u25a0")

@@ -728,12 +728,17 @@ def source_has_no_text(source, has_source: bool) -> bool:
 
 MISS_ROW_SHARE = 0.8  # 색으로 고른 글자 픽셀이 이만큼 이상 찾은 줄 안에 있고
 MISS_CORE_SHARE = 0.5  # 그림 방식 글자가 그 줄 안 색 글자 픽셀의 이만큼도 안 되면: 굵은 글자를 일부만 잡은 것
+# 이만큼도 안 되고, 기존 방식으로 가도 색으로 고른 글자를 그대로 쓸 때(획 방식으로 바꾸지 않을 때)도 기존 방식으로.
+# T2 SEV_07 1쪽 ‘Deceive the Pursuers’: 거친 무늬 명판 위 굵은 제목을 그림 방식이 꼭 50%만 잡아(2쪽은 43%라
+# 기존 방식) 획 가장자리가 남고 채운 자리가 글자 모양으로 밝게 떠 원래 글자가 읽혔다. 기본판 23·25·27·29쪽 제목
+# (51~55%)·16쪽(69%)도 그림 방식은 검은 글자 모양을 남기고 기존 방식은 깨끗했다. 기존 방식이 획 방식으로 바꾸는
+# 칸(기본판 5·7·8·11·13·14쪽: 획 방식은 다른 줄을 잡아 글자를 거의 못 지운다)은 그림 방식 그대로 둔다
+MISS_CORE_SHARE_KEPT = 0.7
 
 
-def _misses_solid_glyphs(pic: PictureText, tm) -> bool:
-    """그림 방식이 굵은 글자의 일부만 잡았나. 거친 무늬 명판 위 굵은 제목(T2 3쪽 ‘Security Checks’: 무늬가 거칠어
-    그림 배경으로 봄)은 색으로 고른 글자(tm.core)가 거의 다 그림 방식이 찾은 줄 안에 있는데, 그림 방식은 가는 획 기준이라
-    굵은 획의 22%만 잡아 글자가 반쯤 남았다. 진짜 그림 배경이면 색으로 고른 픽셀이 줄 밖 그림에 흩어져 있다."""
+def _miss_share(pic: PictureText, tm) -> float | None:
+    """그림 방식이 찾은 줄 안의 색 글자 픽셀(tm.core) 가운데 그림 방식도 글자로 잡은 비율.
+    색으로 고른 글자가 줄 안에 몰려 있지 않으면(진짜 그림 배경: 색으로 고른 픽셀이 줄 밖 그림에 흩어짐) None."""
     in_rows = np.zeros(tm.core.shape, bool)
     m = max(1, int(0.3 * pic.glyph_px))
     for r in pic.rows:
@@ -742,17 +747,32 @@ def _misses_solid_glyphs(pic: PictureText, tm) -> bool:
     total = int(tm.core.sum())
     inside = int((tm.core & in_rows).sum())
     if total == 0 or inside < MISS_ROW_SHARE * total:
+        return None
+    return int((pic.core & in_rows).sum()) / inside
+
+
+def _misses_solid_glyphs(pic: PictureText, tm, color_kept=None) -> bool:
+    """그림 방식이 굵은 글자의 일부만 잡았나. 거친 무늬 명판 위 굵은 제목(T2 3쪽 ‘Security Checks’: 무늬가 거칠어
+    그림 배경으로 봄)은 색으로 고른 글자(tm.core)가 거의 다 그림 방식이 찾은 줄 안에 있는데, 그림 방식은 가는 획 기준이라
+    굵은 획의 22%만 잡아 글자가 반쯤 남았다. 진짜 그림 배경이면 색으로 고른 픽셀이 줄 밖 그림에 흩어져 있다.
+    color_kept: 기존 방식으로 가면 색으로 고른 글자를 그대로 쓰는가를 묻는 함수 (자동 방식일 때 erase가 준다).
+    비율이 MISS_CORE_SHARE~MISS_CORE_SHARE_KEPT 사이면 그때만 기존 방식으로 (필요할 때만 부른다)."""
+    share = _miss_share(pic, tm)
+    if share is None:
         return False
-    return int((pic.core & in_rows).sum()) < MISS_CORE_SHARE * inside
+    if share < MISS_CORE_SHARE:
+        return True
+    return share < MISS_CORE_SHARE_KEPT and color_kept is not None and bool(color_kept())
 
 
 def region_text_mask(sub: np.ndarray, region_box: tuple[int, int, int, int], protect: np.ndarray | None, tm,
-                     source, has_source: bool):
+                     source, has_source: bool, color_kept=None):
     """erase_page가 영역 하나에 부른다: (PictureText 또는 None, 쓸 TextMask).
 
     읽은 원문에 글자가 없으면(비었거나 아이콘·숫자뿐) 아무것도 지우지 않는다. 글자 줄을 못 찾으면 (None, 원래 tm):
     기존 방식으로 지운다. 원문의 글 줄보다 찾은 줄이 많으면 아이콘 아래 이름표부터 남긴다.
-    그림 배경에서는 ‘밝은 글자 상자로 좁히기’를 쓰지 않고 원래 영역에서 찾는다."""
+    그림 배경에서는 ‘밝은 글자 상자로 좁히기’를 쓰지 않고 원래 영역에서 찾는다.
+    color_kept: _misses_solid_glyphs에 넘긴다 (기존 방식이 색으로 고른 글자를 그대로 쓸지 묻는 함수, 없으면 None)."""
     from app import erase_text
 
     if source_has_no_text(source, has_source):
@@ -768,7 +788,7 @@ def region_text_mask(sub: np.ndarray, region_box: tuple[int, int, int, int], pro
             pic = drop_label_rows(pic, len(pic.rows) - n_text)
         if n_text and len(pic.rows) > n_text:  # 그래도 많으면: 원문의 '/' 목록 줄(그림마다 붙은 이름표)로 고른다
             pic = keep_list_rows(pic, [t for t in source.split("\n") if t.strip() and not erase_text.is_icon_line(t)])
-    if pic is None or _misses_solid_glyphs(pic, tm):
+    if pic is None or _misses_solid_glyphs(pic, tm, color_kept):
         return None, tm
     return pic, erase_text.TextMask(pic.mask.copy(), pic.core.copy(), True, tm.texture, pic.glyph_px,
                                     ["복잡한 그림 배경: 줄지어 선 가는 획을 글자로 봄"], tm.dividers)

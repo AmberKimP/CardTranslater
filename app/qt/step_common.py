@@ -84,6 +84,11 @@ def _units(text: str) -> list[str]:
     return _UNIT_RE.findall(text or "")
 
 
+def _line_breaks_between(units: list[str], idx: list[int]) -> list[bool]:
+    """이웃한 아이콘 사이에 줄바꿈이 있는지 (아이콘 k와 k+1마다). 글 앞뒤 빈 줄 차이에는 흔들리지 않는다."""
+    return ["\n" in "".join(units[i + 1:j]) for i, j in zip(idx, idx[1:])]
+
+
 def fill_icon_names(reading: str, source: str, known=None, removed: bool | None = None) -> str:
     """읽은 결과 속 이름 없는 아이콘 [[?]]를, 지금 원문의 같은 자리에 있는 [[이름]]으로 바꾼다.
 
@@ -104,9 +109,13 @@ def fill_icon_names(reading: str, source: str, known=None, removed: bool | None 
         removed = any(ICON_TOKEN_RE.fullmatch(b[j]) and b[j] != UNKNOWN_ICON for j in jb)
     if removed and len(ia) > len(jb) and UNKNOWN_ICON not in b:
         return _fill_dropping_removed(a, b, known)
-    if ia and len(ia) == len(jb):
-        # 아이콘 수가 같으면 순서대로 짝짓는다 (옆 글자·빈칸이 조금 달라도: ‘2 [[?]]’ ↔ ‘2[[crate]]’,
-        # ‘[[?]]工房 / ’ ↔ ‘[[workshop]]/’ — 글자 단위로 맞추면 이런 곳은 이름을 못 붙였다)
+    same_lines = "".join(a).strip("\n").count("\n") == "".join(b).strip("\n").count("\n")
+    if ia and len(ia) == len(jb) and (not same_lines or _line_breaks_between(a, ia) == _line_breaks_between(b, jb)):
+        # 아이콘 수가 같고 줄 나눔(이웃 아이콘이 같은 줄인지)도 같으면 순서대로 짝짓는다 (옆 글자·빈칸이 조금 달라도:
+        # ‘2 [[?]]’ ↔ ‘2[[crate]]’, ‘[[?]]工房 / ’ ↔ ‘[[workshop]]/’ — 글자 단위로 맞추면 이런 곳은 이름을 못 붙였다).
+        # 줄 나눔이 다르면 순서만으로는 틀리게 짝짓는다 (SEV_07 1쪽: 읽은 결과 ‘[[?]] [[?]][[?]] / [[?]] The…’와
+        # 원문 ‘[[a]][[b]] / … Trust [[c]] Identi[[d]]fy’ — c가 셋째 그림 칸, d가 줄 앞 아이콘에 붙었다).
+        # 줄 수부터 다르면(사람이 원문 줄바꿈을 고친 칸 등) 줄 나눔으로는 가를 수 없어 예전처럼 순서대로.
         for i, j in zip(ia, jb):
             n = b[j]
             if a[i] == UNKNOWN_ICON and n != UNKNOWN_ICON and (known is None or n[2:-2] in known):

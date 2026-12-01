@@ -794,7 +794,8 @@ def split_icon(info, work: Path, occ_id: str, part_box) -> dict:
     return {"first": o.id, "second": new_id, "groups": [r1["group"], r2["group"]]}
 
 
-def _insert_token(info, res: "ScanResult", cell_occ: "Occurrence", src: str, at: int, note: str) -> tuple[str, int, int]:
+def _insert_token(info, res: "ScanResult", cell_occ: "Occurrence", src: str, at: int, note: str,
+                  spaced: bool = False) -> tuple[str, int, int]:
     """그 칸 원문 src의 글자 위치 at에 [[?]]를 넣어 추출 결과 파일에 쓰고, 같은 칸 자리들의 순번(index·ti·줄·순서)과
     icon_numbers 순번을 맞춘다 (res만 고침, 저장은 부른 쪽이). 돌려줌 (새 원문, 새 토큰의 ti, 새 [[?]]의 index)."""
     fd = _ic._occ_dir(info, cell_occ.file)
@@ -802,7 +803,7 @@ def _insert_token(info, res: "ScanResult", cell_occ: "Occurrence", src: str, at:
     ph_old = [ti for ti, t in enumerate(toks) if t.group(1) == "?"]
     new_ti = sum(1 for t in toks if t.start() < at)
     new_idx = sum(1 for t in toks if t.group(1) == "?" and t.start() < at)
-    new_src = src[:at] + _ic.PLACEHOLDER + src[at:]
+    new_src = src[:at] + (spaced_placeholder(src, at) if spaced else _ic.PLACEHOLDER) + src[at:]
     for f in _ic._extract_files(fd, cell_occ.page):
         rec = json.loads(f.read_text(encoding="utf-8"))
         r = (rec.get("regions") or {}).get(cell_occ.region)
@@ -906,12 +907,44 @@ def insert_at(text: str, box, token_boxes: dict, size: tuple[int, int], bands: l
     total = sum(c[2] for c in cells) or 1.0
     f = min(1.0, max(0.0, (cx - xa) / (xb - xa))) if xb > xa else (0.0 if cx <= xa else 1.0)
     want = f * total
+    # 띄어 쓰는 영어 줄에서는 라틴 글자 둘 사이(낱말 한가운데)에는 넣지 않는다 (SEV_07 1쪽: ‘Trust ▸ Identify’의 ▸를
+    # 감싸자 ‘Identi[[arrow]]fy’가 되었다). 숫자·문장 부호 옆은 그대로 된다 (‘Gain 2[[coin]].’)
+    spaced = latin_spaced(lines[li])
+
+    def word_edge(p: int) -> bool:
+        return not (0 < p < len(text) and _LATIN.match(text[p - 1]) and _LATIN.match(text[p]))
     best, best_d, acc = a, abs(want), 0.0
     for c0, c1, wdt in cells:
         acc += wdt
+        if spaced and not word_edge(c1):
+            continue
         if abs(acc - want) < best_d:
             best, best_d = c1, abs(acc - want)
     return best
+
+
+_LATIN = re.compile(r"[A-Za-z]")
+_CJK = re.compile(r"[ぁ-んァ-ヶ一-龯々가-힣]")
+
+
+def latin_spaced(line: str) -> bool:
+    """띄어 쓰는 영어(라틴 글자) 줄인가: 아이콘 토큰을 뺀 글에 라틴 글자 2자 이상인 낱말이 빈칸으로 나뉘어 둘 이상 있고
+    일본어·한국어 글자가 없다. 빈칸이 하나 섞인 일본어 줄(‘それをした場合 [[coin]] +2’)은 아니다."""
+    t = _ic.TOKEN_RE.sub("", line)  # 토큰은 빼고 본다 (붙여 적은 ‘AB[[?]]CD’는 한 낱말)
+    return not _CJK.search(t) and sum(1 for w in t.split() if len(_LATIN.findall(w)) >= 2) >= 2
+
+
+def spaced_placeholder(src: str, at: int) -> str:
+    """at에 넣을 [[?]] (띄어 쓰는 영어 줄이면 앞뒤 라틴 글자 낱말과 빈칸 하나로 떨어지게: ‘Trust Identify’ →
+    ‘Trust [[?]] Identify’). 숫자·문장 부호·빈칸·아이콘 토큰 옆은 붙인 그대로 (‘2[[crate]]’, ‘[[coin]].’), 일본어 줄도 그대로."""
+    st = src.rfind("\n", 0, at) + 1
+    en = src.find("\n", at)
+    end = en if en >= 0 else len(src)
+    if not latin_spaced(src[st:end]):
+        return _ic.PLACEHOLDER
+    pre = " " if at > st and _LATIN.match(src[at - 1]) else ""
+    post = " " if at < end and _LATIN.match(src[at]) else ""
+    return pre + _ic.PLACEHOLDER + post
 
 
 def add_icon(info, work: Path, anchor_occ: str, box) -> dict:
@@ -989,7 +1022,7 @@ def _add_icon_at(info, work: Path, res: "ScanResult", a: "Occurrence", box) -> d
     except Exception:  # noqa: BLE001 - 띠를 못 찾으면 높이 비율·그림 폭으로
         pass
     at = insert_at(src, (x0, y0, x1, y1), token_boxes, (W, H), bands, span, line_bands)
-    new_src, new_ti, new_idx = _insert_token(info, res, a, src, at, "카드 보기에서 원문에 없던 아이콘을 넣음")
+    new_src, new_ti, new_idx = _insert_token(info, res, a, src, at, "카드 보기에서 원문에 없던 아이콘을 넣음", spaced=True)
     new_id = next_occ_id(res, work)
     g = f"위치 못 찾음 {new_id}"
     line, order, _nm = _ic.tokens_in(new_src)[new_ti]

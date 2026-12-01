@@ -458,9 +458,9 @@ class ResultViewer(QDialog):
         n_bad = sum(1 for p in allp if self.problems(p["status"]))
         self.info.setText(f"{len(allp)}쪽 · 문제 있는 쪽 {n_bad}" + (" — 주황 쪽을 먼저 보세요" if n_bad else ""))
         self.info.setStyleSheet("color: #B35C00; font-weight: 600;" if n_bad else "color: #6E6E73;")
-        self.footer.setText("영역을 고르면 오른쪽에서 그 칸의 번역·글꼴·크기·정렬·지우기 방식을 고치고 저장할 수 있습니다."
-                            if self.file_dir() is not None
-                            else "시험 결과입니다. 프로젝트의 지운 카드·한글 카드는 바뀌지 않았습니다."
+        self.footer.setText(("영역을 고르면 오른쪽에서 그 칸의 번역·글꼴·크기·정렬·지우기 방식을 고치고 저장할 수 있습니다."
+                             if self.file_dir() is not None
+                             else "시험 결과입니다. 프로젝트의 지운 카드·한글 카드는 바뀌지 않았습니다.")
                             + (f" {self._note}" if self._note else ""))
         self.items = [p for p in allp if self.problems(p["status"])] if self.only.isChecked() else allp
         self.pages.clear()
@@ -1336,6 +1336,21 @@ class OutputActions:
                 lines.append(f"    원래 배열 이미지 {len(f['sheet_images'])}장: {Path(f['sheet_images'][0]).parent}")
             if f.get("sheet_error"):
                 lines.append(f"    {f['sheet_error']}")
+        if r.state == "done" and all(f.get("state") == "done" for f in r.files):
+            # 모두 끝났다: 묻지 않고 바로 결과 보기. 글자 축소·넘침·배열 이미지 실패 같은 알림은 결과 보기 아래 안내에 붙인다
+            warn = []
+            for f in r.files:
+                if f.get("summary"):
+                    warn.append(f"{f['file']}: " + ", ".join(f"{k} {v}" for k, v in f["summary"].items()))
+                if f.get("reused"):
+                    warn.append(f"{f['file']}: 바뀐 카드 {f.get('composed', 0)}장만 다시 넣음 (그대로 {f['reused']}장)")
+                if f.get("sheet_images"):
+                    warn.append(f"{f['file']}: 원래 배열 이미지 {len(f['sheet_images'])}장 → "
+                                f"{Path(f['sheet_images'][0]).parent}")
+                if f.get("sheet_error"):
+                    warn.append(f"{f['file']}: {f['sheet_error']}")
+            self.results(note=" / ".join(warn))
+            return
         box = QMessageBox(self.page)
         box.setWindowTitle("한글 넣기")
         box.setText("\n".join(lines) + (f"\n\n{r.reason}" if r.reason else ""))
@@ -1399,14 +1414,14 @@ class OutputActions:
         return True
 
     # ---- 결과 보기
-    def results(self):
+    def results(self, note: str = ""):
         if not self._pick_group("결과 보기", self._can_view):
             return
         runs = [(f["key"], Path(f["dir"]) / "translated") for f in self._files() if f["composed"]]
         if not runs:
             QMessageBox.information(self.page, "결과 보기", "아직 한글을 넣은 파일이 없습니다")
             return
-        ResultViewer(runs, self.page).exec()
+        ResultViewer(runs, self.page, note=f"한글 넣기 알림: {note}" if note else "").exec()
 
     # ---- 시험 실행
     def test_run(self):

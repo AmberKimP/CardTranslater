@@ -431,23 +431,31 @@ class CardViewer(QDialog):
         # 버튼 코드 순서 (01~09): 같은 모양 · 저장 · 추가 · 삭제 · 합치기 · 되돌리기 · 문장 · 포함 · 흡수
         _adopt(icons_body, (self.icon_list, self.same_shape, self.save_btn, self.add_btn, self.del_btn, self.merge_btn,
                             self.restore_btn, self.sentence_btn, self.absorb_btn, self.overlap_btn))
-        # 띠 오른쪽: 같은 모양에 모두 적용 · 아이콘 추가 (고른 아이콘이 아니라 새 아이콘을 넣는 일. 조작 줄에 두면
-        # 작은 노트북에서 창 최소 폭이 화면보다 넓어졌다)
-        side = QVBoxLayout()
-        side.setSpacing(4)
-        side.addWidget(self.same_shape)
-        side.addWidget(self.add_btn)
-        side.addStretch(1)
+        # 띠 오른쪽 2x2: 윗줄 = 고른 아이콘을 다시 자르기·삭제(02·04), 아랫줄 = 같은 모양에 모두 적용 · 아이콘 추가(01·03).
+        # (고른 아이콘이 아니라 새 아이콘을 넣는 일은 아래로. 조작 줄에 다 두면 작은 노트북에서 창 최소 폭이 화면보다 넓어졌다.)
+        # 버튼 코드는 _adopt 순서라 자리가 바뀌어도 같다.
+        side = QGridLayout()
+        side.setHorizontalSpacing(4)
+        side.setVerticalSpacing(4)
+        side.addWidget(self.save_btn, 0, 0)
+        side.addWidget(self.del_btn, 0, 1)
+        side.addWidget(self.same_shape, 1, 0)
+        side.addWidget(self.add_btn, 1, 1)
+        side_box = QVBoxLayout()
+        side_box.setSpacing(0)
+        side_box.addLayout(side)
+        side_box.addStretch(1)
         strip = QHBoxLayout()
         strip.setSpacing(8)
         strip.addWidget(self.icon_list, 1)
-        strip.addLayout(side)
+        strip.addLayout(side_box)
+        # 조작 줄: 아이콘 단위(합치기·되돌리기·포함·흡수)는 왼쪽, 문장 단위(이 문장만 원본 그대로)는 오른쪽 끝
         acts = QHBoxLayout()
         acts.setSpacing(4)
-        for b in (self.save_btn, self.del_btn, self.merge_btn, self.restore_btn, self.sentence_btn,
-                  self.absorb_btn, self.overlap_btn):
+        for b in (self.merge_btn, self.restore_btn, self.absorb_btn, self.overlap_btn):
             acts.addWidget(b)
         acts.addStretch(1)
+        acts.addWidget(self.sentence_btn)
         il = QVBoxLayout(icons_body)
         il.setContentsMargins(0, 0, 0, 0)
         il.setSpacing(4)
