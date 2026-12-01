@@ -25,3 +25,22 @@ def test_terminate_now_keeps_exit_code_and_flushes_output():
     r = subprocess.run([sys.executable, "-c", CODE], cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert r.returncode == 3, r.stderr
     assert "before-exit" in r.stdout and "never" not in r.stdout
+
+
+RAISE = """
+import os, sys
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import app.qt.main as m
+def boom():
+    raise ValueError("start-failed")
+m.main = boom
+sys.excepthook = lambda t, v, tb: print("hook:", v, flush=True)
+m.run_and_exit()
+print("never")
+"""
+
+
+def test_run_and_exit_logs_exception_and_exits_with_error():
+    r = subprocess.run([sys.executable, "-c", RAISE], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert r.returncode == 1, r.stderr
+    assert "hook: start-failed" in r.stdout and "never" not in r.stdout

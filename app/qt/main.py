@@ -1218,6 +1218,19 @@ def main(argv: list[str] | None = None) -> int:
     return app.exec()
 
 
+def run_and_exit() -> None:
+    """시작점(python -m app.qt·exe): main()을 돌리고 exit_process로 끝낸다. main()이 예외로 끝나도 기록을 남긴 뒤
+    같은 길로 끝낸다 (예외가 그냥 올라가면 파이썬 마무리 정리가 돌아 Qt 객체를 지우다 죽던 문제가 다시 난다)."""
+    try:
+        code = main()
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except BaseException:  # noqa: BLE001 - 시작점: 기록하고 오류 코드로 끝낸다
+        sys.excepthook(*sys.exc_info())  # 로그·crash.log (applog가 설치한 훅)
+        code = 1
+    exit_process(code)
+
+
 def exit_process(code: int, wait_ms: int = -1) -> None:
     """main()이 끝난 뒤 프로세스를 끝낸다: 작업 스레드를 기다리고 로그를 비운 뒤, 파이썬의 마무리 정리 없이 바로 끝낸다.
 
