@@ -1061,12 +1061,13 @@ def match_in_band(img: np.ndarray, tpl: np.ndarray, band: tuple[float, float], g
 
 
 def refine_icon_boxes(img: np.ndarray, text: str, found: list, line_bands: list | None,
-                      templates: dict) -> tuple[list, list[str]]:
+                      templates: dict, matched: set | None = None) -> tuple[list, list[str]]:
     """줄 배치로 찾은 글 속 아이콘 자리(found = icon_boxes 결과)를 사전 그림으로 다시 확인한다.
     line_bands: 원문 글 줄마다 (y0, y1, 글자 높이) px — 지우기가 원문 줄에 맞춘 줄 (못 맞췄으면 None: 그대로 둔다).
     - 그 줄 띠에서 사전 그림이 뚜렷이 찾아지면 그 자리를 쓴다 (줄 배치가 그림 조각을 줄로 봐 엉뚱한 곳을 고른 경우).
       줄 배치로 못 찾은 아이콘은 더하지 않는다 (사전 그림이 큰 장식 그림의 일부를 잘라 낸 것이면 장식 반쪽만 지운다)
     - 사전 그림으로 못 찾았고 줄 배치 자리가 그 줄 띠 밖이면 버린다 (엉뚱한 그림을 지우지 않게)
+    matched: 주면 사전 그림으로 잡은 상자(사전 그림 틀 전체 크기, 둘레 여백 포함)를 넣는다. 나머지 상자는 잉크로 잡은 것.
     반환: (고친 목록, 바꾼 것 설명)."""
     if not line_bands or not templates or "[[" not in (text or ""):
         return found, []
@@ -1108,6 +1109,8 @@ def refine_icon_boxes(img: np.ndarray, text: str, found: list, line_bands: list 
                     if not near:
                         notes.append(f"{nm}: 사전 그림으로 자리를 다시 잡음 ({li + 1}째 줄)")
                     out[i] = (nm, tuple(int(v) for v in hit[1]), False)
+                    if matched is not None:
+                        matched.add(out[i][1])
                 elif not in_band(out[i][1]):
                     drop.add(i)
                     notes.append(f"{nm}: 찾은 자리가 원문 줄 밖이라 지우지 않음 ({li + 1}째 줄)")

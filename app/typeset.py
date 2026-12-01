@@ -89,6 +89,12 @@ class TextStyle:
     icons_dir: str | None = None
     icon_scale: float = 1.1  # 글자(한글 잉크) 높이 대비
     icon_scales: dict = field(default_factory=dict)  # 아이콘 사전의 아이콘별 표시 크기 {이름: 배율}
+    # 크기가 원본 아이콘의 잉크 상자로 잰 것인 아이콘 이름: 사전 그림도 둘레 여백을 잘라 잉크만 그 크기로 그린다
+    ink_icons: frozenset = frozenset()
+    # 원본 줄 앞 큰 아이콘의 (이름, 왼쪽 x, 가운데 y) (틀 좌표). 두 줄에 걸친 아이콘은 줄 가운데보다 아래에 있어 그 높이에
+    # 그린다. 한글 줄 앞 아이콘이 원래 자리에서 옆으로 아이콘 높이의 1/4 넘게(가운데 정렬 짧은 줄 등) 또는 위아래로
+    # 절반 넘게(줄이 다른 자리로 감) 떨어지면 쓰지 않는다 (내린 아이콘이 다음 줄 글자를 덮는다)
+    lead_icon_at: tuple | None = None
     # 180이면 글자를 pivot(pt) 둘레로 180도 돌려 그린다 (카드 위 반쪽처럼 거꾸로 인쇄된 영역).
     # 배치 계산은 돌린 틀(frame) 좌표에서 하고, 그릴 때만 돌린다.
     rotate: int = 0
@@ -142,6 +148,36 @@ class TextStyle:
 
 
 # ---------------------------------------------------------------- 글꼴 메트릭
+ICON_INK_ALPHA = 128  # 아이콘 그림에서 이 불투명도 이상인 화소를 잉크로 본다 (사전 그림의 흐린 가장자리·투명 여백은 빼고)
+
+
+def icon_ink_png(path: str) -> tuple[bytes | None, float]:
+    """아이콘 그림을 잉크 상자(불투명도 ICON_INK_ALPHA 이상)로 자른 PNG와 그 가로세로 비.
+    자를 것이 없으면 (None, 그림 전체 비). 지우기는 원본 아이콘을 잉크 상자로 재지만 사전 그림은 카드에서 오려 둘레
+    여백이 있다: 그림 전체를 그 높이로 그리면 잉크가 원본의 4분의 3쯤으로 작게 보였다 (SEV_07 모자 쓴 사람)."""
+    p = Path(path)
+    return _icon_ink_png(str(p), p.stat().st_mtime_ns)
+
+
+@lru_cache(maxsize=128)
+def _icon_ink_png(path: str, _mtime: int) -> tuple[bytes | None, float]:
+    import io
+
+    from PIL import Image
+
+    with Image.open(path) as im:
+        im = im.convert("RGBA")
+        W, H = im.size
+        box = im.getchannel("A").point(lambda v: 255 if v >= ICON_INK_ALPHA else 0).getbbox()
+        if box:  # 흐린 가장자리 1px은 남긴다 (딱 자르면 테두리가 거칠다)
+            box = (max(0, box[0] - 1), max(0, box[1] - 1), min(W, box[2] + 1), min(H, box[3] + 1))
+        if not box or box == (0, 0, W, H):
+            return None, W / H
+        buf = io.BytesIO()
+        im.crop(box).save(buf, format="PNG")
+        return buf.getvalue(), (box[2] - box[0]) / (box[3] - box[1])
+
+
 @lru_cache(maxsize=64)
 def _bold_variant(path: str) -> str | None:
     p = Path(path)
@@ -200,6 +236,8 @@ class FontMeasurer:
             try:
                 pm = pymupdf.Pixmap(str(path))
                 aspect = pm.width / pm.height
+                if name in self.style.ink_icons:
+                    aspect = icon_ink_png(str(path))[1]
             except Exception:  # noqa: BLE001
                 pass
         return h * aspect, h
@@ -208,6 +246,20 @@ class FontMeasurer:
         if not self.style.icons_dir:
             return None
         return Path(self.style.icons_dir) / f"{name}.png"
+
+    def icon_image(self, name: str) -> dict | None:
+        """insert_image에 넘길 그림 (filename= 또는 stream=). 잉크 상자로 잰 아이콘은 둘레 여백을 자른 그림."""
+        p = self.icon_path(name)
+        if not p or not p.exists():
+            return None
+        if name in self.style.ink_icons:
+            try:
+                png, _a = icon_ink_png(str(p))
+                if png is not None:
+                    return {"stream": png}
+            except Exception:  # noqa: BLE001
+                pass
+        return {"filename": str(p)}
 
     def advance(self, atom: Atom, size: float) -> float:
         if atom.kind == "icon":
@@ -366,8 +418,12 @@ def _draw_line(page, atoms: list[Atom], x: float, baseline: float, size: float, 
             w, h = m.icon_size(a.text, size)
             ht, hb = m.hangul_ink()
             cy = baseline - (ht - hb) / 2 * size
-            p = m.icon_path(a.text)
-            if p and p.exists():
+            at = style.lead_icon_at
+            if (at is not None and at[0] == a.text and abs(at[2] - cy) <= h / 2 and abs(at[1] - x) <= h / 4
+                    and all(b.kind == "space" for b in atoms[:i])):  # 원래 자리 그대로인 줄 앞 큰 아이콘: 원래 높이에
+                cy = at[2]
+            img = m.icon_image(a.text)
+            if img is not None:
                 if fill_shape is not None and fill_shape.text_cont:
                     # 외곽선 줄: 아이콘 왼쪽 글자 채움을 먼저 그린다 (그리는 순서 = 읽는 순서, 가짜 굵게 획이 아이콘을 덮지 않게)
                     fill_shape.commit()
@@ -375,7 +431,7 @@ def _draw_line(page, atoms: list[Atom], x: float, baseline: float, size: float, 
                 r_icon = pymupdf.Rect(x, cy - h / 2, x + w, cy + h / 2)
                 if rot:
                     r_icon = _rotate_rect(r_icon, style.pivot)
-                page.insert_image(r_icon, filename=str(p), rotate=180 if rot else 0)
+                page.insert_image(r_icon, rotate=180 if rot else 0, **img)
         elif a.kind == "char":
             ff, fake_bold = m.file_for_char(a.text, a.fmt)
             color = style.color

@@ -18,6 +18,7 @@ def _issues(dlg, *levels):
     for r, lv in zip(dlg.rows, levels):
         r["level"] = lv
         r["status"] = []
+    dlg._saw_issues = any(dlg._is_issue(r) for r in dlg.rows)  # 불러올 때처럼
     dlg.view.setCurrentIndex(1)  # 확인 안 한 칸
     dlg._apply_filter(force=True)
 
@@ -37,6 +38,33 @@ def test_review_confirm_goes_to_next_issue_then_first_then_closes(qapp, tmp_path
     assert dlg.current_row()["page"] == 1 and not dlg.resolved_all
     dlg.confirm_next()  # 마지막 이슈까지 처리: 창이 닫힌다
     assert dlg.resolved_all and dlg._closed
+
+
+def test_review_closes_on_plain_row_after_issues_handled_another_way(qapp, tmp_path, monkeypatch):
+    """이슈를 ‘저장’(확인 표시)으로 다 처리한 뒤 보통 칸에서 ‘확인 → 다음 칸’을 눌러도 닫힌다 (1.39.0: 다음 줄로만 감)."""
+    info, fd, dlg = _review(tmp_path, monkeypatch)
+    _answers(monkeypatch)
+    _issues(dlg, "ok", "must")
+    dlg._select_id(dlg.view_ids[1])
+    dlg.save_here()  # 2쪽 이슈를 저장으로 확인
+    assert not any(dlg._is_issue(r) for r in dlg.rows) and not dlg._closed
+    dlg._select_id(dlg.view_ids[0])  # 이슈 아닌 1쪽에서
+    dlg.confirm_next()
+    assert dlg.resolved_all and dlg._closed
+
+
+def test_review_scope_change_forgets_issues_of_previous_scope(qapp, tmp_path, monkeypatch):
+    """앞 범위에서 본 이슈 때문에, 이슈가 없는 다른 범위의 보통 칸에서 닫고 ⑥을 시작하지 않는다."""
+    info, fd, dlg = _review(tmp_path, monkeypatch)
+    _answers(monkeypatch)
+    dlg._saw_issues = True  # 앞 범위에 이슈가 있었다
+    dlg._on_scope_changed()
+    qapp.processEvents()
+    assert not dlg._saw_issues
+    dlg._select_id(dlg.view_ids[0])
+    dlg.confirm_next()
+    assert not dlg.resolved_all and not dlg._closed
+    dlg.done(0)
 
 
 def test_review_without_any_issue_keeps_plain_next_row(qapp, tmp_path, monkeypatch):

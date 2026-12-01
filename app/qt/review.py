@@ -82,6 +82,7 @@ class TranslationReviewDialog(QDialog):
         self._pv_pending = 0
         self._closed = False
         self.resolved_all = False  # ‘확인 → 다음 칸’으로 마지막 고칠 칸까지 처리하고 창을 닫음 (부른 쪽이 ⑥ 한글 넣기로 이어감)
+        self._saw_issues = False  # 이 범위를 연 뒤 고칠 칸(이슈)이 있었나 (저장·원본 그대로로 다 처리해도 ‘확인 → 다음 칸’에서 닫게)
         self._first = True
         self._text_font = source_font(self.font(), 1)
 
@@ -489,6 +490,7 @@ class TranslationReviewDialog(QDialog):
             return
         self.rows = r["rows"]
         self.by_id = {x["id"]: x for x in self.rows}
+        self._saw_issues = self._saw_issues or any(self._is_issue(x) for x in self.rows)
         self.excel = r["excel"]
         self.multi_file = len({x["file_key"] for x in self.rows}) > 1
         self._shown_id = None
@@ -573,6 +575,7 @@ class TranslationReviewDialog(QDialog):
         self._busy = True
         self.region.setCurrentIndex(0)
         self._busy = False
+        self._saw_issues = False  # 다른 범위: 이 범위에 이슈가 있었는지 새로 본다 (앞 범위 이슈로 닫지 않게)
         self.load()
 
     def _on_filter_changed(self, _idx=None):
@@ -963,11 +966,11 @@ class TranslationReviewDialog(QDialog):
     def confirm_next(self):
         """확인하고 다음으로. 고칠 칸(이슈)이 있는 범위면 이슈 순서로 간다:
         뒤에 남은 이슈가 있으면 그 다음 이슈, 뒤에 없고 앞에 남았으면 첫 이슈, 모두 처리했으면 창을 닫는다
-        (닫으면 부른 쪽이 ⑥ 한글 넣기로 이어 간다). 처음부터 이슈가 없는 범위는 그냥 다음 줄."""
-        # 지금 남은(확인 안 한) 이슈가 있을 때만 이슈 순서로 간다. level은 글자 검사 결과라 확인한 뒤에도 그대로라,
-        # 예전에 다 확인한 범위를 다시 열어 보통 칸을 고칠 때 창이 닫히지 않게 확인 여부까지 본다.
-        had_issues = any(self._is_issue(r) for r in self.rows)
-        if not had_issues:
+        (닫으면 부른 쪽이 ⑥ 한글 넣기로 이어 간다). 이 범위를 연 뒤 이슈가 한 번도 없었으면 그냥 다음 줄."""
+        # 이슈를 ‘저장’·‘원본 그대로’로 처리해 남은 이슈가 없어진 뒤 보통 칸에서 눌러도 닫는다 (예전: 누르기 전에 남은
+        # 이슈가 없으면 그냥 다음 줄이라 다 처리해도 닫히지 않았다). 예전에 다 확인한 범위를 다시 열면 이슈가 없었으므로
+        # level이 남아 있어도 닫지 않고 다음 줄 (level은 글자 검사 결과라 확인한 뒤에도 그대로).
+        if not self._saw_issues:
             self._commit(advance=True)
             return
         if not self._commit(advance=False):

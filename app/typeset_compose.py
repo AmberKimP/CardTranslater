@@ -721,11 +721,12 @@ def _source_lines_for(lines: list[dict], source_text: str | None) -> list[str] |
 
 
 def _line_style(style_d: dict, base_dir, ln: dict, region_accents: list[str], pivot=None,
-                icon_fit: dict | None = None, **kw) -> TextStyle:
+                icon_fit: dict | None = None, ink_names: frozenset = frozenset(), **kw) -> TextStyle:
     """원문 줄 모양(색·테두리·굵기·정렬·다른 색 낱말)을 따른 서식. 영역 서식에 직접 적은 값이 먼저다."""
     st = TextStyle.from_region_style(style_d, base_dir, ink_height_pt=ln["glyph_h_pt"], **kw)
     if pivot is not None:
         st.rotate, st.pivot = 180, pivot
+    st.lead_icon_at = ln.get("_lead_icon_at") if pivot is None else None  # 뒤집은 칸은 좌표를 다시 맞추지 않으므로 안 씀
     if "color" not in style_d:
         st.color = ln["color"]
     mode = style_d.get("align") or ""  # 영역 설정: ''(자동) | left | center | right | original(원래 위치 그대로)
@@ -745,6 +746,8 @@ def _line_style(style_d: dict, base_dir, ln: dict, region_accents: list[str], pi
     st.icon_scales = {k: (LAYOUT_ICON_SCALE if abs(v - 1.1) < 1e-6 else v) for k, v in (st.icon_scales or {}).items()}
     if icon_fit:  # 지울 때 잰 원본 아이콘 크기(그 줄 글자 높이 대비)가 있으면 그 크기로
         st.icon_scales = {**st.icon_scales, **icon_fit}
+        # 원본 잉크 상자로 잰 크기(ink_icon_names): 사전 그림도 둘레 여백을 잘라 잉크만 그 크기로 그린다
+        st.ink_icons = frozenset(n for n in icon_fit if n in ink_names)
     return st
 
 
@@ -791,6 +794,17 @@ def layout_icon_scales(layout: dict, text: str | None, dict_scales: dict | None 
     fit = with_guessed_icon_scales(measured, text, dict_scales)
     fit.update({k: v for k, v in box_icon_scales(layout).items() if k not in measured})
     return fit
+
+
+def ink_icon_names(layout: dict) -> frozenset:
+    """크기를 원본 아이콘의 잉크 상자로 잰 아이콘 이름: 지우기가 잰 크기(또는 상자로 잰 크기)가 있고 그 이름의 상자가
+    모두 잉크로 잡은 것(ink_box: 줄 배치·사람이 확정한 상자)일 때. 사전 그림 틀로 잡은 상자(둘레 여백 포함), ink_box를 적기 전
+    지운 결과, 다른 아이콘 크기로 짐작한 아이콘은 넣지 않는다 (그런 아이콘의 잉크를 잰 크기로 키우면 원본보다 커진다)."""
+    sized = set(measured_icon_scales(layout)) | set(box_icon_scales(layout))
+    by: dict[str, list[dict]] = {}
+    for ic in layout.get("icons") or []:
+        by.setdefault(ic.get("name"), []).append(ic)
+    return frozenset(n for n, ics in by.items() if n in sized and all(ic.get("ink_box") is True for ic in ics))
 
 
 def with_guessed_icon_scales(icon_fit: dict, text: str | None, dict_scales: dict | None = None) -> dict:
@@ -1143,7 +1157,7 @@ def fit_whole_region(page: pymupdf.Page, rect, text: str, style_d: dict, layout:
     top = max(rect.y0, min(min(tops), rect.y1 - gh))
     boxes = [pymupdf.Rect(rect.x0, top, rect.x1, rect.y1), rect]  # 원문 첫 줄 위부터, 안 되면 영역 전체
     icon_fit = layout_icon_scales(layout, text, style_d.get("icon_scales"))
-    st = _line_style(style_d, base_dir, ln0, [], None, icon_fit, line_pitch_pt=pitch)
+    st = _line_style(style_d, base_dir, ln0, [], None, icon_fit, ink_icon_names(layout), line_pitch_pt=pitch)
     mode = style_d.get("align") or ""
     if mode in ("left", "center", "right"):
         st.align = mode
@@ -1185,6 +1199,7 @@ class _LayoutCtx:
     pivot: tuple[float, float] | None
     icons: list
     icon_fit: dict
+    ink_names: frozenset
     region_accents: list[str]
     slot_k: float
     left: float
@@ -1213,7 +1228,44 @@ def _layout_good_lines(layout: dict, source_text: str | None) -> list[dict] | No
     if src_of:  # 줄마다 원문 (문장 묶음의 왼쪽 시작점을 잴 때 괄호로 시작하는 줄을 가린다)
         good = [{**ln, "_src": s} for ln, s in zip(good, src_of)]
     # 지운 줄 앞·뒤 아이콘은 그 줄의 일부: 줄 상자를 아이콘까지 넓힌다 (한글 줄 앞 아이콘을 원래 아이콘 자리에 그린다)
-    return with_edge_icons(good, layout.get("icons") or [])
+    return with_tall_lead_icons(with_edge_icons(good, layout.get("icons") or []), layout.get("icons") or [], good)
+
+
+TALL_ICON_LINES = 1.5  # 줄 앞 아이콘 상자가 그 줄 글자 높이의 이 배보다 크면 두 줄에 걸친 아이콘으로 본다
+
+
+def with_tall_lead_icons(lines: list[dict], icons: list[dict], orig: list[dict] | None = None) -> list[dict]:
+    """두 줄에 걸친 큰 줄 앞 아이콘(SEV_07 모자 쓴 사람: 첫 줄 위에서 둘째 줄 아래까지)의 원래 높이(가운데 y)를
+    그 아이콘으로 시작하는 원문 줄에 ‘_lead_icon_at’(이름, 왼쪽 x, 가운데 y)로 붙인 사본. 한글 줄 앞 아이콘은 줄 가운데에 그리므로
+    그대로 두면 원본보다 위로 올라간다. 원문 줄(_src)이 없으면 아이콘과 겹치는 가장 위 줄.
+    orig: with_edge_icons 전 줄. 주면 이 아이콘 가운데에 가까워 다른 줄(보통 둘째 줄)을 아이콘까지 넓혔던 것을 되돌리고
+    아이콘으로 시작하는 줄을 넓힌다 (둘째 줄이 아이콘 자리에서 시작하면 내린 아이콘이 둘째 줄 첫 글자를 덮는다)."""
+    if not icons:
+        return lines
+    out = list(lines)
+    for ic in icons:
+        bx = ic.get("bbox_pt")
+        if not bx:
+            continue
+        over = [k for k, ln in enumerate(out)
+                if ln["bbox_pt"][1] < bx[3] and bx[1] < ln["bbox_pt"][3]
+                and bx[0] <= ln["bbox_pt"][0] + 1.5 * ln["glyph_h_pt"]]
+        if not over:
+            continue
+        tok = f"[[{ic.get('name')}]]"
+        lead = [k for k in over if (m_ := LEAD_ICON.match(out[k].get("_src") or "")) and tok in m_.group(0)]
+        k = (lead or ([] if any(out[j].get("_src") for j in over) else over[:1]) or [None])[0]
+        if k is None or bx[3] - bx[1] <= TALL_ICON_LINES * out[k]["glyph_h_pt"]:
+            continue
+        if orig is not None and len(orig) == len(out):
+            for j in over:
+                if j != k and out[j].get("_lead_icon") and out[j]["bbox_pt"][0] == float(bx[0]) != orig[j]["bbox_pt"][0]:
+                    out[j] = {**out[j], "bbox_pt": [orig[j]["bbox_pt"][0], *out[j]["bbox_pt"][1:]]}
+                    out[j].pop("_lead_icon", None)
+                    if out[k]["bbox_pt"][0] > bx[0]:
+                        out[k] = {**out[k], "bbox_pt": [float(bx[0]), *out[k]["bbox_pt"][1:]], "_lead_icon": True}
+        out[k] = {**out[k], "_lead_icon_at": (ic.get("name"), float(bx[0]), (bx[1] + bx[3]) / 2)}
+    return out
 
 
 def _flip_layout(layout: dict, rect: pymupdf.Rect) -> tuple[dict, tuple[float, float]]:
@@ -1516,7 +1568,8 @@ def _paragraph(ctx: _LayoutCtx, src: list[dict], sec: dict):
     ln0["align"] = paragraph_align(src)
     pitch = (float(np.median([src[i + 1]["bbox_pt"][1] - src[i]["bbox_pt"][1] for i in range(len(src) - 1)]))
              if len(src) > 1 else None)
-    st = _line_style(ctx.style_d, ctx.base_dir, ln0, ctx.region_accents, ctx.pivot, ctx.icon_fit, line_pitch_pt=pitch)
+    st = _line_style(ctx.style_d, ctx.base_dir, ln0, ctx.region_accents, ctx.pivot, ctx.icon_fit, ctx.ink_names,
+                     line_pitch_pt=pitch)
     gh = ln0["glyph_h_pt"]
     top = (src[0]["bbox_pt"][1] + src[0]["bbox_pt"][3]) / 2 - gh / 2
     bottom = sec["y1"] - (0.3 * gh if sec["y1"] < rect.y1 else 0)
@@ -1585,7 +1638,7 @@ def _segment_slots(ctx: _LayoutCtx, ln: dict, seg) -> list[dict]:
     out = []
     cy = ln.get("cy_pt") if ln.get("cy_pt") is not None else (b[1] + b[3]) / 2
     for t, x0s, x1s in seg:
-        st = _line_style(ctx.style_d, ctx.base_dir, ln, ctx.region_accents, ctx.pivot, ctx.icon_fit)
+        st = _line_style(ctx.style_d, ctx.base_dir, ln, ctx.region_accents, ctx.pivot, ctx.icon_fit, ctx.ink_names)
         st.align = "center"
         top = cy - gh / 2
         r = pymupdf.Rect(x0s, top, x1s, top + ctx.slot_k * gh)
@@ -1599,7 +1652,7 @@ def _line_slot(ctx: _LayoutCtx, ln: dict, ko: str, blk: dict | None) -> dict:
     rect, left, right, text_left, slot_k = ctx.rect, ctx.left, ctx.right, ctx.text_left, ctx.slot_k
     b = ln["bbox_pt"]
     gh = ln["glyph_h_pt"]
-    st = _line_style(ctx.style_d, ctx.base_dir, ln, ctx.region_accents, ctx.pivot, ctx.icon_fit)
+    st = _line_style(ctx.style_d, ctx.base_dir, ln, ctx.region_accents, ctx.pivot, ctx.icon_fit, ctx.ink_names)
     pinned = False  # 줄 앞에 지우지 않은 그림이 붙어 있어 그 자리에서 시작하는 줄 (옮기지 않는다)
     kept_lead = (ctx.auto_mode and ctx.pivot is None and ctx.src_page is not None
                  and kept_lead_icon(ctx.page, ctx.src_page, ln, ko, ctx.icons, text_left))
@@ -1814,7 +1867,8 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
     secs, parts = _sections_and_parts(layout, rect, ko_lines, lines_all)
     ctx = _LayoutCtx(
         page=page, rect=rect, style_d=style_d, base_dir=base_dir, src_page=src_page, draw=draw, pivot=pivot,
-        icons=layout.get("icons") or [], icon_fit=icon_fit, region_accents=region_accents,
+        icons=layout.get("icons") or [], icon_fit=icon_fit, ink_names=ink_icon_names(layout),
+        region_accents=region_accents,
         slot_k=1.6 * max(1.0, float(style_d.get("size_scale") or 1.0)),  # 크기를 키우면 줄 자리도 높게
         left=min(ln["bbox_pt"][0] for ln in lines_all), right=max(ln["bbox_pt"][2] for ln in lines_all),
         text_left=text_left_edge(lines_all), auto_mode=not (style_d.get("align") or ""),

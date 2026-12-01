@@ -976,6 +976,7 @@ class _TextRegion:
     src: object = None
     found: list = field(default_factory=list)
     icons_found: list = field(default_factory=list)
+    tpl_boxes: set = field(default_factory=set)  # 사전 그림 틀(둘레 여백 포함)로 잡은, 잉크가 아닌 아이콘 상자
 
 
 def _erase_text_region(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, regs_by_name: dict, seed: int,
@@ -1139,7 +1140,8 @@ def _text_region_icons(ctx: _PageCtx, tr: _TextRegion, regs_by_name: dict, icon_
         bands = [(ln["bbox"][1], ln["bbox"][3], ln["glyph_h"]) for ln in lay.get("lines") or []]
         from app import icons as _icons
 
-        found, icon_notes = _icons.refine_icon_boxes(tr.look, src, found, bands or None, icon_templates)
+        found, icon_notes = _icons.refine_icon_boxes(tr.look, src, found, bands or None, icon_templates,
+                                                     matched=tr.tpl_boxes)
         tm.notes += icon_notes
     # 글 줄 안의 아이콘(문장 속 책·숫자 타일 등)도 지운다: 한글 넣기가 그 자리에 아이콘을 다시 그린다
     if tr.pic is not None:
@@ -1248,7 +1250,10 @@ def _text_region_layout(ctx: _PageCtx, tr: _TextRegion, keep_lines: dict | None)
         # 영역을 글자 상자로 좁혔으면 그 상자 (한글 넣기가 영역 대신 이 안에 넣는다)
         **({"panel_pt": _pt(lb)} if lb != tr.lb_region else {}),
         # 지운 글 속 아이콘: 이름, 자리, 그 줄 글자 높이 대비 크기 (한글 넣기가 원본 크기로 다시 그린다)
-        "icons": [{"name": n_, "bbox_pt": _pt(bx), "scale": sc} for n_, bx, sc in tr.icons_found],
+        # ink_box: 상자가 원본 아이콘의 잉크(획)로 잰 것 (한글 넣기가 사전 그림의 둘레 여백을 잘라 잉크를 이 크기로 그린다).
+        # 사전 그림 틀로 잡은 상자는 아니다 (사람이 확정한 상자는 아이콘에 딱 맞게 잡으므로 잉크 상자로 본다)
+        "icons": [{"name": n_, "bbox_pt": _pt(bx), "scale": sc, "ink_box": tuple(bx) not in tr.tpl_boxes}
+                  for n_, bx, sc in tr.icons_found],
         # 아이콘 문단만 원본 그대로 둔 칸: 남긴 줄은 keep. 남길 줄을 찾지 못했으면 keep_failed (영역을 지우지 않음,
         # 한글 넣기도 건너뛴다)
         **({"keep_paragraphs": True} if (keep_lines or {}).get(name) is not None else {}),
