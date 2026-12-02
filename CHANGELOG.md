@@ -8,7 +8,7 @@
 
 ## 1.45.0 — 2026-12-03
 
-설치 파일: `CardTranslater-Setup-1.45.0-<날짜>.exe` (글꼴 설치 파일은 그대로 `CardTranslater-Fonts-2-88fonts.exe`)
+설치 파일: `CardTranslater-Setup-1.45.0-20261203.exe` (글꼴 설치 파일은 그대로 `CardTranslater-Fonts-2-88fonts.exe`)
 
 클릭 기록(창·단추별 사용 통계)을 보고 창 사이를 오가는 클릭과 손·눈의 이동을 줄였다.
 
