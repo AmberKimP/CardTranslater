@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app import workspace
+from app import formats
 from app import icons as _ic
 
 if TYPE_CHECKING:
@@ -522,12 +522,12 @@ def save_icon_boxes(file_dir: Path, page: int, region: str, items: list[tuple]) 
         seen[name] = k + 1
         entries.append({"name": name, "k": k, "box": [round(float(v), 1) for v in box]})
     for f in _ic._extract_files(file_dir, page):
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         r = rec["regions"].get(region)
         if not r or not isinstance(r.get("source"), str):
             continue
         r["icon_boxes"] = entries
-        workspace._write(f, rec)
+        formats.write_page(f, rec)
 
 
 
@@ -539,7 +539,7 @@ def mark_icon_changed(file_dir: Path, page: int, region: str, whys: list[str]) -
     """아이콘 자리가 바뀐 칸을 ‘확인 필요’로 표시한다 (② 원문 확인이 그 칸을 보여 주고, 다시 읽어 비교하게).
     사람이 원문 확인에서 저장하면 풀린다."""
     for f in _ic._extract_files(file_dir, page):
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         r = rec["regions"].get(region)
         if not r or not isinstance(r.get("source"), str):
             continue
@@ -551,4 +551,4 @@ def mark_icon_changed(file_dir: Path, page: int, region: str, whys: list[str]) -
         kept = [s for s in (r.get("note") or "").split(" / ") if s and not s.startswith(ICON_CHANGED_NOTE)]
         r["note"] = " / ".join(kept + [note])
         r.pop("checked_by", None)
-        workspace._write(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
+        formats.write_page(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)

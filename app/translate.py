@@ -225,7 +225,7 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
     from app.extract import Paused, _iso_after, _pipelined, extract_workers
     from app.extract_cc import CardError, NotAvailable
     from app.llm import complete_json
-    from app.service import ProgressEvent
+    from app.progress import ProgressEvent
 
     from app.applog import Timings
 

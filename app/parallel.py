@@ -93,7 +93,7 @@ class _WorkerCancel:
 
     def check(self) -> None:
         if self.cancelled:
-            from app.service import Cancelled
+            from app.progress import Cancelled
 
             raise Cancelled()
 

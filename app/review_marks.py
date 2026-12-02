@@ -37,7 +37,7 @@ def mark(file_dir: Path | str, page: int, region: str, ko) -> None:
         marks.pop(str(int(page)), None)
     if not marks:
         data.pop(KEY, None)
-    workspace._write(fd / "file.json", data)
+    workspace.write_file_settings(fd, data)
 
 
 def state(marks: dict, page: int, region: str, ko) -> tuple[bool, bool]:

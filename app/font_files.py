@@ -106,3 +106,17 @@ def pack_status() -> dict:
                 missing += 1
     return {"wanted": cat.get("pack_version"), "installed": pack_version_installed(), "missing": missing,
             "ok": missing == 0, "file_name": pack_file_name(cat)}
+
+
+def font_choices() -> list[dict]:
+    """고를 수 있는 한글 글꼴 [{"label", "family", "file"}] (fonts/에 실제로 있는 파일만)."""
+    cat = catalog()  # 프로그램의 기본 글꼴 + 따로 설치한 글꼴 묶음
+    out = []
+    for fam in cat.get("families", []):
+        files = {p.name: p for d in family_dirs(fam["dir"]) for p in d.glob("*.[ot]tf")}
+        for f in sorted((p for p in files.values() if "[" not in p.name), key=lambda p: p.name):  # 가변 글꼴 원본 제외
+            weight = f.stem.split("-")[-1] if "-" in f.stem else ""
+            family = fam["name"] + (f" {weight}" if weight and weight != "Regular" else "")
+            out.append({"label": f"{family} — {fam.get('ko_name', '')}", "family": family,
+                        "file": f"fonts/{fam['dir']}/{f.name}", "style": fam.get("style", "")})
+    return out

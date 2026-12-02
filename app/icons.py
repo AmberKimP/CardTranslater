@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
+from app import formats
 from app.jsonio import write_json
 from app import workspace
 from app.regions import text_only
@@ -1373,7 +1374,7 @@ def _apply_region_locked(file_dir: Path, page: int, region: str, mapping: dict[i
                          strip: dict[int, dict] | None, note: str) -> str | None:
     got = None
     for f in _extract_files(file_dir, page):
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         r = rec["regions"].get(region)
         if not r or not isinstance(r.get("source"), str):
             continue
@@ -1391,7 +1392,7 @@ def _apply_region_locked(file_dir: Path, page: int, region: str, mapping: dict[i
         # ‘아이콘 아님’으로 [[?]]를 뺐거나 글자로 바꾼 수 (0도 적는다: 아이콘을 정한 칸이라는 표시).
         # 다시 읽은 결과의 그 자리 [[?]]를 원문 확인이 되살리지 않게 (저장해도 남김)
         r["icon_removed"] = int(r.get("icon_removed") or 0) + n_removed
-        workspace._write(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
+        formats.write_page(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
         if got is None:
             got = src
     return got
@@ -1449,7 +1450,7 @@ def reset_icon(info, name: str) -> int:
     for fd in game_file_dirs(info):
         base = Path(fd) / "extract"
         for f in list(base.glob("pages/page-*.json")) + list(base.glob("page-*.json")):
-            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec = formats.read_page(f)
             changed = False
             for r in (rec.get("regions") or {}).values():
                 src = r.get("source")
@@ -1465,7 +1466,7 @@ def reset_icon(info, name: str) -> int:
                     if f.parent.name == "pages":
                         n += k
             if changed:
-                workspace._write(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
+                formats.write_page(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
     d = load_dictionary(info)
     e = d["icons"].pop(name, None)
     save_dictionary(info, d)

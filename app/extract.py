@@ -27,6 +27,7 @@ import re
 from difflib import SequenceMatcher
 from pathlib import Path
 
+from app import formats
 from app.jsonio import write_json
 from app.regions import text_only
 
@@ -355,7 +356,7 @@ def load_extracted(project_root: Path, base: Path | None = None) -> dict:
     out = {}
     d = Path(base or extract_dir(project_root)) / "pages"
     for f in sorted(d.glob("page-*.json")) if d.exists() else []:
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         regions = {}
         for name, r in rec["regions"].items():  # 칸마다 1차로 읽은 모델을 붙인다 (엑셀 '원문 확인' 열)
             regions[name] = {**r, "read_by": r.get("read_by") or rec.get("model"), "engine": rec.get("engine")}
@@ -585,10 +586,10 @@ def _write_page(base: Path, page_no: int, regions: dict, msg, batch: bool) -> fl
         "regions": regions,
         "usage": {k: getattr(usage, k, None) for k in ("input_tokens", "output_tokens")} if usage else None,
         "cost_usd": round(c, 6),
-        "extracted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "extracted_at": time.strftime("%Y-%m-%d %H:%M:%S"), formats.KEY: formats.PAGE,
     }
     f = page_file(base, page_no)
-    write_json(f, rec)
+    formats.write_page(f, rec)
     return c
 
 
@@ -736,7 +737,7 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
                 progress=None, cancel=None) -> ExtractRunResult:
     import pymupdf
 
-    from app.service import ProgressEvent
+    from app.progress import ProgressEvent
 
     engine = getattr(client, "engine", "api")
     base = Path(out_dir or extract_dir(project.root))
@@ -855,7 +856,7 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
 def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_usd, remaining, result,
                progress, cancel, model, base):
     """일괄 처리. 진행 중인 작업이 있으면 결과를 받아 오고, 남은 카드는 새 작업으로 보낸다."""
-    from app.service import ProgressEvent
+    from app.progress import ProgressEvent
 
     if st.batch:
         try:
@@ -925,7 +926,7 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
                      progress, cancel, model, base, tm=None):
     """Claude Code 요금제 엔진. 한 장씩 `claude -p`로 읽는다."""
     from app.extract_cc import CardError
-    from app.service import ProgressEvent
+    from app.progress import ProgressEvent
 
     from app.applog import Timings
 
@@ -984,10 +985,10 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
         rec = {
             "page": pno, "engine": "claude-code", "model": reply.model, "batch": False, "regions": regions,
             "usage": reply.usage, "cost_usd": 0.0, "cost_equiv_usd": round(reply.cost_equiv_usd, 6),
-            "extracted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "extracted_at": time.strftime("%Y-%m-%d %H:%M:%S"), formats.KEY: formats.PAGE,
         }
         f = page_file(base, pno)
-        write_json(f, rec)
+        formats.write_page(f, rec)
         st.equiv_usd += reply.cost_equiv_usd
         done.add(pno)
         st.save(spath)
@@ -1033,10 +1034,11 @@ def _log_run(tm, state, st, failed0, n_read, n_left, engine, model, batch, spent
 def _write_plain(base: Path, page_no: int, regions: dict, model: str, engine: str) -> None:
     """모델을 부르지 않고 정한 결과(예: 태그만 있는 카드를 색으로) 저장."""
     rec = {"page": page_no, "engine": engine, "model": None, "batch": False, "regions": regions,
-           "usage": None, "cost_usd": 0.0, "extracted_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+           "usage": None, "cost_usd": 0.0, "extracted_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+           formats.KEY: formats.PAGE}
     f = page_file(base, page_no)
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    formats.write_page(f, rec)
 
 
 def learn_tag_colors(project, src_doc, known: dict, tol: float = TAG_COLOR_TOL) -> tuple[dict, list[str]]:
@@ -1092,7 +1094,7 @@ def _avg_cost(base: Path, model: str) -> float | None:
     costs = []
     d = Path(base) / "pages"
     for f in d.glob("page-*.json") if d.exists() else []:
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         if rec.get("cost_usd") and rec.get("model") == model:
             costs.append(rec["cost_usd"] * (1 if rec.get("batch") else 0.5))
     return sum(costs) / len(costs) if costs else None
@@ -1387,7 +1389,7 @@ def flag_lookalikes(base: Path, pages: list[int] | None = None) -> int:
     recs = {}
     for f in sorted((Path(base) / "pages").glob("page-*.json")):
         try:
-            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec = formats.read_page(f)
         except (OSError, ValueError):
             continue
         recs[int(rec["page"])] = (f, rec)
@@ -1412,7 +1414,7 @@ def flag_lookalikes(base: Path, pages: list[int] | None = None) -> int:
             pending = rec.setdefault("recheck_pending", [])
             if name not in pending:
                 pending.append(name)
-        write_json(f, rec, mkdir=False)
+        formats.write_page(f, rec, mkdir=False)
         n += 1
     if n:
         log.info("닮은 한자 의심 칸 %d개를 확인 필요로 표시", n)
@@ -1430,7 +1432,7 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
     import pymupdf
 
     from app.extract_cc import CardError, NotAvailable
-    from app.service import ProgressEvent
+    from app.progress import ProgressEvent
 
     out = RecheckResult("done")
     todo = []
@@ -1438,7 +1440,7 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
         f = page_file(base, pno)
         if not f.exists():
             continue
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         if rec.get("recheck"):  # 이미 다시 읽은 카드: 나중에 ‘닮은 한자’로 표시된 칸만
             names = [n for n in rec.get("recheck_pending") or [] if n in rec["regions"]]
         else:
@@ -1477,7 +1479,7 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
             log.warning("%d쪽 다시 읽기 실패 (%s): %s", pno, ", ".join(names), exc)
             rec["recheck"] = {"model": check_model, "error": str(exc), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
             rec.pop("recheck_pending", None)
-            f.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+            formats.write_page(f, rec)
             return
         if exc is not None:
             raise exc
@@ -1509,7 +1511,7 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
         rec.pop("recheck_pending", None)
         rec["recheck"] = {"model": check_model, "regions": names, "cost_usd": round(c, 6),
                           "cost_equiv_usd": round(eq, 6), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
-        write_json(f, rec, mkdir=False)
+        formats.write_page(f, rec, mkdir=False)
 
     try:
         _pipelined(todo, prepare, finish, extract_workers(getattr(client, "engine", "api")), cancel, before)

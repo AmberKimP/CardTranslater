@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from app import formats
 from app import workspace
 from app import icons as _ic
 
@@ -394,7 +395,7 @@ def recheck_boxed_numbers(info, work: Path) -> int:
         new_src = _ic.strip_spans(text, [(hit[1], hit[2])])
         entry = {"index": o.ti, "name": o.named, "text": text[hit[1]:hit[2]], "side": hit[0], "sep": sep}
         for f in _ic._extract_files(fd, o.page):
-            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec = formats.read_page(f)
             r = rec["regions"].get(o.region)
             if not r or r.get("source") != text:
                 continue
@@ -406,7 +407,7 @@ def recheck_boxed_numbers(info, work: Path) -> int:
             note = "아이콘 그림 속 숫자를 원문에서 뺌"
             if note not in (r.get("note") or ""):
                 r["note"] = " / ".join([x for x in (r.get("note") or "").split(" / ") if x] + [note])
-            workspace._write(f, rec)
+            formats.write_page(f, rec)
             fixed += 1
     _ic._save_scan(work, res)
     return fixed
@@ -457,7 +458,7 @@ def _reopen_token(fd: Path, page: int, region: str, src: str, ti: int, note: str
     name = t.group(1)
     rep = _ic.PLACEHOLDER
     for f in _ic._extract_files(fd, page):
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         r = (rec.get("regions") or {}).get(region)
         if r is None or r.get("source") != src:
             continue
@@ -474,7 +475,7 @@ def _reopen_token(fd: Path, page: int, region: str, src: str, ti: int, note: str
         else:
             r.pop("icon_numbers", None)
         r["icon_note"] = f"[[{name}]]: {note}"
-        workspace._write(f, rec)
+        formats.write_page(f, rec)
     return src[:t.start()] + rep + src[t.end():], rep
 
 
@@ -806,7 +807,7 @@ def _insert_token(info, res: "ScanResult", cell_occ: "Occurrence", src: str, at:
     new_idx = sum(1 for t in toks if t.group(1) == "?" and t.start() < at)
     new_src = src[:at] + (spaced_placeholder(src, at) if spaced else _ic.PLACEHOLDER) + src[at:]
     for f in _ic._extract_files(fd, cell_occ.page):
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         r = (rec.get("regions") or {}).get(cell_occ.region)
         if r is not None and r.get("source") == src:
             r["source"] = new_src
@@ -814,7 +815,7 @@ def _insert_token(info, res: "ScanResult", cell_occ: "Occurrence", src: str, at:
             for e in r.get("icon_numbers") or []:  # 아이콘에 넣은 숫자의 자리: 뒤 아이콘들은 하나씩 밀린다
                 if isinstance(e, dict) and isinstance(e.get("index"), int) and e["index"] >= new_ti:
                     e["index"] += 1
-            workspace._write(f, rec)
+            formats.write_page(f, rec)
     rows = _ic.tokens_in(new_src)
     for x in res.occurrences:
         if (x.file, x.page, x.region) != (cell_occ.file, cell_occ.page, cell_occ.region):

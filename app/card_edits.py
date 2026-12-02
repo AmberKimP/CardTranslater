@@ -50,7 +50,7 @@ def set_text(file_dir: Path | str, page: int, region: str, ko, base, paragraph_b
         edits.pop(str(int(page)), None)
     if not edits:
         data.pop(KEY, None)
-    workspace._write(fd / "file.json", data)
+    workspace.write_file_settings(fd, data)
 
 
 def edit_for(edits: dict, page: int, region: str, current) -> dict | None:

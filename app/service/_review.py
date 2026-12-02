@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from app import formats
 from app.project import load_project
 from app.service import _base
 from app.service import _erase_compose
@@ -82,7 +83,7 @@ def set_card_erase_mode(file_dir: Path | str, page: int, region: str, mode: str 
         modes.pop(str(int(page)), None)
     if not modes:
         data.pop("erase_modes", None)
-    workspace._write(fd / "file.json", data)
+    workspace.write_file_settings(fd, data)
 
 
 def card_text_offset(file_dir: Path | str, page: int, region: str) -> tuple[float, float]:
@@ -120,7 +121,7 @@ def set_card_text_offset(file_dir: Path | str, page: int, region: str, dx: float
         offs.pop(str(int(page)), None)
     if not offs:
         data.pop(TEXT_OFFSETS_KEY, None)
-    workspace._write(fd / "file.json", data)
+    workspace.write_file_settings(fd, data)
 
 
 def card_edit_info(file_dir: Path | str, page: int, region: str) -> dict:
@@ -366,7 +367,7 @@ def _sync_source_breaks(fd: Path, page: int, region: str, ko: str, breaks: list[
     for f in (page_file(fd / "extract", page), fd / "extract" / f"page-{int(page):03d}.json"):
         if not f.exists():
             continue
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         cell = (rec.get("regions") or {}).get(region)
         src = (cell or {}).get("source")
         if not isinstance(src, str) or keep_state(cell)[0] or nonblank_count(src) != nonblank_count(ko):
@@ -375,7 +376,7 @@ def _sync_source_breaks(fd: Path, page: int, region: str, ko: str, breaks: list[
         if cell.get(PARAGRAPH_BREAKS) == new:
             continue
         cell[PARAGRAPH_BREAKS] = new
-        workspace._write(f, rec)
+        formats.write_page(f, rec)
 
 
 def card_preview(file_dir: Path | str, page: int, region: str, text: str | None, font: str | None,

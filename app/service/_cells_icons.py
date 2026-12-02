@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from app import formats
 from app import workspace
 from app.project import load_project
 from app.regions import text_only
@@ -143,12 +144,12 @@ def skip_icon_reread(cells: list[dict]) -> None:
     for c in cells:
         fd, page, region = Path(c["file_dir"]), c["page"], c["region"]
         for f in _extract_files(fd, page):
-            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec = formats.read_page(f)
             cell = (rec.get("regions") or {}).get(region)
             if cell is None or "icon_reread" not in cell:
                 continue
             cell.pop("icon_reread")
-            workspace._write(f, rec)
+            formats.write_page(f, rec)
 
 
 def known_icon_names(file_dir: Path | str) -> list[str]:
@@ -185,7 +186,7 @@ def save_source(file_dir: Path | str, page: int, region: str, source, paragraph_
     if not files:  # 아직 읽지 않은 쪽: 손 입력으로 새로 만든다
         f = page_file(fd / "extract", page)
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps({"page": page, "model": "사람", "regions": {}}, ensure_ascii=False), encoding="utf-8")
+        formats.write_page(f, {"page": page, "model": "사람", "regions": {}, formats.KEY: formats.PAGE})
         files = [f]
     with workspace.EXTRACT_LOCK:
         _save_source_files(files, region, source, paragraph_breaks)
@@ -196,7 +197,7 @@ def _save_source_files(files, region: str, source, paragraph_breaks) -> None:
     from app.service._review import paragraph_starts
 
     for f in files:
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         r = rec.setdefault("regions", {}).setdefault(region, {"source": None, "uncertain": False, "note": ""})
         old = r.get("source")
         r["uncertain"] = False
@@ -226,7 +227,7 @@ def _save_source_files(files, region: str, source, paragraph_breaks) -> None:
             r["edited_by"] = "사람"
             r["note"] = (f"사람이 고침 (모델: {json.dumps(old, ensure_ascii=False)})" if old is not None
                          else "사람이 입력")
-        workspace._write(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
+        formats.write_page(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
 
 
 def _remap_blank_lines(old, new, kp: dict | None) -> dict | None:
@@ -409,7 +410,7 @@ def _update_cell_locked(fd: Path, page: int, region: str, fn):
     for f in (page_file(base, page), base / f"page-{page:03d}.json"):
         if not f.exists():
             continue
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         cell = (rec.get("regions") or {}).get(region)
         if cell is None:
             continue
@@ -423,7 +424,7 @@ def _update_cell_locked(fd: Path, page: int, region: str, fn):
             else:
                 cell.pop("readings", None)
         ret = fn(cell)
-        workspace._write(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
+        formats.write_page(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
     return ret
 
 
@@ -556,7 +557,7 @@ def _page_cells(fd: Path, page: int) -> dict:
     base = fd / "extract"
     for f in (page_file(base, page), base / f"page-{page:03d}.json"):
         if f.exists():
-            return (json.loads(f.read_text(encoding="utf-8")).get("regions") or {})
+            return (formats.read_page(f).get("regions") or {})
     return {}
 
 

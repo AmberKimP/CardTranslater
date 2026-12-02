@@ -7,22 +7,7 @@ from pathlib import Path
 from app.service import _base
 from app.service import _extract
 from app.service import _settings
-
-
-def font_choices() -> list[dict]:
-    """고를 수 있는 한글 글꼴 [{"label", "family", "file"}] (fonts/에 실제로 있는 파일만)."""
-    from app import font_files
-
-    cat = font_files.catalog()  # 프로그램의 기본 글꼴 + 따로 설치한 글꼴 묶음
-    out = []
-    for fam in cat.get("families", []):
-        files = {p.name: p for d in font_files.family_dirs(fam["dir"]) for p in d.glob("*.[ot]tf")}
-        for f in sorted((p for p in files.values() if "[" not in p.name), key=lambda p: p.name):  # 가변 글꼴 원본 제외
-            weight = f.stem.split("-")[-1] if "-" in f.stem else ""
-            family = fam["name"] + (f" {weight}" if weight and weight != "Regular" else "")
-            out.append({"label": f"{family} — {fam.get('ko_name', '')}", "family": family,
-                        "file": f"fonts/{fam['dir']}/{f.name}", "style": fam.get("style", "")})
-    return out
+from app.font_files import font_choices  # noqa: F401 (font_plan도 쓰므로 엔진에 있다)
 
 
 def font_pack_status() -> dict:

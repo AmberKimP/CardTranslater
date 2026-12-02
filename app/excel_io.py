@@ -578,3 +578,45 @@ def import_translation(project: Project, xlsx_path: Path) -> ImportResult:
     for k in sorted(expected - seen):
         res.issues.append(f"엑셀에 없는 행(한글을 넣지 않음): {k}")
     return res
+
+
+# ---------------------------------------------------------------- 파일의 검수 엑셀·초벌 번역 (service와 font_plan이 함께 씀)
+def review_xlsx_for(file_dir: Path | str) -> Path | None:
+    """파일의 번역 검수 엑셀: 게임 검수 엑셀에 이 파일이 있으면 그것, 없으면 예전 파일별 엑셀, 둘 다 없으면 None."""
+    from app import workspace
+
+    fd = Path(file_dir)
+    info = workspace.project_of(fd)
+    if info is not None:
+        gx = info.game_dir / "번역_검수.xlsx"
+        if gx.exists():
+            files = game_files(gx) or []
+            pdf = next((fd / "source").glob("*.pdf"), None)
+            names = workspace.group_names(fd.parent.parent)  # 이름을 바꾼 그룹은 예전 이름도
+            if any(f["프로젝트"] == info.name and f["그룹"] in names and pdf and f["원본 파일"] == pdf.name
+                   for f in files):
+                return gx
+    legacy = fd / "번역_검수.xlsx"
+    return legacy if legacy.exists() else None
+
+
+def cards_from_translation(file_dir: Path) -> dict:
+    """번역 검수 엑셀 없이 초벌 번역(프로젝트 번역 캐시)으로 한글 넣기용 카드를 만든다.
+    {쪽: {영역: {"source", "ko"}}}. 번역이 없는 칸은 빠진다(그 칸은 지운 채로 남음)."""
+    from app.extract import load_extracted
+    from app.project import load_project
+    from app.translate import load_cache, lookup
+    from app.workspace import included_pages, project_of
+
+    info = project_of(file_dir)
+    proj = load_project(file_dir)
+    cache = load_cache(info.dir) if info else {}
+    extracted = load_extracted(file_dir)
+    cards: dict = {}
+    for pno in included_pages(file_dir):
+        for reg in proj.template.regions_for(pno):
+            src, _ = source_of(proj, extracted, pno, reg.name)
+            tr = lookup(cache, src) if src else None
+            if tr:
+                cards.setdefault(pno, {"page": pno})[reg.name] = {"source": src, "ko": tr["ko"]}
+    return cards

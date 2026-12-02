@@ -7,8 +7,10 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app import formats
 from app import workspace
 from app.extract import KEEP_PARAGRAPHS
+from app.excel_io import cards_from_translation, review_xlsx_for  # noqa: F401 (font_plan도 쓰므로 엔진에 있다)
 from app.project import load_project
 from app.service import _base
 from app.service import _erase_compose
@@ -81,26 +83,6 @@ def game_dir(project_dir: Path | str) -> Path:
     return workspace.load_project_info(project_dir).game_dir
 
 
-def review_xlsx_for(file_dir: Path | str) -> Path | None:
-    """파일의 번역 검수 엑셀: 게임 검수 엑셀에 이 파일이 있으면 그것, 없으면 예전 파일별 엑셀, 둘 다 없으면 None."""
-    from app import workspace
-    from app.excel_io import game_files
-
-    fd = Path(file_dir)
-    info = workspace.project_of(fd)
-    if info is not None:
-        gx = info.game_dir / "번역_검수.xlsx"
-        if gx.exists():
-            files = game_files(gx) or []
-            pdf = next((fd / "source").glob("*.pdf"), None)
-            names = workspace.group_names(fd.parent.parent)  # 이름을 바꾼 그룹은 예전 이름도
-            if any(f["프로젝트"] == info.name and f["그룹"] in names and pdf and f["원본 파일"] == pdf.name
-                   for f in files):
-                return gx
-    legacy = fd / "번역_검수.xlsx"
-    return legacy if legacy.exists() else None
-
-
 def export_project_excel(project_dir: Path | str, force: bool = False) -> list[Path]:
     """게임의 번역 검수 엑셀 하나(games/<게임>/번역_검수.xlsx)를 만든다: 같은 게임의 모든 프로젝트, 그룹마다 시트.
     이미 있으면 FileExistsError (force면 다시 만들되 사람이 고친 번역·메모·글자 크기는 옮겨 담는다)."""
@@ -148,29 +130,6 @@ def _retire_legacy(info, names: list[str], per_file: bool = False) -> list[Path]
 
 
 # ---------------------------------------------------------------- 7·8단계를 프로젝트 단위로 (모든 그룹·파일)
-def cards_from_translation(file_dir: Path) -> dict:
-    """번역 검수 엑셀 없이 초벌 번역(프로젝트 번역 캐시)으로 한글 넣기용 카드를 만든다.
-    {쪽: {영역: {"source", "ko"}}}. 번역이 없는 칸은 빠진다(그 칸은 지운 채로 남음)."""
-    from app.excel_io import source_of
-    from app.extract import load_extracted
-    from app.project import load_project
-    from app.translate import load_cache, lookup
-    from app.workspace import included_pages, project_of
-
-    info = project_of(file_dir)
-    proj = load_project(file_dir)
-    cache = load_cache(info.dir) if info else {}
-    extracted = load_extracted(file_dir)
-    cards: dict = {}
-    for pno in included_pages(file_dir):
-        for reg in proj.template.regions_for(pno):
-            src, _ = source_of(proj, extracted, pno, reg.name)
-            tr = lookup(cache, src) if src else None
-            if tr:
-                cards.setdefault(pno, {"page": pno})[reg.name] = {"source": src, "ko": tr["ko"]}
-    return cards
-
-
 @dataclass
 class ProjectStepResult:
     state: str  # done | blocked | needs_confirmation | failed
@@ -306,11 +265,11 @@ def set_keep_original(file_dir: Path | str, page: int, region: str, keep: bool =
     if not files:
         raise FileNotFoundError(f"{page}쪽은 아직 읽지 않았습니다")
     if keep:  # 아직 읽지 않은 칸은 정할 수 없다 (읽기 전에 지우기·한글 넣기에서 빠져 버린다)
-        recs = [json.loads(f.read_text(encoding="utf-8")) for f in files]
+        recs = [formats.read_page(f) for f in files]
         if not any(((rec.get("regions") or {}).get(region) or {}).get("source") is not None for rec in recs):
             raise ValueError(f"{page}쪽 {region} 칸은 아직 읽지 않았습니다")
     for f in files:
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         r = rec.setdefault("regions", {}).setdefault(region, {"source": None, "uncertain": False, "note": ""})
         r.pop(KEEP_PARAGRAPHS, None)  # 칸 전체로 정하거나 풀면 아이콘 문단만 남기기도 끝난다
         if keep:
@@ -321,7 +280,7 @@ def set_keep_original(file_dir: Path | str, page: int, region: str, keep: bool =
             r["checked_by"] = "사람"
         else:
             r.pop("keep_original", None)
-        workspace._write(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
+        formats.write_page(f, rec)  # 임시 파일로 쓰고 바꿔 넣기 (뒤에서 지우는 스레드가 읽는 중이면 다시 시도)
     _review._clear_review_caches()  # 번역 검수 줄(이 칸이 빠지거나 다시 나옴)·진행 수를 새로 센다
 
 
@@ -339,7 +298,7 @@ def set_keep_paragraphs(file_dir: Path | str, page: int, region: str, lines: lis
     if not files:
         raise FileNotFoundError(f"{page}쪽은 아직 읽지 않았습니다")
     for f in files:
-        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec = formats.read_page(f)
         r = (rec.get("regions") or {}).get(region)
         if r is None or not isinstance(r.get("source"), str):
             continue
@@ -357,7 +316,7 @@ def set_keep_paragraphs(file_dir: Path | str, page: int, region: str, lines: lis
         if icon_rows <= set(keep):
             r.pop("icon_changed", None)
             r.pop("icon_reread", None)
-        workspace._write(f, rec)
+        formats.write_page(f, rec)
     _review._clear_review_caches()
 
 
@@ -448,7 +407,7 @@ def set_erase_paused(file_dir: Path | str, paused: bool) -> None:
         data[ERASE_PAUSED] = True
     else:
         data.pop(ERASE_PAUSED, None)
-    workspace._write(fd / "file.json", data)
+    workspace.write_file_settings(fd, data)
 
 
 def stale_erase_files(file_dirs, cells: list[dict] | None = None) -> list[Path]:

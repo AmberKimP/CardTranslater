@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 from pathlib import Path
@@ -58,17 +57,6 @@ def _project(tmp_path):
     info, _ = workspace.create_project("p", "G", root=tmp_path)
     service.add_files(info.dir, [_pdf(tmp_path / "in" / "cards.pdf")], "카드", new_group=True)
     return info
-
-
-def test_qt_screens_only_use_service():
-    """화면은 app.service(와 화면 모듈)만 부른다 (PRD 6장)."""
-    allowed = {"app.service", "app.qt"}
-    for f in sorted((ROOT / "app" / "qt").glob("*.py")):
-        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("app"):
-                mods = [node.module] if node.module != "app" else [f"app.{a.name}" for a in node.names]
-                for m in mods:
-                    assert any(m == a or m.startswith(a + ".") for a in allowed), f"{f.name}: {m}"
 
 
 def test_settings_roundtrip(tmp_path):

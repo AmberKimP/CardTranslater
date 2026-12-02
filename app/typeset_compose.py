@@ -1948,11 +1948,11 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
                 workers: int | None = None, reuse_dir: Path | None = None) -> tuple[Path, int]:
     """run_dir(새로 만들 빈 폴더)에 결과를 쓴다. cards가 없으면 samples.json을 쓴다.
 
-    progress: app.service.ProgressEvent를 받는 콜백, cancel: app.service.CancelToken (둘 다 선택).
+    progress: app.progress.ProgressEvent를 받는 콜백, cancel: app.progress.CancelToken (둘 다 선택).
     workers: 동시에 돌릴 프로세스 수 (None이면 쪽 수·CPU에 맞춰, 1이면 나누지 않음: app.parallel).
     reuse_dir: 예전 결과 폴더. 쪽마다 넣을 재료(compose_sig)가 예전과 같으면 그 쪽은 다시 넣지 않고 예전 쪽을 옮겨 쓴다.
     """
-    from app.service import ProgressEvent
+    from app.progress import ProgressEvent
 
     def _p(stage, done, total, msg, page=None):
         if progress:
@@ -2256,7 +2256,7 @@ def _compose_part(pages: list[int], k: int, project_dir: str, erase_run: str, me
     """(작업 프로세스) 이어진 쪽 묶음 하나에 한글을 넣어 run_dir/.part-k.pdf에 쓴다 (PNG·비교 이미지는 run_dir에 바로).
     metas·cards는 이 묶음의 쪽 것만. 화면에서 취소하면 다음 쪽에서 멈춘다."""
     from app.parallel import tick_progress, worker_cancel
-    from app.service import ProgressEvent
+    from app.progress import ProgressEvent
 
     project = load_project(Path(project_dir))
     tick = tick_progress()

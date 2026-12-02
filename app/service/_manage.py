@@ -319,9 +319,9 @@ def log_job_time(name: str, secs: float, state: str) -> None:
     applog.log_job_time(name, secs, state)
 
 
-def timing_report() -> str:
-    """로그의 단계별 시간만 모은 표 (오래된 것부터)."""
-    return applog.timing_report()
+def timing_report(text: str | None = None, last: int = 400) -> str:
+    """로그의 단계별 시간만 모은 표 (오래된 것부터). text를 주면 그 로그 글에서 (명령줄 log-times)."""
+    return applog.timing_report(text, last=last)
 
 
 def export_logs(dest: Path) -> Path:
@@ -445,7 +445,7 @@ def add_images(project_dir: Path | str, files: list, group: str, *, cols: int = 
                                **({"card_mm": [float(card_mm[0]), float(card_mm[1])]}
                                   if card_mm and boxes is None else {}),
                                "sheets": [c.layout() for c in res.sheets]}  # 결과를 원래 배열로 다시 합칠 때
-    workspace._write(fd / "file.json", settings)
+    workspace.write_file_settings(fd, settings)
     for f, nm in zip(imgs, names):  # 원본 이미지 사본 (나중에 다시 자를 때·확인용)
         shutil.copyfile(f, keep / nm)
     if origin_pdf:  # source/ 바로 아래에는 카드 PDF 하나만 둔다 (원래 PDF는 images/에)

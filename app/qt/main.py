@@ -1128,7 +1128,13 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.home)
 
     def open_project(self, project_dir: Path):
-        self.project.load(project_dir)
+        try:
+            self.project.load(project_dir)
+        except service.NewerFormatError as e:
+            self.project.project_dir = None  # 열지 못한 프로젝트를 화면이 붙잡고 있지 않게
+            show_problem(self, "이 버전으로는 열 수 없는 프로젝트입니다", str(e),
+                         "CardTranslater를 새 버전으로 설치한 뒤 다시 여세요.")
+            return
         self.stack.setCurrentWidget(self.project)
         service.remember_project(project_dir)
 

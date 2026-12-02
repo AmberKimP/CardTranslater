@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import threading
@@ -25,8 +26,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app import formats
 from app.jsonio import write_json
+from app.formats import NewerFormatError  # noqa: F401 (화면·service가 workspace에서 잡는다)
 
+log = logging.getLogger(__name__)
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 STATUSES = ("extracting", "glossary_review", "glossary_confirmed", "translating", "translated")
 _BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -50,6 +54,25 @@ EXTRACT_LOCK = threading.RLock()
 
 
 _write = write_json  # 예전 이름 (여러 모듈이 workspace._write로 부른다)
+
+
+# project.json 읽고-고치고-쓰기를 한 번에 (열 때 형식 고쳐 쓰기와 상태 바꾸기가 서로의 고침을 지우지 않게)
+PROJECT_LOCK = threading.RLock()
+_UPGRADE_FAILED: set[str] = set()  # 형식 번호를 고쳐 쓰지 못한 project.json (읽기 전용 등: 열 때마다 다시 기다리지 않게)
+
+
+def read_project_json(project_dir: Path | str) -> dict:
+    """<프로젝트>/project.json (옛 형식은 지금 형식으로 바꿔서, 새 버전 파일이면 formats.NewerFormatError)."""
+    return formats.read_project(Path(project_dir) / "project.json")
+
+
+def write_project_json(project_dir: Path | str, data: dict) -> None:
+    formats.write_project(Path(project_dir) / "project.json", data)
+
+
+def write_file_settings(file_dir: Path | str, data: dict) -> None:
+    """<파일 폴더>/file.json 쓰기 (형식 번호를 적는다. 새 버전 파일은 덮어쓰지 않는다)."""
+    formats.write_file(Path(file_dir) / "file.json", data)
 
 
 def games_dir(root: Path = DEFAULT_ROOT) -> Path:
@@ -108,7 +131,7 @@ def create_project(name: str, game: str, source_language: str = "ja",
     gname = _read(gdir / "game.json")["name"]
     pd = projects_dir(root)
     for f in (pd.glob("*/project.json") if pd.exists() else []):  # 같은 게임 안에 같은 이름은 안 된다
-        d = _read(f)
+        d = _read(f)  # 형식 번호와 상관없이 이름만 본다
         if d.get("game") == gname and d.get("name", "").strip() == name.strip():
             raise FileExistsError(str(f.parent))
     pdir = pd / _safe(name)
@@ -118,7 +141,7 @@ def create_project(name: str, game: str, source_language: str = "ja",
         while pdir.exists():
             pdir = pd / _safe(f"{name} ({gname}) {n}")
             n += 1
-    _write(pdir / "project.json", {"name": name.strip(), "game": _read(gdir / "game.json")["name"],
+    write_project_json(pdir, {formats.KEY: formats.PROJECT, "name": name.strip(), "game": _read(gdir / "game.json")["name"],
                                    "status": "extracting", "source_language": source_language,
                                    "created": time.strftime("%Y-%m-%d %H:%M:%S")})
     return load_project_info(pdir), new_game
@@ -129,18 +152,37 @@ def load_project_info(project_dir: Path | str) -> ProjectInfo:
     f = d / "project.json"
     if not f.exists():
         raise FileNotFoundError(f"{d}는 게임에 속한 프로젝트가 아닙니다 (project.json 없음). new-project로 만드세요")
-    data = _read(f)
+    raw = _read(f)
+    before = raw.get(formats.KEY)
+    data = formats.migrate_project(raw, f)
+    if before != data[formats.KEY] and str(f) not in _UPGRADE_FAILED:
+        _upgrade_project_json(f)  # 옛 형식: 지금 형식으로 고쳐 써 둔다 (옛 버전 앱이 새 파일을 반쯤 읽지 않게)
     return ProjectInfo(data["name"], data["game"], d, data.get("status", "extracting"),
                        data.get("source_language", "ja"),
-                       {k: v for k, v in data.items() if k not in ("name", "game", "status", "source_language")})
+                       {k: v for k, v in data.items() if k not in ("name", "game", "status", "source_language",
+                                                                   formats.KEY)})
+
+
+def _upgrade_project_json(f: Path) -> None:
+    """잠근 뒤 다시 읽어 그때도 옛 형식이면 고쳐 쓴다. 폴더를 새로 만들지 않는다 (지우는 중인 프로젝트를 되살리지 않게)."""
+    with PROJECT_LOCK:
+        try:
+            raw = _read(f)
+            if raw.get(formats.KEY) == formats.PROJECT:
+                return
+            formats.write_project(f, formats.migrate_project(raw, f), mkdir=False)
+        except (OSError, ValueError):  # 지워졌거나 쓸 수 없음: 읽기는 그대로 된다
+            _UPGRADE_FAILED.add(str(f))
+            log.debug("project.json 형식 번호를 쓰지 못함: %s", f, exc_info=True)
 
 
 def set_status(info: ProjectInfo, status: str, **extra) -> None:
     assert status in STATUSES, status
-    data = _read(info.dir / "project.json")
-    data["status"] = status
-    data.update(extra)
-    _write(info.dir / "project.json", data)
+    with PROJECT_LOCK:
+        data = read_project_json(info.dir)
+        data["status"] = status
+        data.update(extra)
+        write_project_json(info.dir, data)
     info.status = status
 
 
@@ -181,14 +223,15 @@ def card_limit(info: ProjectInfo) -> int | None:
 
 def set_card_limit(info: ProjectInfo, n: int | None) -> None:
     """n이 None이거나 0 이하면 시험 모드를 끈다 (전체 카드)."""
-    data = _read(info.dir / "project.json")
-    if n and int(n) > 0:
-        data["card_limit"] = int(n)
-        info.extra["card_limit"] = int(n)
-    else:
-        data.pop("card_limit", None)
-        info.extra.pop("card_limit", None)
-    _write(info.dir / "project.json", data)
+    with PROJECT_LOCK:
+        data = read_project_json(info.dir)
+        if n and int(n) > 0:
+            data["card_limit"] = int(n)
+            info.extra["card_limit"] = int(n)
+        else:
+            data.pop("card_limit", None)
+            info.extra.pop("card_limit", None)
+        write_project_json(info.dir, data)
 
 
 def limit_pages(file_dir: Path, pages: list[int]) -> list[int]:
@@ -203,8 +246,12 @@ def list_projects(root: Path = DEFAULT_ROOT) -> list[dict]:
     d = projects_dir(root)
     for p in sorted(d.iterdir()) if d.exists() else []:
         if (p / "project.json").exists():
-            data = _read(p / "project.json")
-            out.append({"name": data["name"], "game": data["game"], "status": data.get("status"), "dir": p})
+            data = _read(p / "project.json")  # 새 버전 파일도 목록에는 보인다 (여는 것은 load_project_info가 막음)
+            status = data.get("status")
+            n = data.get(formats.KEY, 0)
+            if not isinstance(n, int) or isinstance(n, bool) or n > formats.PROJECT:  # 모르는 형식: 열 수 없음
+                status = "newer_format"
+            out.append({"name": data["name"], "game": data["game"], "status": status, "dir": p})
     return out
 
 
@@ -271,7 +318,7 @@ def rename_group(info: ProjectInfo, old: str, new: str) -> Path:
     _write(dst / "group.json", data)
     # 다른 그룹 파일이 이 그룹을 이름으로 가리키는 연결(쪽을 다른 그룹으로 옮긴 것)도 새 이름으로
     for fj in groups_dir(info).glob("*/files/*/file.json"):
-        fdata = _read(fj)
+        fdata = formats.read_file(fj)
         links = fdata.get("pages_in_groups") or {}
         changed = False
         for key in list(links):
@@ -280,7 +327,7 @@ def rename_group(info: ProjectInfo, old: str, new: str) -> Path:
                 changed = True
         if changed:
             fdata["pages_in_groups"] = links
-            _write(fj, fdata)
+            formats.write_file(fj, fdata)
     return dst
 
 
@@ -359,7 +406,7 @@ def move_pages_to_group(file_dir: Path, pages: list[int], group: str, *, new_gro
             links[other] = sorted(set(links.get(other, [])) | set(moved))
         else:
             links[other] = sorted(set(range(1, n + 1)) - set(included_pages(target, limited=False)))
-        _write(d / "file.json", data)
+        write_file_settings(d, data)
     return target
 
 
@@ -390,7 +437,7 @@ def file_key(file_dir: Path) -> str:
 def file_settings(file_dir: Path) -> dict:
     """<파일 폴더>/file.json. {"exclude_pages": [1], "exclude_reason": "..."}"""
     f = Path(file_dir) / "file.json"
-    return _read(f) if f.exists() else {}
+    return formats.read_file(f) if f.exists() else {}
 
 
 def set_excluded_pages(file_dir: Path, pages: list[int], reason: str = "") -> dict:
@@ -398,7 +445,7 @@ def set_excluded_pages(file_dir: Path, pages: list[int], reason: str = "") -> di
     data["exclude_pages"] = sorted(set(int(p) for p in pages))
     if reason:
         data["exclude_reason"] = reason
-    _write(Path(file_dir) / "file.json", data)
+    write_file_settings(file_dir, data)
     return data
 
 

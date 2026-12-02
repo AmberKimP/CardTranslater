@@ -30,6 +30,7 @@ def list_projects(root: Path | None = None) -> list[dict]:
 PROJECT_STATUS_LABEL = {
     "extracting": "추출 중", "glossary_review": "용어집 검증 중", "glossary_confirmed": "용어집 확정",
     "translating": "번역 중", "translated": "번역 완료",
+    "newer_format": "새 버전에서 만든 프로젝트",  # workspace.list_projects: 이 버전이 모르는 형식 (열 수 없음)
 }
 
 
@@ -199,6 +200,21 @@ def _next_step(info, groups: list[dict], review: dict | None = None, source_fix:
     if not all(f["composed"] for f in files):
         return "한글을 넣으세요"
     return "결과를 확인하세요"
+
+
+def project_files(project_dir: Path | str) -> dict[str, Path]:
+    """{파일 이름(그룹/파일): 파일 폴더}: 프로젝트의 모든 파일 (명령줄에서 파일을 이름으로 고를 때)."""
+    from app import workspace
+
+    info = workspace.load_project_info(project_dir)
+    return {workspace.file_key(fd): fd for fd in workspace.file_dirs(info)}
+
+
+def pages_spec(pages: list[int]) -> str:
+    """쪽 번호 목록을 "1-3,5" 같은 글로."""
+    from app import workspace
+
+    return workspace.pages_spec(pages)
 
 
 def set_pages(file_dir: Path | str, exclude: list[int], reason: str = "") -> dict:

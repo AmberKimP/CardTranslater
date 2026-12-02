@@ -180,10 +180,11 @@ def back_to_extracting(info) -> bool:
 
     if info.status == "extracting" and "glossary_version" not in info.extra:
         return False
-    data = workspace._read(info.dir / "project.json")
-    data["status"] = "extracting"
-    data.pop("glossary_version", None)
-    workspace._write(info.dir / "project.json", data)
+    with workspace.PROJECT_LOCK:
+        data = workspace.read_project_json(info.dir)
+        data["status"] = "extracting"
+        data.pop("glossary_version", None)
+        workspace.write_project_json(info.dir, data)
     info.status = "extracting"
     info.extra.pop("glossary_version", None)
     return True

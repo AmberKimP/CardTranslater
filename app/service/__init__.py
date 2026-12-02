@@ -30,6 +30,8 @@ from app.version import VERSION  # noqa: F401 (화면이 버전을 service로 �
 from app import applog, report  # noqa: F401
 from app.claude_setup import find_claude  # noqa: F401
 from app.erase import erase_page, find_background_image, load_image_rgb, render_on_image_grid  # noqa: F401
+from app.formats import NewerFormatError  # noqa: F401 (새 버전이 만든 프로젝트·파일)
+from app.images import is_image  # noqa: F401 (명령줄: 이미지와 PDF 나누기)
 from app.extract import compare_unit  # noqa: F401 (② 원문 확인의 다른 곳 표시: 두 읽기 견주기와 같은 규칙)
 from app.project import ensure_not_source, load_project, parse_page_spec, sha256_file  # noqa: F401
 from app.typeset_compose import safe_name  # noqa: F401
@@ -74,7 +76,7 @@ from app.service._translate_erase import (  # noqa: F401
 )
 from app.service._overview import (  # noqa: F401
     REGION_KINDS, ERASE_MODES, ALIGNS, list_projects, PROJECT_STATUS_LABEL, project_overview, _TRANSLATED_CACHE,
-    _translated_files, _next_key, _next_step, set_pages, move_pages_to_group, page_count, shown_pages, page_image,
+    _translated_files, _next_key, _next_step, project_files, pages_spec, set_pages, move_pages_to_group, page_count, shown_pages, page_image,
     pdf_page_image,
 )
 from app.service._fonts import (  # noqa: F401

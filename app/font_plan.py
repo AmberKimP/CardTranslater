@@ -231,7 +231,7 @@ def overrides_for_page(data: dict, page: int) -> dict:
 
 # ---------------------------------------------------------------- 이름표
 def catalog() -> list[dict]:
-    from app.service import font_choices
+    from app.font_files import font_choices
 
     return font_choices()
 
@@ -312,10 +312,10 @@ _raw_cache: dict = {}
 def _raw_cards(file_dir: Path) -> dict:
     """{쪽: {영역: 칸 dict(ko·source·fixed_size_pt …)}}: 한글 넣기가 쓰는 그대로. 검수 엑셀이 있으면 그것,
     없으면 초벌 번역. 엑셀·지우기 결과가 바뀌지 않았으면 다시 읽지 않는다."""
-    from app import service
+    from app.excel_io import cards_from_translation, review_xlsx_for
 
     fd = Path(file_dir)
-    xlsx = service.review_xlsx_for(fd)
+    xlsx = review_xlsx_for(fd)
     fj = fd / "file.json"
     ext_mt = max([p.stat().st_mtime for p in (fd / "extract").glob("**/page-*.json")] + [0.0])  # 문단 나눔이 바뀜
     stamp = (str(fd), _signature(fd), str(xlsx), xlsx.stat().st_mtime if xlsx and xlsx.exists() else 0,
@@ -333,7 +333,7 @@ def _raw_cards(file_dir: Path) -> dict:
             log.debug("검수 엑셀 읽기 실패", exc_info=True)
     if not cards:
         try:
-            cards = service.cards_from_translation(fd)
+            cards = cards_from_translation(fd)
         except Exception:  # noqa: BLE001
             cards = {}
     cards = {int(k): v for k, v in cards.items()}

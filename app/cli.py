@@ -229,10 +229,8 @@ def cmd_add_files(args: argparse.Namespace) -> int:
             print("[add-files] --group <기존 그룹> 또는 --group <새 이름> --new-group 으로 정하세요.", file=sys.stderr)
             return 1
         new = group not in [g["name"] for g in groups]
-    from app.images import is_image
-
-    imgs = [f for f in args.files if is_image(f)]
-    pdfs = [f for f in args.files if not is_image(f)]
+    imgs = [f for f in args.files if service.is_image(f)]
+    pdfs = [f for f in args.files if not service.is_image(f)]
     try:
         r = {"added": [], "skipped": [], "has_regions": False}
         if pdfs:
@@ -383,21 +381,15 @@ def cmd_translate(args: argparse.Namespace) -> int:
 
 
 def cmd_set_pages(args: argparse.Namespace) -> int:
-    from app import workspace
-
-    info = workspace.load_project_info(args.project)
-    fds = {workspace.file_key(fd): fd for fd in workspace.file_dirs(info)}
+    fds = service.project_files(args.project)
     if args.file not in fds:
         print(f"[set-pages] 파일이 없습니다: {args.file}. 있는 파일: {', '.join(fds) or '없음'}", file=sys.stderr)
         return 1
     fd = fds[args.file]
-    from app.project import parse_page_spec
-
-    excl = parse_page_spec(args.exclude, workspace.page_count(fd)) if args.exclude else []
-    workspace.set_excluded_pages(fd, excl, args.reason or "")
-    inc = workspace.included_pages(fd, limited=False)
-    print(f"[set-pages] {args.file}: 뺀 쪽 {workspace.pages_spec(excl) or '없음'}, 처리할 쪽 {len(inc)}장 "
-          f"({workspace.pages_spec(inc)})")
+    excl = service.parse_page_spec(args.exclude, service.page_count(fd)) if args.exclude else []
+    inc = service.set_pages(fd, excl, args.reason or "")["included"]
+    print(f"[set-pages] {args.file}: 뺀 쪽 {service.pages_spec(excl) or '없음'}, 처리할 쪽 {len(inc)}장 "
+          f"({service.pages_spec(inc)})")
     return 0
 
 
@@ -431,10 +423,8 @@ def cmd_compose_project(args: argparse.Namespace) -> int:
 
 
 def cmd_log_times(args: argparse.Namespace) -> int:
-    from app import applog
-
     text = Path(args.file).read_text(encoding="utf-8", errors="replace") if args.file else None
-    print(applog.timing_report(text, last=args.last), end="")
+    print(service.timing_report(text, last=args.last), end="")
     return 0
 
 
@@ -556,7 +546,11 @@ def main(argv: list[str] | None = None) -> int:
     lt.add_argument("--last", type=int, default=400, help="최근 몇 줄까지 (기본 400)")
     lt.set_defaults(func=cmd_log_times)
     args = ap.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except service.NewerFormatError as e:  # 새 버전이 만든 프로젝트·파일: traceback 대신 알림
+        print(f"[cardtranslater] {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
