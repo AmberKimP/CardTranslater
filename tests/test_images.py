@@ -713,7 +713,8 @@ def test_add_files_dialog_pdf_runtime_error_mid_add(tmp_path, monkeypatch):
     dlg.new_name.setText("카드")
     dlg.accept()
     assert dlg.result_info and len(dlg.result_info["added"]) == 1
-    assert any("나머지 파일을 넣지 못했습니다" in t and "broken" in t for t in infos)
+    assert infos == []  # 알림 창 대신 부른 쪽(0B)이 알림 한 줄로 보인다: 못 넣은 것은 result_info["skipped"]에
+    assert any("나머지 파일을 넣지 못했습니다" in t and "broken" in t for t in dlg.result_info["skipped"])
     assert problems == []
     dlg.finished.emit(0)
 

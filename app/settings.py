@@ -27,6 +27,12 @@ class Settings:
     last_project: str = ""
     done_sound_on: bool = True  # 5초 넘게 걸린 작업이 끝나면 소리
     done_sound: str = ""  # 소리 파일 (mp3·wav). 비우면 Windows 기본 알림 소리
+    # 작업이 끝나면 다음 창을 자동으로 연다 (단계마다 따로, 기본 켬)
+    auto_open_source_check: bool = True  # ① 추출 끝 → ② 원문 확인
+    auto_open_review: bool = True  # ④ 번역 끝 → ⑤ 번역 검수
+    auto_open_regions: bool = True  # 파일 넣기 끝 → 영역 지정
+    auto_open_fonts: bool = True  # ⑤ 검수 끝 → ⑥ 한글 글꼴·한글 넣기
+    auto_open_results: bool = True  # ⑥ 한글 넣기 끝 → 결과 보기
 
 
 def settings_path() -> Path:

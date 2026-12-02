@@ -2032,7 +2032,7 @@ def test_translate_done_offers_review_without_erasing(qapp, tmp_path, monkeypatc
     called = []
     monkeypatch.setattr(page.steps, "review_translation", lambda: called.append(1))
     done = SimpleNamespace(state="done", reason="", cells=3, translated=3, from_glossary=0, cached=0,
-                           term_mismatch=[], icon_mismatch=[], leftover=[])
+                           term_mismatch=[], icon_mismatch=[], leftover=["a"])  # 확인할 것이 있으면 창을 유지한다
     page.steps._translate_done(done)
     assert not exported and not ran  # 엑셀도 지우기도 하지 않는다
     assert boxes[0].title == "④ 전체 번역" and "⑤ 번역 검수" in boxes[0].text and "엑셀은 다른 사람에게" in boxes[0].text
@@ -2139,10 +2139,10 @@ def test_glossary_button_builds_or_opens_and_rebuilds(qapp, tmp_path, monkeypatc
     # ‘번역 시작’으로 확정: 확정 알림 없이 ④ 전체 번역(0B-09)과 같은 동작으로
     Dlg.rebuild_on = False
     Dlg.result_on = SimpleNamespace(changed_detail=None, changed=[], version=1, terms=1)
-    monkeypatch.setattr(act, "translate", lambda: calls.append("translate"))
+    monkeypatch.setattr(act, "translate", lambda model=None: calls.append(("translate", model)))
     win.project.ov["status"] = "glossary_review"  # 창을 닫으면 화면을 새로 읽는다
     act.glossary()
-    assert calls[-2:] == ["window", "translate"]
+    assert calls[-2:] == ["window", ("translate", "sonnet")]  # 3A에서 고른 방식을 넘긴다 (기본 보통)
     Dlg.result_on = None
     # 실제 창: 다시 만들기 버튼은 닫으면서 rebuild를 남긴다
     dlg = real_dialog(info.dir, [{"원문 용어": "Gold", "번역": "금"}])

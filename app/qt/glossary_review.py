@@ -8,7 +8,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -25,7 +25,8 @@ C = {h: i for i, h in enumerate(COLS)}
 FILL = {"edit": "#FFF8DC", "done": "#D9EAD3", "no_verdict": "#FF7C80", "unsure": "#FFE066", "check": "#D9D2E9"}
 LIST_COLS = ("원문 용어", "번역", "등장 횟수")  # 나눠 보기에서 가운데 목록에 보이는 열. ‘표로 보기’(기본)는 모든 열
 LIST_W, RIGHT_W = 520, 420  # 나눠 보기의 가운데 목록·오른쪽 고치기 칸 폭 (px)
-START_TEXT = "번역 시작"  # 용어집을 확정하고 바로 ④ 전체 번역으로
+START_TEXT = "번역 시작"  # 용어집을 확정하고 바로 ④ 전체 번역으로 (단추 글은 ‘번역 시작 (보통)’처럼 방식을 붙인다)
+TRANSLATE_MODES = (("보통 번역", "sonnet"), ("정밀 번역", "opus"))  # (글, 모델). 첫째가 기본 — 늘 보통으로 시작한다
 NEXT_TEXT = "확인 → 다음 볼 것"
 NAV_HINT = "Alt+←/→ 용어 · Alt+Shift+←/→ 볼 것"
 NAV_SPEC = [("prev", "◀ 이전 용어", "목록의 앞 용어로", "Alt+Left"),
@@ -123,6 +124,13 @@ class GlossaryReviewDialog(QDialog):
                                     "표에서 고친 번역은 저장하고 닫은 뒤 만들고, 새 후보에도 같은 원문 용어면 그대로 옮깁니다.\n"
                                     "확정된 용어는 그대로 남습니다 (원문에서 사라진 용어의 고친 번역은 옮기지 않습니다)")
         self.rebuild_btn.clicked.connect(self._rebuild)
+        # 번역 방식: 늘 ‘보통’으로 시작한다 (정밀은 느리고 사용량이 많아 기억하지 않는다)
+        self.mode_combo = QComboBox()
+        for text, model in TRANSLATE_MODES:
+            self.mode_combo.addItem(text, model)
+        self.mode_combo.setToolTip("보통 번역으로 충분합니다. 정밀 번역은 느리고 사용량이 많습니다")
+        self.mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.mode_combo.currentIndexChanged.connect(lambda _i: self._sync_start_text())
         self.ok_btn = QPushButton(START_TEXT)
         self.ok_btn.setStyleSheet(PRIMARY_QSS)
         self.ok_btn.setToolTip("표의 모든 용어로 용어집을 확정하고(번역이 빈 용어는 넣지 않음) 이어서 ④ 전체 번역을 합니다")
@@ -173,8 +181,9 @@ class GlossaryReviewDialog(QDialog):
         bottom = QHBoxLayout()
         bottom.setSpacing(10)
         bottom.addStretch(1)
-        for b in (self.rebuild_btn, close, self.ok_btn):
+        for b in (self.rebuild_btn, close, self.mode_combo, self.ok_btn):
             bottom.addWidget(b)
+        self._sync_start_text()
         self._only_row.addWidget(self.toggle_btn)
         main = QHBoxLayout()
         main.setSpacing(12)
@@ -736,8 +745,22 @@ class GlossaryReviewDialog(QDialog):
                            fix_where="엑셀")
 
     # ---- 확정
+    @property
+    def translate_model(self) -> str:
+        """고른 번역 방식의 모델 (‘sonnet’ 보통 · ‘opus’ 정밀)."""
+        return self.mode_combo.currentData() or "sonnet"
+
+    def _sync_start_text(self):
+        name = self.mode_combo.currentText().replace(" 번역", "")  # 보통 · 정밀
+        self.ok_btn.setText(f"{START_TEXT} ({name})")
+
     def start_translate(self):
-        """‘번역 시작’: 용어집을 확정하고, 확정되면 부른 쪽이 ④ 전체 번역을 이어서 한다."""
+        """‘번역 시작’: 용어집을 확정하고, 확정되면 부른 쪽이 ④ 전체 번역을 이어서 한다.
+        정밀 번역이면 먼저 한 번 확인한다 (돈이 드는 작업 전 마지막 확인)."""
+        from app.qt.step_common import confirm_precise
+
+        if self.translate_model == "opus" and not confirm_precise(self):
+            return
         self.translate_next = True
         self.confirm()
         if self.result is None:  # 확정하지 못했거나 취소: 창에 남는다

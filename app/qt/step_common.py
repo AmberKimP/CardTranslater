@@ -9,7 +9,7 @@ from difflib import SequenceMatcher
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QFont, QFontDatabase, QPixmap
 from PySide6.QtWidgets import QLabel, QMessageBox, QSizePolicy
-from app.qt.dialogs import group_issue_lines, show_failure
+from app.qt.dialogs import ask_choice, group_issue_lines, show_failure
 
 
 MODE_LABELS = [("double-check", "꼼꼼히 (추천) — 보통 읽기 뒤, 애매한 칸만 정밀 읽기로 한 번 더"),
@@ -35,6 +35,28 @@ STATE_LABEL = {"done": "끝남", "skipped": "건너뜀", "blocked": "할 수 없
 def state_label(s: str) -> str:
     """엔진의 상태 낱말(done·blocked…)을 화면용 한국어로."""
     return STATE_LABEL.get(s, s)
+
+
+def confirm_precise(parent) -> bool:
+    """정밀 번역은 느리고 사용량이 많다: 시작 전에 한 번 확인한다 (보통 번역에는 묻지 않는다)."""
+    r = ask_choice(parent, "정밀 번역", "정밀 번역으로 시작할까요?",
+                   [("정밀 번역으로 시작", "accept"), ("취소", "reject")], default=1,
+                   informative="느리고 사용량이 많습니다. 보통 번역으로 충분한 경우가 많습니다.")
+    return r == 0
+
+
+def notify_page(w, text: str, button: str | None = None, fn=None) -> bool:
+    """창 w가 속한 프로젝트 화면의 알림 한 줄(0B)을 바꾼다. 프로젝트 화면 밖에서 열었으면(시험) 아무것도 안 하고 False."""
+    p = w.parentWidget() if w is not None else None
+    while p is not None:
+        if hasattr(p, "notify") and hasattr(p, "notice_label"):
+            try:
+                p.notify(text, button, fn)
+            except RuntimeError:  # 이미 지워진 화면
+                return False
+            return True
+        p = p.parentWidget()
+    return False
 
 
 def label_text(label: str) -> str:

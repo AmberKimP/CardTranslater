@@ -12,7 +12,7 @@ from PySide6.QtGui import QBrush, QColor, QGuiApplication, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGroupBox,
     QHBoxLayout,
-    QLabel, QSpinBox, QStackedWidget,
+    QLabel, QScrollArea, QSpinBox, QStackedWidget, QWidget,
     QInputDialog, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QRadioButton, QVBoxLayout,
 )
 
@@ -849,9 +849,7 @@ class AddFilesDialog(QDialog):
             skipped.append(f"나머지 파일을 넣지 못했습니다: {str(e).strip(chr(39))}")
         self.result_info = {"group": group, "added": added, "skipped": skipped, "has_regions": has_regions,
                             "warnings": warnings}
-        if skipped or warnings:
-            QMessageBox.information(self, "파일 넣기", "\n".join(warnings + skipped))
-        super().accept()
+        super().accept()  # 경고(warnings)·못 넣은 것(skipped)은 부른 쪽(0B)이 알림 한 줄로 보인다
 
 
 class ExcludePagesDialog(QDialog):
@@ -896,8 +894,12 @@ class ExcludePagesDialog(QDialog):
         mv = QVBoxLayout(move_box)
         mv.addWidget(grey_note("다른 형식의 카드라면 다른 그룹으로 보내 그 그룹의 영역으로 처리합니다."))
         mv.addLayout(mrow)
+        from app.qt.work_layout import FlashLabel  # work_layout이 dialogs를 쓰므로 여기서 늦게 가져온다
+
         self.count = QLabel()
         self.count.setStyleSheet("font-weight: bold")
+        self.flash = FlashLabel()  # 보낸 결과 한 줄 (창을 닫지 않는다)
+        self.flash.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.list.itemPressed.connect(lambda it: setattr(self, "_pressed_state", it.checkState()))
         self.list.itemClicked.connect(self._toggle_on_click)
         self.list.itemChanged.connect(lambda it: self._paint(it))
@@ -914,6 +916,7 @@ class ExcludePagesDialog(QDialog):
         lay.addWidget(self.count)
         lay.addWidget(self.reason)
         lay.addWidget(move_box)
+        lay.addWidget(self.flash)
         lay.addWidget(bb)
         fit_to_screen(self, 900, 640, maximize_below=0)
         for i in range(self.list.count()):
@@ -943,8 +946,14 @@ class ExcludePagesDialog(QDialog):
         service.set_pages(self.file_dir, self.checked(), self.reason.text().strip())
         super().accept()
 
+    def _sendable(self) -> list[int]:
+        """체크했고 아직 다른 그룹으로 보내지 않은 쪽 (보낸 쪽은 체크한 채 잠가 둔다)."""
+        return [self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.CheckState.Checked
+                and self.list.item(i).flags() & Qt.ItemFlag.ItemIsUserCheckable]
+
     def send_to_group(self):
-        pages = self.checked()
+        pages = self._sendable()
         if not pages:
             show_error(self, "보낼 쪽이 없습니다", "다른 그룹으로 보낼 쪽을 아직 고르지 않았습니다.",
                        "그림 옆 칸을 체크한 뒤 다시 누르세요.")
@@ -962,9 +971,15 @@ class ExcludePagesDialog(QDialog):
             show_problem(self, "쪽을 다른 그룹으로 보내지 못했습니다", str(e))
             return
         self.moved = True
-        QMessageBox.information(self, "보냄", f"{len(pages)}쪽을 ‘{group}’ 그룹으로 보냈습니다. 이 그룹에서는 빠집니다."
-                                + ("\n새 그룹이므로 영역을 지정하세요." if new else ""))
-        super().accept()
+        for i in range(self.list.count()):  # 보낸 쪽은 체크한 채 잠근다 (‘체크한 쪽 빼기’를 눌러도 계속 빠져 있다)
+            it = self.list.item(i)
+            if it.data(Qt.ItemDataRole.UserRole) in pages:
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsUserCheckable & ~Qt.ItemFlag.ItemIsEnabled)
+                it.setText(f"{it.data(Qt.ItemDataRole.UserRole)}쪽 → {group}")
+        if new and self.target.findData(group) < 0:
+            self.target.insertItem(max(self.target.count() - 1, 0), group, group)
+        self.flash.flash(f"{len(pages)}쪽을 ‘{group}’ 그룹으로 보냈습니다. 이 그룹에서는 빠집니다."
+                         + (" 새 그룹이므로 영역을 지정하세요." if new else ""), "ok")
 
 
 def open_log_folder(parent=None) -> Path:
@@ -980,6 +995,16 @@ def open_log_folder(parent=None) -> Path:
         return folder
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
     return folder
+
+
+# ‘작업이 끝나면 다음 창 열기’: (설정 이름, 체크 글). 설정 이름은 service.AUTO_OPEN_KEYS와 같다
+AUTO_OPEN_LABELS = (
+    ("auto_open_regions", "파일을 넣으면 ‘영역 지정’ 창 열기 (영역이 없는 그룹일 때)"),
+    ("auto_open_source_check", "‘① 글자 추출’이 끝나면 ‘② 원문 확인’ 열기"),
+    ("auto_open_review", "‘④ 전체 번역’이 끝나면 ‘⑤ 번역 검수’ 열기"),
+    ("auto_open_fonts", "‘⑤ 번역 검수’를 끝내면 글꼴 고르기(‘⑥ 한글 넣기’) 열기"),
+    ("auto_open_results", "‘⑥ 한글 넣기’가 끝나면 ‘결과 보기’ 열기"),
+)
 
 
 class SettingsDialog(QDialog):
@@ -1024,6 +1049,13 @@ class SettingsDialog(QDialog):
         srow.addWidget(self.b_listen)
         self.sound_on.toggled.connect(lambda on: [w.setEnabled(on) for w in (self.sound_path, self.b_sound, self.b_listen)])
         self.sound_on.toggled.emit(self.sound_on.isChecked())
+        # 작업이 끝나면 다음 창 열기: 단계마다 따로 (기본 켬). 체크 단추는 늦게 센다(기존 단추 번호를 밀지 않게)
+        self.auto_checks: dict[str, QCheckBox] = {}
+        for key, text in AUTO_OPEN_LABELS:
+            cb = QCheckBox(text)
+            cb.setChecked(bool(getattr(s, key, True)))
+            cb.setProperty("ui_code_late", True)  # ui_codes.LATE
+            self.auto_checks[key] = cb
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         set_ok_text(bb, "저장")
         bb.accepted.connect(self.accept)
@@ -1032,15 +1064,33 @@ class SettingsDialog(QDialog):
         lay.setContentsMargins(20, 16, 20, 14)
         lay.setSpacing(10)
         lay.addWidget(page_title("설정", 14))
-        lay.addWidget(card(section_title("저장 위치"), row,
-                           grey_note("게임·프로젝트가 저장되는 폴더입니다. 바꾸면 새 폴더의 프로젝트 목록이 보입니다 "
-                                     "(예전 폴더의 자료는 옮기지 않습니다).")))
-        lay.addWidget(card(section_title("Claude 연결"), info))
-        lay.addWidget(card(section_title("작업이 끝나면"), self.sound_on, srow))
-        lay.addWidget(card(section_title("문제가 생겼을 때"), lrow))
-        lay.addWidget(self.log_path)
+        # 카드가 많아져도 낮은 화면(1366x768)에서 잘리지 않게 카드 묶음만 스크롤한다 (제목·저장 단추는 고정)
+        body = QWidget()
+        body.setObjectName("settings_body")
+        body.setStyleSheet("QWidget#settings_body { background: transparent; }")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(10)
+        bl.addWidget(card(section_title("저장 위치"), row,
+                          grey_note("게임·프로젝트가 저장되는 폴더입니다. 바꾸면 새 폴더의 프로젝트 목록이 보입니다 "
+                                    "(예전 폴더의 자료는 옮기지 않습니다).")))
+        bl.addWidget(card(section_title("Claude 연결"), info))
+        bl.addWidget(card(section_title("작업이 끝나면"), self.sound_on, srow))
+        bl.addWidget(card(section_title("작업이 끝나면 다음 창 열기"), *self.auto_checks.values(),
+                          grey_note("끄면 그 단계는 끝난 뒤 알림 한 줄만 남기고, 다음 창은 직접 엽니다. "
+                                    "실패한 것이 있거나 다른 프로젝트로 옮겼을 때는 켜 두어도 열지 않습니다.")))
+        bl.addWidget(card(section_title("문제가 생겼을 때"), lrow))
+        bl.addWidget(self.log_path)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setStyleSheet("QScrollArea { background: transparent; } QScrollArea > QWidget > QWidget { background: transparent; }")
+        scroll.setWidget(body)
+        scroll.setMinimumHeight(240)
+        lay.addWidget(scroll, 1)
         lay.addWidget(bb)
-        self.resize(640, 0)
+        fit_to_screen(self, 660, 1000, maximize_below=0)
 
     def _pick_sound(self):
         f, _ = QFileDialog.getOpenFileName(self, "소리 파일", self.sound_path.text() or "C:/Windows/Media",
@@ -1071,4 +1121,5 @@ class SettingsDialog(QDialog):
             return
         service.save_settings(d, self.engine)
         service.save_done_sound(self.sound_on.isChecked(), self.sound_path.text().strip())
+        service.save_auto_open({k: cb.isChecked() for k, cb in self.auto_checks.items()})
         super().accept()

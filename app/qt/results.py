@@ -1312,11 +1312,35 @@ class OutputActions:
         self._run_compose(False)
 
     def _run_compose(self, accept: bool):
+        pdir = Path(self.pdir)  # 끝났을 때 같은 프로젝트인지 보려고 기억한다
         job = worker.Job(service.compose_project, self.pdir, accept_issues=accept, files=self.page.scope()[1])
-        bg_erase.run_exclusive(self.page, "한글 넣기", job, self._compose_done,
+        bg_erase.run_exclusive(self.page, "한글 넣기", job, lambda r: self._compose_done(r, pdir),
                                lambda m: show_failure(self.page, "한글 넣기를 끝내지 못했습니다", m))
 
-    def _compose_done(self, r):
+    def _open_results_later(self, pdir: Path | None, note: str) -> None:
+        """한글 넣기가 잘 끝났을 때 결과 보기를 연다 (설정 ‘끝나면 결과 보기 열기’). 진행 창이 닫히는 콜백 안에서 바로 열지 않고
+        한 박자 뒤에, 그사이 다른 프로젝트로 옮겼으면 열지 않는다. 끄면 알림 한 줄에 단추만 남긴다."""
+        def same() -> bool:
+            try:
+                return pdir is None or (self.pdir is not None and Path(self.pdir) == Path(pdir))
+            except RuntimeError:  # 지워진 화면
+                return False
+        if not same():
+            return
+        if not service.auto_open_enabled("auto_open_results"):
+            if hasattr(self.page, "notify"):
+                self.page.notify("한글 넣기 끝" + (f": {note}" if note else ""), "결과 보기", lambda: self.results(note=note))
+            return
+
+        def go():
+            try:
+                if same():
+                    self.results(note=note)
+            except RuntimeError:  # 지워진 화면
+                return
+        QTimer.singleShot(0, go)
+
+    def _compose_done(self, r, pdir: Path | None = None):
         from app.qt.step_common import _ask_list, state_label
 
         self.page.refresh()
@@ -1352,7 +1376,7 @@ class OutputActions:
                                 f"{Path(f['sheet_images'][0]).parent}")
                 if f.get("sheet_error"):
                     warn.append(f"{f['file']}: {f['sheet_error']}")
-            self.results(note=" / ".join(warn))
+            self._open_results_later(pdir, " / ".join(warn))
             return
         box = QMessageBox(self.page)
         box.setWindowTitle("한글 넣기")

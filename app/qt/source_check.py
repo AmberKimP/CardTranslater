@@ -24,8 +24,8 @@ from app.qt.dialogs import (
     PRIMARY_QSS, ask_choice, file_label, fit_to_screen, grey_note, hint_bar, page_title, show_problem,
 )
 from app.qt.icon_review import IconDictionaryPanel, NoWheelSpinBox
-from app.qt.step_common import source_font
-from app.qt.work_layout import CardMap, load_card_map, panel
+from app.qt.step_common import notify_page, source_font
+from app.qt.work_layout import CardMap, FlashLabel, load_card_map, panel
 
 log = logging.getLogger("cardtranslater.source_check")
 
@@ -126,7 +126,8 @@ class SourceCheckDialog(QDialog):
             lb.setStyleSheet(f"background: {CHIP_BG[st]}; border-radius: 10px; padding: 3px 10px; color: #1D1D1F;")
             self.chips[st] = lb
             top.addWidget(lb)
-        top.addStretch(1)
+        self.flash = FlashLabel()  # 한 줄 알림 (모두 확정 결과 등)
+        top.addWidget(self.flash, 1)
         self.pending_label = QLabel()
         self.pending_label.setStyleSheet(f"background: {PENDING_BG}; color: {PENDING_FG}; border-radius: 10px;"
                                          " padding: 3px 12px; font-weight: bold;")
@@ -1084,7 +1085,7 @@ class SourceCheckDialog(QDialog):
             parts.append(f"다시 읽는 중 {n_reread}개")
         if r["still"]:
             parts.append(f"아이콘이 덜 끝나 남은 영역 {len(r['still'])}개")
-        QMessageBox.information(self, "모두 확정", "\n".join(parts))
+        self.flash.flash(" · ".join(parts), "ok")
 
     # ================================================================ 다시 읽기 (뒤에서)
     def enqueue_reread(self, cells: list[dict]):
@@ -1178,7 +1179,7 @@ class SourceCheckDialog(QDialog):
         if not self._dict_unsaved_ok():
             return
         if self.reading:
-            QMessageBox.information(self, "다시 읽는 중", "다시 읽는 중입니다. 닫아도 뒤에서 계속 읽습니다.")
+            notify_page(self, f"원문 확인: 다시 읽기 {len(self.reading)}개가 뒤에서 진행 중입니다. 창을 닫아도 계속 읽습니다.")
         self._closed = True
         v = self._viewer
         if v is not None:

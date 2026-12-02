@@ -125,6 +125,7 @@ Apple HIG 기반 가이드(모바일·웹용)를 검토해 **그대로 쓰는 �
 | 2B | 카드 보기 (영역 단위로 고치기) | `CardViewer` |
 | 3A | 용어집 | `GlossaryReviewDialog` |
 | 3B | 바뀐 용어 반영 | `TermChangesDialog` |
+| 4A | 번역 시작 (범위·방식) | `TranslateOptionsDialog` |
 | 5A | 번역 검수 | `TranslationReviewDialog` |
 | 6A | 한글 글꼴 고르기 | `FontPlanDialog` |
 | 6B | 글꼴 추가 | `AddFontDialog` |

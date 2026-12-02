@@ -36,6 +36,7 @@ WINDOW_CODES: dict[str, tuple[str, str]] = {
     "CardViewer": ("2B", "카드 보기"),
     "GlossaryReviewDialog": ("3A", "용어집"),
     "TermChangesDialog": ("3B", "바뀐 용어 반영"),
+    "TranslateOptionsDialog": ("4A", "번역 시작 (범위·방식)"),
     "TranslationReviewDialog": ("5A", "번역 검수"),
     "FontPlanDialog": ("6A", "한글 글꼴 고르기"),
     "AddFontDialog": ("6B", "글꼴 추가"),

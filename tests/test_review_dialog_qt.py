@@ -201,19 +201,106 @@ def test_compose_done_goes_straight_to_results(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(acts, "results", lambda note="": shown.append(note))
     ok = service.ProjectStepResult("done")
     ok.files = [{"file": "a", "state": "done", "from": "초벌"}]
+    def settle():  # 결과 보기는 진행 창 콜백이 돌아온 뒤 한 박자 뒤에 열린다
+        for _ in range(5):
+            qapp.processEvents()
     acts._compose_done(ok)
+    assert shown == []  # 콜백 안에서는 아직 열리지 않았다
+    settle()
     assert shown == [""] and not boxes
     warn = service.ProjectStepResult("done")
     warn.files = [{"file": "a", "state": "done", "summary": {"넘침": 2}, "sheet_error": "합치지 못했습니다"}]
     acts._compose_done(warn)  # 알림은 창 대신 결과 보기 안내에
+    settle()
     assert not boxes and "넘침 2" in shown[-1] and "합치지 못했습니다" in shown[-1]
     re_ = service.ProjectStepResult("done")
     re_.files = [{"file": "a", "state": "done", "reused": 5, "composed": 2,
                   "sheet_images": [str(tmp_path / "sheets" / "s1.png")]}]
     acts._compose_done(re_)  # 바뀐 카드만 다시 넣음·배열 이미지 폴더도 안내에 (리뷰 LOW)
+    settle()
     assert not boxes and "2장만 다시" in shown[-1] and "배열 이미지 1장" in shown[-1]
     shown.clear()
     bad = service.ProjectStepResult("blocked", reason="a: 지운 결과가 없습니다")
     bad.files = [{"file": "a", "state": "blocked", "reason": "x", "blocking": ["x"]}]
     acts._compose_done(bad)
     assert shown == [] and len(boxes) == 1 and "지운 결과" in boxes[0]
+
+
+def _save_auto_open(**flags):
+    from app import service
+
+    service.save_auto_open(flags)
+
+
+def test_review_to_fonts_respects_setting_and_project(qapp, tmp_path, monkeypatch):
+    """5A → 6A(⑥ 한글 넣기)도 설정 ‘auto_open_fonts’를 따른다: 끄면 누르지 않고 알림 줄에 단추만, 켜 두면 예전처럼."""
+    from PySide6.QtWidgets import QPushButton
+
+    from app.qt import review, steps
+
+    clicks, notes = [], []
+
+    class FakeDlg:
+        def __init__(self, *a, **k):
+            self.resolved_all = True
+
+        def exec(self):
+            return 1
+
+        def closing_message(self):
+            return "검수 끝"
+
+    monkeypatch.setattr(review, "TranslationReviewDialog", FakeDlg)
+    compose = QPushButton("⑥ 한글 넣기")
+    compose.clicked.connect(lambda: clicks.append(1))
+    page = types.SimpleNamespace(project_dir=tmp_path, step_buttons={"compose": compose}, win=None,
+                                 _selected=lambda: None, refresh=lambda: None,
+                                 notify=lambda text, button=None, fn=None: notes.append((text, button)))
+    act = steps.StepActions(page)
+    act.review_translation()
+    assert clicks == [1]  # 기본 켬: 지금 동작 그대로
+    _save_auto_open(auto_open_fonts=False)
+    act.review_translation()
+    assert clicks == [1] and notes[-1][1] == "⑥ 한글 넣기" and "검수를 마쳤습니다" in notes[-1][0]
+    _save_auto_open(auto_open_fonts=True)
+
+    class OtherProject(FakeDlg):
+        def exec(self):
+            page.project_dir = tmp_path / "other"  # 검수 창이 열려 있는 동안 다른 프로젝트로 바꿨다
+            return 1
+    monkeypatch.setattr(review, "TranslationReviewDialog", OtherProject)
+    act.review_translation()
+    assert clicks == [1]
+
+
+def test_compose_done_respects_results_setting_and_project(qapp, tmp_path, monkeypatch):
+    """한글 넣기 → 결과 보기(9A)는 설정 ‘auto_open_results’·같은 프로젝트일 때만 열린다 (콜백 안에서는 열지 않음)."""
+    from PySide6.QtWidgets import QWidget
+
+    from app import service
+    from app.qt import results
+
+    shown, notes = [], []
+    page = QWidget()
+    page.project_dir, page.refresh = tmp_path, lambda: None
+    page.notify = lambda text, button=None, fn=None: notes.append((text, button))
+    acts = results.OutputActions(page)
+    monkeypatch.setattr(acts, "results", lambda note="": shown.append(note))
+    ok = service.ProjectStepResult("done")
+    ok.files = [{"file": "a", "state": "done", "from": "초벌"}]
+
+    def settle():
+        for _ in range(5):
+            qapp.processEvents()
+    _save_auto_open(auto_open_results=False)
+    acts._compose_done(ok, tmp_path)
+    settle()
+    assert shown == [] and notes[-1][1] == "결과 보기"  # 끔: 열지 않고 알림 줄에 단추
+    _save_auto_open(auto_open_results=True)
+    acts._compose_done(ok, tmp_path / "other")  # 다른 프로젝트: 열지 않는다
+    settle()
+    assert shown == []
+    acts._compose_done(ok, tmp_path)
+    assert shown == []
+    settle()
+    assert shown == [""]

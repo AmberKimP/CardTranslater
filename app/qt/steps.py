@@ -38,6 +38,52 @@ class StepActions:
     def pdir(self) -> Path:
         return self.page.project_dir
 
+    # ---- 알림 한 줄 (0B 단계 카드 안)
+    def _note(self, text: str, button: str | None = None, fn=None) -> None:
+        """남는 알림은 창 대신 0B의 알림 한 줄에 (프로젝트 화면이 아니면 상태 줄)."""
+        if hasattr(self.page, "notify"):
+            self.page.notify(text, button, fn)
+        elif getattr(self.page, "win", None) is not None:
+            self.page.win.statusBar().showMessage(text)
+
+    # ---- 끝나면 다음 창 자동 열기
+    def _same_project(self, pdir: Path | None) -> bool:
+        try:
+            return pdir is None or (self.pdir is not None and Path(self.pdir) == Path(pdir))
+        except RuntimeError:  # 지워진 화면
+            return False
+
+    def _reading_in_background(self) -> bool:
+        """② 원문 확인 창이 닫힌 뒤에도 뒤에서 다시 읽는 중인가."""
+        old = getattr(self, "_sc_dlg", None)
+        try:
+            return old is not None and bool(old.reading)
+        except RuntimeError:  # 지워진 창
+            return False
+
+    def _may_auto_open(self, key: str, pdir: Path | None) -> bool:
+        """다음 창을 자동으로 열어도 되나: 그 단계의 설정이 켜져 있고, 같은 프로젝트이고, 한도 자동 이어 하기를 기다리는
+        중이 아니고, ② 원문 확인이 뒤에서 읽는 중이 아닐 때. (그 작업의 실패 여부는 부르는 쪽이 먼저 본다)"""
+        if not service.auto_open_enabled(key) or not self._same_project(pdir):
+            return False
+        if self.resume_timer is not None and self.resume_timer.isActive():
+            return False
+        return not self._reading_in_background()
+
+    def _auto_open(self, key: str, pdir: Path | None, fn) -> bool:
+        """조건이 맞으면 fn을 한 박자 뒤에 부른다 (진행 창이 닫히는 콜백 안에서 새 모달을 열지 않으려고). 불렀으면 True."""
+        if not self._may_auto_open(key, pdir):
+            return False
+
+        def go():
+            try:
+                if self._may_auto_open(key, pdir):  # 그사이 바뀌었으면 열지 않는다
+                    fn()
+            except RuntimeError:  # 지워진 화면
+                return
+        QTimer.singleShot(0, go)
+        return True
+
     def _engine(self) -> str | None:
         eng = service.get_settings().engine
         if not service.engine_status()[eng]:
@@ -85,9 +131,10 @@ class StepActions:
 
     def _run_extract(self, files, mode, engine):
         self.extract_engine = engine  # 원문 확인의 ‘이 칸 다시 읽기’도 같은 방식으로
+        pdir = Path(self.pdir)  # 끝났을 때 같은 프로젝트인지 보려고 기억한다
         job = worker.Job(service.extract_project, self.pdir, None, mode=mode, engine=engine, files=files)
         worker.run_with_dialog(self.page, "글자 추출", job,
-                               lambda r: self._extract_done(r, (files, mode, engine)),
+                               lambda r: self._extract_done(r, (files, mode, engine), pdir),
                                _fail_as(self.page, "글자 추출을 끝내지 못했습니다"))
 
     def _resume_extract(self, args):
@@ -97,11 +144,12 @@ class StepActions:
 
         if QApplication.activeModalWidget() is not None:
             self.resume_timer.start(30_000)
-            self.page.win.statusBar().showMessage("열린 창을 닫으면 추출을 자동으로 이어 합니다")
+            self._note("열린 창을 닫으면 추출을 자동으로 이어 합니다")
             return
         self._run_extract(*args)
 
-    def _extract_done(self, r, args):
+    def _extract_done(self, r, args, pdir: Path | None = None):
+        """pdir: 추출을 시작할 때의 프로젝트 (다르게 바뀌었으면 다음 창을 자동으로 열지 않는다)."""
         self.page.refresh()
         lines = [f"{f['file']}: {state_label(f['state'])} — 읽음 {f['done']}장, 남음 {f['remaining']}장, 실패 {f['failed']}장"
                  + (f", 두 번 확인 같음 {f['recheck'][0]}·다름 {f['recheck'][1]}" if f.get("recheck") else "")
@@ -109,9 +157,29 @@ class StepActions:
         if r.state == "done":
             n_check = sum(1 for g in self.page.ov["groups"] for f in g["files"]
                           for c in service.extracted_cells(f["dir"]) if _needs_attention(c))
-            QMessageBox.information(self.page, "추출 끝", "\n".join(lines)
-                                    + (f"\n\n확인할 칸 {n_check}개 — ‘② 원문 확인’에서 이미지와 비교해 고치세요."
-                                       if n_check else "\n\n확인할 칸이 없습니다."))
+            failed = sum(f.get("failed", 0) for f in r.files)
+            left = sum(f.get("remaining", 0) for f in r.files)
+            if not failed and not left:  # 문제 없이 다 읽음: 창 대신 알림 한 줄 (조건이 맞으면 ② 원문 확인도 바로 연다)
+                summary = (f"글자 추출 끝: 파일 {len(r.files)}개를 다 읽었습니다 · "
+                           + (f"확인할 칸 {n_check}개" if n_check else "확인할 칸 없음"))
+                if not self._same_project(pdir):
+                    return
+                if self._auto_open("auto_open_source_check", pdir, self.source_check):
+                    self._note(summary + " — ‘② 원문 확인’을 엽니다")
+                else:
+                    self._note(summary, "② 원문 확인 열기", self.source_check)
+                return
+            box = QMessageBox(self.page)
+            box.setWindowTitle("추출 끝")
+            box.setText("\n".join(lines)
+                        + (f"\n\n확인할 칸 {n_check}개 — ‘② 원문 확인’에서 이미지와 비교해 고치세요."
+                           if n_check else "\n\n확인할 칸이 없습니다.")
+                        + ("\n\n실패한 카드나 남은 카드가 있습니다. ‘① 글자 추출’을 다시 누르면 이어서 읽습니다." if failed or left else ""))
+            openb = box.addButton("② 원문 확인 열기", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is openb:
+                self.source_check()
             return
         if r.state == "paused" and r.retry_after:
             when = _dt.datetime.strptime(r.retry_after, "%Y-%m-%d %H:%M:%S")
@@ -122,7 +190,7 @@ class StepActions:
                 self.resume_timer.setSingleShot(True)
                 self.resume_timer.timeout.connect(lambda: self._resume_extract(args))
                 self.resume_timer.start(ms)
-                self.page.win.statusBar().showMessage(f"추출을 {r.retry_after} 이후 자동으로 이어 합니다")
+                self._note(f"추출을 {r.retry_after} 이후 자동으로 이어 합니다. 그 사이 열어 둔 창이 있으면 닫을 때까지 미룹니다")
             return
         if r.state == "cancelled":
             QMessageBox.information(self.page, "글자 추출을 멈췄습니다",
@@ -338,7 +406,9 @@ class StepActions:
         dlg.exec()
         self.page.refresh()
         if dlg.result is not None:  # ‘번역 시작’: 확정한 뒤 ④ 전체 번역(0B-09)과 같은 동작을 이어서
-            self._glossary_confirmed(dlg.result, then=self.translate if getattr(dlg, "translate_next", False) else None)
+            model = getattr(dlg, "translate_model", "sonnet")  # 3A에서 고른 번역 방식 (늘 보통으로 시작)
+            self._glossary_confirmed(dlg.result, then=(lambda: self.translate(model))
+                                     if getattr(dlg, "translate_next", False) else None)
         elif getattr(dlg, "rebuild", False):  # ‘용어 후보 다시 만들기…’
             self.finish()
 
@@ -399,44 +469,49 @@ class StepActions:
             return
         dlg = TermChangesDialog(self.pdir, r.changed_detail, rows, prev, self.page)
         if not dlg.exec() or dlg.result is None:
-            QMessageBox.information(self.page, "용어집 확정", head + redo)
+            self._note(head + redo)  # 알림은 창 대신 0B 알림 한 줄에
             if then is not None:
                 then()
             return
         res = dlg.result
         self.page.refresh()
-        QMessageBox.information(
-            self.page, "바뀐 용어 반영",
-            f"{res.applied}칸을 바꿨습니다. 검수 엑셀은 그대로이고, 바꾼 번역은 한글 넣기·검수 엑셀 다시 만들기에 반영됩니다."
-            + ("\n다시 번역할 필요가 없습니다." if res.status_restored else redo))
+        self._note(f"바뀐 용어 반영: {res.applied}칸을 바꿨습니다. 검수 엑셀은 그대로이고, 바꾼 번역은 한글 넣기·검수 엑셀 다시 "
+                   "만들기에 반영됩니다." + (" 다시 번역할 필요가 없습니다." if res.status_restored else redo))
         if then is not None:
             then()
 
     # ---- 번역
-    def translate(self):
+    def translate(self, model: str | None = None):
+        """④ 전체 번역. model: 3A 용어집 창에서 이미 고른 방식 (‘sonnet’ 보통 · ‘opus’ 정밀) — 없으면(0B ④ 단추) 범위와
+        방식을 한 창에서 고른다."""
         eng = self._engine()
         if eng is None:
             return
-        if self.ask_scope("④ 전체 번역") is False:  # 그룹·파일을 고른 채 누르면 전체/고른 항목을 묻는다 (기본 전체)
-            return
-        label, dirs = self.page.scope()
-        where = "모든 파일" if dirs is None else label
-        box = QMessageBox(self.page)
-        box.setWindowTitle("번역")
-        box.setText(f"확정 용어집을 기준으로 {where}의 원문을 번역합니다. 이미 번역한 칸은 다시 하지 않습니다.")
-        box.setInformativeText("보통 번역으로 충분합니다. 정밀 번역은 느리고 사용량이 많습니다.")
-        sonnet = box.addButton("보통 번역 (추천)", QMessageBox.ButtonRole.AcceptRole)
-        opus = box.addButton("정밀 번역", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton("취소", QMessageBox.ButtonRole.RejectRole)
-        box.exec()
-        model = {sonnet: "sonnet", opus: "opus"}.get(box.clickedButton())
-        if not model:
-            return
-        job = worker.Job(service.translate_project, self.pdir, model=model, engine=eng, files=self.page.scope()[1])
-        worker.run_with_dialog(self.page, "번역", job, self._translate_done, _fail_as(self.page, "번역을 끝내지 못했습니다"))
+        if model is None:
+            from app.qt.translate_options import TranslateOptionsDialog
 
-    def _translate_done(self, r):
-        """번역이 끝나면 요약과 ‘번역 검수 열기’를 보인다 (검수 엑셀은 자동으로 만들지 않는다)."""
+            label, dirs = self.page.scope()
+            dlg = TranslateOptionsDialog(self.page, None if dirs is None else label)  # 전체뿐이면 방식만 고르는 작은 창
+            if not dlg.exec():
+                return
+            if dlg.model == "opus":
+                from app.qt.step_common import confirm_precise
+
+                if not confirm_precise(self.page):
+                    return
+            if dirs is not None and not dlg.only_selected:
+                self.page.select_all()
+            model = dlg.model
+        elif self.ask_scope("④ 전체 번역") is False:  # 3A에서 왔고 그룹·파일을 골라 둔 채면 전체/고른 항목을 묻는다
+            return
+        pdir = Path(self.pdir)
+        job = worker.Job(service.translate_project, self.pdir, model=model, engine=eng, files=self.page.scope()[1])
+        worker.run_with_dialog(self.page, "번역", job, lambda r: self._translate_done(r, pdir),
+                               _fail_as(self.page, "번역을 끝내지 못했습니다"))
+
+    def _translate_done(self, r, pdir: Path | None = None):
+        """번역이 끝나면 요약을 보인다. 문제가 없고 설정이 켜져 있으면 ‘⑤ 번역 검수’를 바로 연다 (검수 엑셀은 자동으로 만들지
+        않는다). pdir: 번역을 시작할 때의 프로젝트."""
         self.page.refresh()
         if r.state == "cancelled":
             QMessageBox.information(self.page, "번역을 멈췄습니다",
@@ -456,6 +531,15 @@ class StepActions:
         summary = (f"서로 다른 원문 {r.cells}칸: 이번에 번역 {r.translated}, 용어집으로 바로 {r.from_glossary}, "
                    f"이미 번역됨 {r.cached}." + ("\n확인: " + ", ".join(issues) if issues else "")
                    + (f"\n{r.excel_note}" if getattr(r, "excel_note", "") else ""))
+        if not issues:  # 문제 없이 끝남: 창 대신 알림 한 줄 (조건이 맞으면 ⑤ 번역 검수도 바로 연다)
+            if not self._same_project(pdir):
+                return
+            line = summary.replace("\n", " ")
+            if self._auto_open("auto_open_review", pdir, self.review_translation):
+                self._note("번역 끝: " + line + " — ‘⑤ 번역 검수’를 엽니다")
+            else:
+                self._note("번역 끝: " + line, "⑤ 번역 검수 열기", self.review_translation)
+            return
         box = QMessageBox(self.page)
         box.setWindowTitle("④ 전체 번역")
         box.setText(summary + "\n\n번역을 마쳤습니다. ‘⑤ 번역 검수’에서 칸마다 확인하세요. "
@@ -473,13 +557,17 @@ class StepActions:
 
         sel = self.page._selected()
         preset = (sel[0], sel[1]["dir"]) if sel and sel[0] in ("group", "file") else None
+        pdir = Path(self.pdir)  # 검수 창이 열려 있는 동안 다른 프로젝트로 옮겼는지 보려고 기억한다
         dlg = TranslationReviewDialog(self.pdir, self.page, preset)
         dlg.exec()
         msg = dlg.closing_message()
         self.page.refresh()
-        if msg and getattr(self.page, "win", None) is not None:
-            self.page.win.statusBar().showMessage(msg)
+        if msg:
+            self._note(msg)
         if dlg.resolved_all:  # 고칠 칸을 모두 처리하고 닫음: 이어서 ⑥ 한글 넣기 (0B의 ⑥ 단추를 누른 것과 같음)
             b = self.page.step_buttons.get("compose")
-            if b is not None and b.isEnabled():
+            if b is not None and b.isEnabled() and self._same_project(pdir) \
+                    and service.auto_open_enabled("auto_open_fonts"):
                 b.click()
+            elif b is not None and b.isEnabled() and self._same_project(pdir):
+                self._note((msg + " " if msg else "") + "검수를 마쳤습니다.", "⑥ 한글 넣기", b.click)

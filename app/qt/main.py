@@ -6,7 +6,7 @@ import logging
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QMainWindow,
@@ -86,9 +86,8 @@ class HomePage(QWidget):
         self.b_open = QPushButton("열기")
         self.b_open.setToolTip("고른 프로젝트를 엽니다 (두 번 눌러도 열림)")
         self.b_open.clicked.connect(self.open_selected)
-        folder = QPushButton("게임 폴더 열기")
+        folder = self.b_folder = QPushButton("게임 폴더 열기")
         folder.setObjectName("home.game_folder")
-        folder.setToolTip("용어집·아이콘 검증 엑셀과 번역 검수 엑셀이 있는 게임 폴더")
         folder.clicked.connect(self.open_game_folder)
         ref = QPushButton("새로 고침")
         ref.setObjectName("home.refresh")
@@ -142,9 +141,19 @@ class HomePage(QWidget):
     def _sync_buttons(self):
         sel = self.selected()
         is_project = bool(sel) and sel[0] == "project"
+        # 고르지 않으면 단추를 꺼 두고 말풍선으로 이유를 알린다 (눌러서 ‘고르세요’ 알림을 보지 않게)
         self.b_open.setEnabled(is_project)
+        self.b_open.setToolTip("고른 프로젝트를 엽니다 (두 번 눌러도 열림)" if is_project else "먼저 아래 목록에서 프로젝트를 고르세요")
         self.b_delete.setEnabled(is_project)
+        self.b_delete.setToolTip("고른 프로젝트를 휴지통으로 옮깁니다 (확인 창이 뜹니다)" if is_project
+                                 else "먼저 아래 목록에서 삭제할 프로젝트를 고르세요 (게임은 지우지 않습니다)")
         self.b_delete_game.setEnabled(bool(sel))
+        self.b_delete_game.setToolTip(
+            "고른 게임(프로젝트를 골랐으면 그 게임)의 용어집·아이콘 사전·검수 엑셀을 휴지통으로 옮깁니다 (확인 창이 뜹니다)"
+            if sel else "먼저 아래 목록에서 삭제할 게임(또는 그 게임의 프로젝트)을 고르세요")
+        self.b_folder.setEnabled(bool(sel))
+        self.b_folder.setToolTip("용어집·아이콘 검증 엑셀과 번역 검수 엑셀이 있는 게임 폴더" if sel
+                                 else "먼저 아래 목록에서 게임(또는 그 게임의 프로젝트)을 고르세요")
 
     def refresh(self):
         root = self.win.root
@@ -483,7 +492,26 @@ class ProjectPage(QWidget):
         # 단계 버튼 두 줄은 흰 카드 하나에, 파일 목록은 다른 카드에
         steps.setSpacing(3)
         outs.setSpacing(3)
-        steps_card = card(steps, outs, margins=(10, 10, 10, 10), spacing=8)
+        # 알림 한 줄: 단계가 끝난 뒤 알릴 것(창 대신). 다음 알림이 올 때까지 남는다. 없으면 줄을 감춘다
+        self.notice_row = QWidget()
+        self.notice_row.setObjectName("notice_row")
+        self.notice_label = QLabel()
+        self.notice_label.setObjectName("notice_label")
+        self.notice_label.setWordWrap(True)
+        self.notice_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.notice_label.setStyleSheet("color: #3A3A3C; border: none; background: transparent;")
+        self.notice_btn = QPushButton()
+        self.notice_btn.setObjectName("notice_btn")
+        self.notice_btn.setProperty("ui_code_late", True)  # ui_codes.LATE: 있다 없다 하는 단추라 번호를 밀지 않게 뒤에 센다
+        self.notice_btn.clicked.connect(self._notice_clicked)
+        self._notice_fn = None
+        nl = QHBoxLayout(self.notice_row)
+        nl.setContentsMargins(4, 2, 4, 0)
+        nl.setSpacing(8)
+        nl.addWidget(self.notice_label, 1)
+        nl.addWidget(self.notice_btn)
+        self.notice_row.setVisible(False)
+        steps_card = card(steps, outs, self.notice_row, margins=(10, 10, 10, 10), spacing=8)
         files_card = card(edit, scope_row, self.body, margins=(12, 10, 12, 12), spacing=8)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 4, 12, 10)
@@ -494,6 +522,25 @@ class ProjectPage(QWidget):
         lay.addWidget(self.next_box)
         lay.addWidget(steps_card)
         lay.addWidget(files_card, 1)
+
+    # ---- 알림 한 줄 (단계 카드 안, 단계 단추 바로 아래)
+    def notify(self, text: str, button: str | None = None, fn=None) -> None:
+        """알림 한 줄을 바꾼다. 다음 알림이 오거나 프로젝트를 닫을 때까지 남는다. button: 작은 단추 글, fn: 누르면 할 일."""
+        text = " ".join(str(text).split())
+        self.notice_label.setText(text)
+        self.notice_label.setToolTip(text)
+        self._notice_fn = fn if button else None
+        self.notice_btn.setText(button or "")
+        self.notice_btn.setVisible(bool(button))
+        self.notice_row.setVisible(bool(text))
+
+    def clear_notice(self) -> None:
+        self.notify("")
+
+    def _notice_clicked(self) -> None:
+        fn = self._notice_fn
+        if fn is not None:
+            fn()
 
     @staticmethod
     def _row_caption(text: str) -> QLabel:
@@ -554,6 +601,7 @@ class ProjectPage(QWidget):
 
     def load(self, project_dir: Path):
         self.project_dir = Path(project_dir)
+        self.clear_notice()  # 지난 프로젝트의 알림은 지운다
         try:  # 앱이 중간에 꺼지는 등으로 남은 작업 폴더(.cleared-*·.translated-*) 정리 (지금 쓰는 폴더는 두다)
             service.cleanup_work_dirs(self.project_dir)
         except service.NewerFormatError:
@@ -832,16 +880,36 @@ class ProjectPage(QWidget):
         self.b_regions.setEnabled(self._group_of_selection() is not None)
 
     def add_files(self):
+        pdir = Path(self.project_dir)
         dlg = AddFilesDialog(self.project_dir, self)
         if dlg.exec():
             self.refresh()
             info = dlg.result_info or {}
+            extra = " · ".join(list(info.get("warnings") or []) + list(info.get("skipped") or []))  # 0D 경고는 알림 한 줄로
+            if extra:
+                self.notify(extra)
             if info.get("added") and not info.get("has_regions"):
-                if QMessageBox.question(self, "영역 지정", f"‘{info['group']}’ 그룹에 영역이 없습니다. 지금 지정할까요?") \
+                g = next((g for g in self.ov["groups"] if g["name"] == info["group"]), None)
+                if g is None:
+                    return
+                if service.auto_open_enabled("auto_open_regions"):
+                    # 영역 지정 창은 이 대화상자 처리가 끝난 뒤에 연다 (같은 프로젝트일 때만)
+                    self.notify((extra + " · " if extra else "") + f"‘{info['group']}’ 그룹에 영역이 없어 영역 지정 창을 엽니다")
+                    QTimer.singleShot(0, lambda: self._open_editor_later(pdir, info["group"]))
+                elif QMessageBox.question(self, "영역 지정", f"‘{info['group']}’ 그룹에 영역이 없습니다. 지금 지정할까요?") \
                         == QMessageBox.StandardButton.Yes:
-                    g = next((g for g in self.ov["groups"] if g["name"] == info["group"]), None)
-                    if g:
-                        self._open_editor(g)
+                    self._open_editor(g)
+
+    def _open_editor_later(self, pdir: Path, group: str):
+        """add_files가 미룬 영역 지정 창 열기: 그사이 다른 프로젝트로 옮겼거나 그룹이 사라졌으면 열지 않는다."""
+        try:
+            if self.project_dir is None or Path(self.project_dir) != pdir:
+                return
+            g = next((g for g in self.ov["groups"] if g["name"] == group), None)
+            if g and not g["has_regions"]:
+                self._open_editor(g)
+        except RuntimeError:  # 창이 이미 지워짐
+            return
 
     def edit_regions(self):
         g = self._group_of_selection()
@@ -1010,7 +1078,8 @@ class ProjectPage(QWidget):
         if not sel or sel[0] != "file":
             return
         f = sel[1]
-        if ExcludePagesDialog(Path(f["dir"]), f["excluded"], f["exclude_reason"], self).exec():
+        dlg = ExcludePagesDialog(Path(f["dir"]), f["excluded"], f["exclude_reason"], self)
+        if dlg.exec() or dlg.moved:  # 다른 그룹으로 보낸 뒤 ‘취소’로 닫아도 목록은 바뀌었다
             self.refresh()
 
     def open_folder(self):

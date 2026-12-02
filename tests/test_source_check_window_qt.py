@@ -425,3 +425,43 @@ def test_source_check_all_done_needs_every_region_confirmed_without_problems(qap
     dlg.reading = {regions[0]["key"]}  # 다시 읽는 중
     assert not dlg.all_done()
     dlg.close()
+
+
+def _fail_if_info(monkeypatch):
+    """알림 창(QMessageBox.information)이 뜨면 실패: 알리기만 하는 것은 한 줄 알림으로 보인다."""
+    from PySide6.QtWidgets import QMessageBox
+
+    def boom(*a, **k):
+        raise AssertionError("알림 창이 떴습니다: " + " | ".join(str(x) for x in a[1:3]))
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(boom))
+
+
+def test_confirm_all_result_is_header_flash_not_popup(qapp, tmp_path, monkeypatch):
+    """모두 확정 결과(P0-1): 알림 창 대신 2A 머리의 한 줄 알림."""
+    info, fd, dlg = _open(tmp_path, "flash", pages=2)
+    _name_kind(dlg)
+    _fail_if_info(monkeypatch)
+    dlg.confirm_all()
+    assert "확정한 영역 2개" in dlg.flash.text() and dlg.saved
+    dlg.close()
+
+
+def test_close_while_reading_notes_on_project_page_not_popup(qapp, tmp_path, monkeypatch):
+    """닫을 때 ‘다시 읽는 중’(P0-1): 창 대신 0B 알림 한 줄. 프로젝트 화면 없이 열었으면 조용히 닫는다."""
+    from PySide6.QtWidgets import QWidget
+
+    from app.qt import source_check
+
+    page = QWidget()
+    page.notice_label = object()
+    notes = []
+    page.notify = lambda text, button=None, fn=None: notes.append(text)
+    info, fd, dlg = _open(tmp_path, "readnote", pages=1, parent=page)
+    monkeypatch.setattr(source_check.worker, "start", lambda job: None)
+    dlg.enqueue_reread([{"file_dir": fd, "page": 1, "region": "본문"}])
+    _fail_if_info(monkeypatch)
+    dlg.reject()
+    assert len(notes) == 1 and "다시 읽기 1개" in notes[0] and "뒤에서" in notes[0]
+    _info2, fd2, dlg2 = _open(tmp_path, "readnote2", pages=1)  # 부모 없음: 알림 줄이 없어도 오류 없이
+    dlg2.enqueue_reread([{"file_dir": fd2, "page": 1, "region": "본문"}])
+    dlg2.reject()
