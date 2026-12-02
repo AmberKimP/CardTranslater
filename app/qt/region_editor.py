@@ -232,11 +232,13 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         fit.clicked.connect(self.view.fit_again)
         top.addWidget(fit)
         self.save_btn = QPushButton("저장 (Ctrl+S)")  # 저장 안 한 변경이 있을 때만 파랗게 (_update_title)
+        self.save_btn.setObjectName("save_btn")  # 클릭 기록 이름 고정
         self.save_btn.clicked.connect(self.save)
         # 주 버튼 자리(창 오른쪽 아래, 카드 보기와 같은 배치)에 크게 둔다: _build_status_row가 아래 줄 끝에 붙인다
         self.save_btn.setMinimumHeight(36)
         self.save_btn.setMinimumWidth(150)
         close = QPushButton("닫기")
+        close.setObjectName("close_btn")  # 클릭 기록 이름 고정 (_top_order[9]로 남던 적이 있다)
         close.clicked.connect(self.close)
         self.close_btn = close  # 닫기는 모든 창에서 오른쪽 아래: _build_status_row가 저장 앞에 붙인다
         # 버튼 코드는 위젯 나무 순서: 저장·닫기 단추가 아래 줄로 옮겨도 예전처럼 화면에 맞춤(0F-03) 다음 저장(0F-04)·닫기(0F-05)

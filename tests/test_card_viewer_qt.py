@@ -750,6 +750,29 @@ def test_second_confirm_button_hidden_when_same_text(qapp, tmp_path):
     v.close()
 
 
+@pytest.mark.parametrize("size", [(1400, 880), (1100, 720)])
+def test_confirm_button_does_not_move_when_prev_button_hides(qapp, tmp_path, size):
+    """2B: 아래 ‘이전 문제’ 단추가 숨어도 확정 단추의 자리·높이가 같다 (연타하다 다른 단추를 누르지 않게)."""
+    from PySide6.QtCore import QPoint
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name=f"pos{size[0]}")
+    v.resize(*size)
+    v.show()
+    QTest.qWaitForWindowExposed(v)
+    pb = v.nav_btns["prev_bad"]
+    v.same_shape.setChecked(False)
+    _type_name(qapp, v, "lily")
+    QTest.qWait(30)
+    assert pb.isVisible()
+    shown = (v.confirm_btn.mapTo(v, QPoint(0, 0)), v.confirm_btn.height())
+    v.confirm_btn.click()  # 1쪽 확정 → 2쪽: 다른 문제 영역이 없어 아래 단추가 숨는다
+    QTest.qWait(30)
+    assert v.key[1] == 2 and pb.isHidden()
+    hidden = (v.confirm_btn.mapTo(v, QPoint(0, 0)), v.confirm_btn.height())
+    assert hidden == shown
+    v.close()
+
+
 def _rect(w, top):
     return w.rect().translated(w.mapTo(top, w.rect().topLeft()))
 

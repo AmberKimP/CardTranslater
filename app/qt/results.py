@@ -109,6 +109,7 @@ class ResultViewer(QDialog):
         pdf_btn.setAutoDefault(False)
         pdf_btn.clicked.connect(self.open_pdf)
         folder_btn = QPushButton("폴더 열기")
+        folder_btn.setObjectName("folder_btn")  # 클릭 기록 이름 (속성이 아니라 9A-16으로 남던 단추)
         folder_btn.setAutoDefault(False)
         folder_btn.clicked.connect(lambda: _open(self.run_dir()))
         self.sheet_btn = QPushButton("원래 배열 이미지")
@@ -311,6 +312,7 @@ class ResultViewer(QDialog):
     # 원래대로 · 미리 보기 · 저장하고 다시 넣기 · 문제 있는 쪽만 · 닫기)대로 붙이고, 이동 단추는 맨 뒤에 붙인다.
     def _build_layout(self, header_btns: tuple) -> None:
         close = QPushButton("닫기")
+        close.setObjectName("close_btn")  # 클릭 기록 이름
         close.setAutoDefault(False)
         close.clicked.connect(self.accept)
         self.title = page_title("결과 보기", 14)

@@ -575,6 +575,9 @@ class CardViewer(QDialog):
         rl.addLayout(mr)
         rl.addWidget(self.source_panel, 1)
         rl.addWidget(self.confirm_btn)
+        prev_sp = self.nav_btns["prev_bad"].sizePolicy()
+        prev_sp.setRetainSizeWhenHidden(True)  # 숨겨도 자리는 남긴다: 확정 단추가 내려가 다른 단추가 그 자리에 오지 않게
+        self.nav_btns["prev_bad"].setSizePolicy(prev_sp)
         rl.addWidget(self.nav_btns["prev_bad"])
         rl.addWidget(hint)
         rl.addWidget(self.close_btn, alignment=Qt.AlignmentFlag.AlignRight)  # 닫기는 모든 창에서 오른쪽 아래

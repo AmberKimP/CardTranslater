@@ -339,3 +339,35 @@ def test_source_check_review_and_project_buttons_have_position_free_names(tmp_pa
     keys, bad = _positional(win.project)
     assert not bad and {"next_btn", "step_buttons.review", "project.back"} <= keys
     win.close()
+
+
+def test_result_viewer_and_region_editor_primary_buttons_have_fixed_names(tmp_path, monkeypatch):
+    """9A 머리·닫기 단추와 0F 저장·닫기는 위치 번호(9A-16)·목록 번호(_top_order[9])가 아닌 고정 이름으로 적힌다."""
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QAbstractButton
+
+    from app import service
+    from app.qt import ui_codes, ui_log
+    from app.qt.region_editor import RegionEditor
+    from app.qt.results import ResultViewer
+    from tests.test_qt import _project, _translated_project
+
+    QApplication.instance() or QApplication([])
+    monkeypatch.setattr(service, "engine_status", lambda: {"message": "시험: 연결 안 함"})
+    info, fd = _translated_project(tmp_path / "r")
+    service.erase_project(info.dir)
+    service.compose_project(info.dir)
+    rv = ResultViewer([("카드/cards", fd / "translated")])
+    keys, bad = _positional(rv)
+    assert not bad, bad
+    assert {"pdf_btn", "sheet_btn", "import_btn", "edited_btn", "folder_btn", "close_btn", "redo_btn"} <= keys
+    rv.close()
+    info = _project(tmp_path / "e")
+    g = service.project_overview(info.dir)["groups"][0]
+    ed = RegionEditor(Path(g["dir"]), [Path(f["dir"]) for f in g["files"]])
+    keys = {ui_log.button_key(b) for b in ed.findChildren(QAbstractButton) if not b.property(ui_codes.LATE)}
+    assert {"save_btn", "close_btn"} <= keys
+    assert ui_log.button_key(ed.save_btn) == "save_btn" and ui_log.button_key(ed.close_btn) == "close_btn"
+    ed.dirty = False
+    ed.close()
