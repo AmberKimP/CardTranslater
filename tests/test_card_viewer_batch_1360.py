@@ -56,13 +56,13 @@ def test_uppercase_icon_names_are_valid_everywhere():
 
 # ---------------------------------------------------------------- 아이콘 칸: 상태·줄 번호 / 그 줄 모양 두 줄, 띠는 4칸 높이
 def test_icon_strip_height_fits_four_cards_regardless_of_count(qapp, tmp_path):
-    from app.qt.card_viewer import ICON_CARD_W, ICON_STRIP_CARDS
+    from app.qt.card_viewer import ICON_STRIP_CARDS
 
     info, fd, files, v = _viewer(qapp, tmp_path, name="strip")
     v.resize(1400, 900)
     v.show()
     qapp.processEvents()
-    per = max(1, (v.icon_list.viewport().width() - 4) // (ICON_CARD_W + 4))
+    per = max(1, (v.icon_list.viewport().width() - 4) // (v._icon_card_w() + 4))
     rows = min(-(-ICON_STRIP_CARDS // per), 2)
     row_h = v.icon_list.item(0).sizeHint().height()
     assert v.icon_list.count() == 1

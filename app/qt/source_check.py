@@ -505,6 +505,12 @@ class SourceCheckDialog(QDialog):
         # 다시 읽는 중인 영역은 빼고 (뒤에서 같은 파일을 쓰는 중이다)
         return [r["key"] for r in self._regions() if r["pending"] and _nk(r["key"]) not in self.reading]
 
+    def all_done(self) -> bool:
+        """모든 영역이 확정되고 고칠 것·볼 것이 없음 (다시 읽는 중도 없음). 카드 보기가 확정 뒤 스스로 닫을지 본다."""
+        regions = list(self._regions())
+        return bool(regions) and not self.reading and not any(
+            r["pending"] or self._status(r) in PROBLEM for r in regions)
+
     def reading_keys(self) -> set[tuple]:
         """다시 읽는 중인 영역 키 (카드 보기의 reading_fn)."""
         return {r["key"] for r in self._regions() if _nk(r["key"]) in self.reading}
@@ -850,7 +856,7 @@ class SourceCheckDialog(QDialog):
                 pass
             self._viewer = None
         v = CardViewer(self.project_dir, self.current_rows, start, parent=self, engine=self.engine,
-                       reading_fn=self.reading_keys)
+                       reading_fn=self.reading_keys, all_done_fn=self.all_done)
         v.changed.connect(self._on_viewer_changed)
         v.confirmed.connect(self._on_viewer_confirmed)
         self._viewer = v

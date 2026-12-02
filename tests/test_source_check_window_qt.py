@@ -199,7 +199,7 @@ def test_viewer_opens_at_region_and_confirmed_signal_queues(qapp, tmp_path, monk
         confirmed = Signal(dict)
         made = []
 
-        def __init__(self, project_dir, rows_fn, start, parent=None, engine=None, reading_fn=None):
+        def __init__(self, project_dir, rows_fn, start, parent=None, engine=None, reading_fn=None, **_kw):
             super().__init__(parent)
             self.args = (rows_fn, start, engine, reading_fn)
             FakeViewer.made.append(self)
@@ -400,7 +400,8 @@ def test_card_viewer_icon_panel_layout_keeps_button_codes(qapp, tmp_path):
     def y(w):
         return w.mapTo(v, w.rect().topLeft()).y()
 
-    assert y(v.save_btn) < y(v.same_shape) and y(v.del_btn) < y(v.add_btn)
+    # 1.41: 2x2 대신 한 열 (01~04 차례, 위에서 아래로) — 띠에 아이콘을 2칸씩 보이려고
+    assert y(v.same_shape) < y(v.save_btn) < y(v.add_btn) < y(v.del_btn)
     assert y(v.same_shape) < y(v.merge_btn)
     assert v.sentence_btn.mapTo(v, v.sentence_btn.rect().topRight()).x() > v.merge_btn.mapTo(v, v.merge_btn.rect().topRight()).x()
     assert v.sentence_btn.geometry().right() > v.icon_panel.width() * 0.6  # 오른쪽 끝에 붙어 있다

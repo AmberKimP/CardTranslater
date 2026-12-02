@@ -237,10 +237,10 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         self.save_btn.setMinimumWidth(150)
         close = QPushButton("닫기")
         close.clicked.connect(self.close)
-        top.addWidget(close)
-        # 버튼 코드는 위젯 나무 순서: 저장 단추가 아래 줄로 옮겨도 예전처럼 화면에 맞춤(0F-03) 다음 · 닫기 앞이게
+        self.close_btn = close  # 닫기는 모든 창에서 오른쪽 아래: _build_status_row가 저장 앞에 붙인다
+        # 버튼 코드는 위젯 나무 순서: 저장·닫기 단추가 아래 줄로 옮겨도 예전처럼 화면에 맞춤(0F-03) 다음 저장(0F-04)·닫기(0F-05)
         self._top_order = [top.itemAt(i).widget() for i in range(top.count()) if top.itemAt(i).widget() is not None]
-        self._top_order.insert(self._top_order.index(close), self.save_btn)
+        self._top_order += [self.save_btn, close]
 
     def _build_side_panel(self) -> QWidget:
         """오른쪽 칸: 영역 목록 + 입력란 + 도움말. 안쪽 위젯을 돌려준다."""
@@ -475,6 +475,7 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         self.card_info.setStyleSheet("color: #0071E3; font-weight: bold")
         self.card_info.setMinimumWidth(60)  # 정렬 상태까지 붙어 길어져도 창 최소 폭을 늘리지 않게 (좁으면 잘림)
         self.guide = hint_bar("", "info")  # 다음 할 일 안내 띠
+        self.guide.setMinimumWidth(20)  # 닫기 단추가 이 줄로 와도 창 최소 폭을 늘리지 않게 (좁으면 안내 글이 접힘)
         srow = QHBoxLayout()  # 아래 줄: 미리보기·따로 영역 (위 두 줄은 파일 이름·도구로 이미 넓다)
         srow.addWidget(self.preview_btn)
         srow.addWidget(self.override_btn)
@@ -483,6 +484,7 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         srow.addWidget(self.card_info)
         srow.addWidget(self.guide, 1)
         srow.addWidget(self.status)
+        srow.addWidget(self.close_btn)
         srow.addWidget(self.save_btn)  # 오른쪽 아래 = 주 버튼 자리
         lay.addLayout(srow)
 
@@ -1138,8 +1140,11 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
             it.data["ocr_exclude"] = True
             it.data["kind"] = "protect"
             it.refresh()
+        others = [i for i in self.items() if i is not it]
+        names = {i.name for i in others}
         base = {"text": "본문", "tag_pills": "태그", "protect": "읽기 제외" if it.data.get("ocr_exclude") else "보호"}[it.kind]
-        names = {i.name for i in self.items()}
+        if it.kind == "text" and not any(i.kind == "text" for i in others) and "제목" not in names:
+            base = "제목"  # 카드의 첫 글자 영역은 보통 제목. 그 뒤는 본문, 본문2, 본문3 …
         n, name = 1, base
         while name in names:
             n += 1

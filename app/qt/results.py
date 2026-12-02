@@ -343,7 +343,7 @@ class ResultViewer(QDialog):
         header.addWidget(self.state_chip)
         header.addWidget(self.info)
         header.addWidget(self.flash_label, 1)
-        for b in (*header_btns, close):
+        for b in header_btns:
             header.addWidget(b)
         for w in (self.run, self.only, self.pages, self.regions, nav_w):
             w.setFixedWidth(LEFT_W)
@@ -366,6 +366,7 @@ class ResultViewer(QDialog):
         rl.addWidget(right, 1)
         rl.addWidget(self.redo_btn)
         rl.addWidget(self.redo_hint)
+        rl.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)  # 닫기는 모든 창에서 오른쪽 아래
         main = QHBoxLayout()
         main.setSpacing(12)
         main.addLayout(ll)

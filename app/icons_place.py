@@ -366,19 +366,20 @@ def recheck_boxed_numbers(info, work: Path) -> int:
 
     work = Path(work)
     res = _ic.load_scan(work)
-    todo = [o for o in res.occurrences if o.manual and o.box and len(o.box) == 4 and not o.num_checked]
+    todo = [o for o in res.occurrences if o.manual and o.box and len(o.box) == 4
+            and int(o.num_checked or 0) < _ic.NUM_CHECK_VERSION]
     if not todo:
         return 0
     fixed = 0
     for o in todo:
         if (o.number or {}).get("boxed"):
-            o.num_checked = True
+            o.num_checked = _ic.NUM_CHECK_VERSION
             continue
         try:
             fd, img, text = _occ_region(info, o)
         except Exception:  # noqa: BLE001 - 그림·원문을 못 읽으면 다음에 다시 본다
             continue
-        o.num_checked = True
+        o.num_checked = _ic.NUM_CHECK_VERSION
         num = _boxed_number(img, text, o, tuple(o.box))
         if num is None:
             continue

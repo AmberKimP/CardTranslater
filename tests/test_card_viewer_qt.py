@@ -727,7 +727,9 @@ def test_layout_navigation_left_text_and_confirm_right(qapp, tmp_path):
         assert b.top() >= lst.bottom() and b.right() <= lst.right() + 1
     assert conf.top() >= src.bottom() and conf.left() >= src.left() - 1 and conf.height() >= 40
     assert rect(v.view).height() > rect(v.icon_panel).height()  # 그림이 가장 크다
-    assert rect(v.close_btn).bottom() < rect(v.view).top() and rect(v.card_regions_btn).bottom() < rect(v.view).top()
+    assert rect(v.card_regions_btn).bottom() < rect(v.view).top()
+    cb = rect(v.close_btn)  # 1.41: 닫기(목록으로)는 모든 창에서 오른쪽 아래
+    assert cb.top() >= conf.bottom() and cb.right() > v.width() - 40 and cb.bottom() > v.height() - 40
     assert v.progress_label.text() == "이 카드 0 / 1 영역 확인"
     # (창 최소 폭은 글꼴에 따라 달라 offscreen에서는 재지 않는다: 실제 창 Malgun Gothic 10pt에서 1248px)
     v.close()

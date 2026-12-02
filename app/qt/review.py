@@ -148,7 +148,8 @@ class TranslationReviewDialog(QDialog):
         header.addWidget(self.pill)
         header.addWidget(self.flash_label, 1)
         for b in header_btns:
-            header.addWidget(b)
+            if b is not self.close_btn:  # 닫기는 모든 창에서 오른쪽 아래
+                header.addWidget(b)
         # 왼쪽
         for w in (filters, self.card_map, self.table, self.nav_hint):
             w.setFixedWidth(LEFT_W + 40)
@@ -178,6 +179,7 @@ class TranslationReviewDialog(QDialog):
         rl.addWidget(tools)
         rl.addWidget(self.next_btn)
         rl.addWidget(self.help)
+        rl.addWidget(self.close_btn, alignment=Qt.AlignmentFlag.AlignRight)
         main = QHBoxLayout()
         main.setSpacing(12)
         main.addLayout(ll)
@@ -971,7 +973,14 @@ class TranslationReviewDialog(QDialog):
         # 이슈가 없으면 그냥 다음 줄이라 다 처리해도 닫히지 않았다). 예전에 다 확인한 범위를 다시 열면 이슈가 없었으므로
         # level이 남아 있어도 닫지 않고 다음 줄 (level은 글자 검사 결과라 확인한 뒤에도 그대로).
         if not self._saw_issues:
-            self._commit(advance=True)
+            cur = self.current_row()
+            was_checked = bool(cur and cur["checked"])
+            if not self._commit(advance=True):
+                return
+            # 이 확인으로 마지막 남은 칸까지 확인함 (고칠 칸 없이): ‘닫기’를 누른 것처럼 닫는다.
+            # 예전에 다 확인한 범위를 다시 열어 확인한 칸에서 누르면 그냥 다음 줄 (다시 훑어보는 중)
+            if cur is not None and not was_checked and self.rows and all(r["checked"] for r in self.rows):
+                self.close_btn.click()
             return
         if not self._commit(advance=False):
             return

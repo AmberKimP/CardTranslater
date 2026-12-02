@@ -143,7 +143,7 @@ def test_region_editor_draw_edit_save_keeps_unknown_keys(qapp, tmp_path):
                       {"name": "", "kind": "text"})
     ed.scene.addItem(item)
     ed.scene.created_item.emit(item)
-    assert item.name == "본문" and ed.scene.add_kind is None
+    assert item.name == "제목" and ed.scene.add_kind is None  # 1.41: 카드의 첫 글자 영역은 ‘제목’
     item.setSelected(True)
     ed.f_rotate.setChecked(True)
     ed.f_align.setCurrentIndex(ed.f_align.findData("center"))
@@ -722,7 +722,7 @@ def test_region_editor_per_card_mode(qapp, tmp_path, monkeypatch):
     ed.scene.created_item.emit(it)
     ed.step_page(1)  # 3쪽: 앞 카드 영역 복사
     ed.copy_previous_card()
-    assert [i.name for i in ed.items()] == ["본문"]
+    assert [i.name for i in ed.items()] == ["제목"]
     ed.step_page(-1)
     ed.step_page(-1)  # 1쪽으로 돌아오면 1쪽 영역
     assert [i.name for i in ed.items()] == ["이름"]
@@ -731,12 +731,12 @@ def test_region_editor_per_card_mode(qapp, tmp_path, monkeypatch):
     fname = Path(g["files"][0]["dir"]).name
     assert data["layout"] == "per_card" and data["regions"] == []
     assert sorted(data["page_regions"]) == [f"{fname}/1", f"{fname}/2", f"{fname}/3"]
-    assert data["page_regions"][f"{fname}/3"]["regions"][0]["name"] == "본문"
+    assert data["page_regions"][f"{fname}/3"]["regions"][0]["name"] == "제목"
     # 다시 열면 카드마다 모드, 1쪽 영역
     ed2 = RegionEditor(Path(g["dir"]), [Path(f["dir"]) for f in g["files"]])
     assert ed2.per_card.isChecked() and [i.name for i in ed2.items()] == ["이름"]
     ed2.step_page(1)
-    assert [i.name for i in ed2.items()] == ["본문"]
+    assert [i.name for i in ed2.items()] == ["제목"]
     ed.dirty = ed2.dirty = False
 
 

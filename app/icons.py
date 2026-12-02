@@ -919,6 +919,10 @@ def absorb_number(img: np.ndarray, box: tuple[int, int, int, int], side: str, n_
     return None
 
 
+DARK_CARD_MEDIAN = 90  # 영역 그림의 밝기 중앙값이 이보다 낮으면 어두운 바탕 카드로 본다 (number_in_box)
+NUM_CHECK_VERSION = 2  # 상자 속 숫자 검사 판: 2 = 어두운 바탕 카드도 봄. 이보다 낮은 판으로 본 자리는 한 번 더 본다
+
+
 def number_in_box(img: np.ndarray, box: tuple[int, int, int, int], side: str, n_chars: int) -> bool:
     """사람이 잡은 상자가 옆 숫자까지 감쌌는가 (‘2 [[?]]’의 2를 상자 안에 넣음).
     상자 안의 가장 큰 잉크 덩어리를 아이콘 몸통으로 보고, 몸통 옆(side)에 붙은 숫자를 scan처럼 찾아(absorb_number)
@@ -927,6 +931,12 @@ def number_in_box(img: np.ndarray, box: tuple[int, int, int, int], side: str, n_
 
     bx0, by0, bx1, by1 = (int(v) for v in box)
     h = max(1, by1 - by0)
+    m = max(4, h // 2)  # 상자 둘레만 본다 (영역 전체 밝기로 보면 어두운 띠가 반을 넘는 카드에서 거꾸로 뒤집었다)
+    near = img[max(0, by0 - m):by1 + m, max(0, bx0 - m):bx1 + m]
+    if near.size and float(np.median(near if near.ndim == 2 else near.mean(axis=2))) < DARK_CARD_MEDIAN:
+        # 어두운 바탕에 밝은 글자인 카드: 잉크(종이보다 어두운 곳)가 바탕 전체가 되어 숫자를 못 찾았다 (T2 1쪽 ‘1[[card_1]]’).
+        # 밝기를 뒤집어 보통 카드처럼 본다
+        img = 255 - img
     ink = _ink(img, h).astype(np.uint8)
     # 조금 깎아 가는 잉크 연결을 끊는다: 숫자가 몸통에 가늘게 붙어 한 덩어리가 되면 몸통 옆 숫자를 못 찾았다 (6쪽 ‘2’)
     ink = cv2.erode(ink, np.ones((3, 3), np.uint8))
@@ -1500,7 +1510,7 @@ class Occurrence:
     ti: int = -1  # 그 칸의 모든 [[…]] 토큰 중 몇째 (0부터)
     prev: str = ""  # 확정된 이름이 있던 자리를 [[?]]로 연 경우 그 이름 (2A가 이름 칸에 미리 채운다)
     added: bool = False  # 사람이 카드 보기에서 새로 그려 넣은 자리 (원문에 없던 아이콘)
-    num_checked: bool = False  # 손으로 잡은 상자가 옆 숫자를 감쌌는지 검사함 (recheck_boxed_numbers, 한 번만)
+    num_checked: int = 0  # 손으로 잡은 상자가 옆 숫자를 감쌌는지 검사한 판 (recheck_boxed_numbers, 판마다 한 번. 예전 True = 1)
     # 사전에 모양은 같고 그림 속 숫자만 다른 아이콘이 있을 때 숫자만 바꾼 이름 (2coinup이 있으면 5+상자 → 5_coinup).
     # 이름 칸에 미리 채우기만 하고, 그림은 이 자리의 그림(숫자 포함)을 쓴다 (number_variant)
     variant: str = ""

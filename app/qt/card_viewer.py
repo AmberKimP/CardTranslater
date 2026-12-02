@@ -49,6 +49,7 @@ ENTRY_TEXT = {"ok": "확정됨", "named": "이름 정함", "unnamed": "이름 �
 MAG_SIZE = 110  # 고른 아이콘 확대 칸 (px, 오른쪽 칸 위)
 LEFT_W, RIGHT_W, RIGHT_MIN_W = 240, 400, 380  # 왼쪽(이동) 칸 폭, 오른쪽(글·확정) 칸 폭·최소 폭 (px)
 ICON_CARD_W, ICON_ROW_H = 250, 92  # 아이콘 띠의 아이콘 한 칸 폭·높이 (px). 이름 · 상태(몇 번 줄) · 그 줄 모양 세 줄
+ICON_MIN_W = 190  # 띠가 좁으면 칸을 이만큼까지 좁혀 한 줄에 2칸씩 (1.41)
 ICON_STRIP_CARDS = 4  # 아이콘 띠는 아이콘 4칸이 보이는 높이 (더 많으면 띠 안에서 스크롤, 적으면 빈칸)
 PREV_CONFIRM_TEXT, NEXT_CONFIRM_TEXT, CONFIRM_ONLY_TEXT = "◀◀ 확정 → 이전 문제", "이 영역 확정 → 다음 문제", "이 영역 확정"
 NAV_HINT = "Alt+←/→ 영역 · Alt+Shift+←/→ 문제 카드"
@@ -206,11 +207,13 @@ class CardViewer(QDialog):
     confirmed = Signal(dict)
 
     def __init__(self, project_dir: Path, rows_fn: Callable[[], list[dict]], start: tuple, parent=None,
-                 engine: str | None = None, reading_fn: Callable[[], set] | None = None):
+                 engine: str | None = None, reading_fn: Callable[[], set] | None = None,
+                 all_done_fn: Callable[[], bool] | None = None):
         super().__init__(parent)
         self.project_dir = Path(project_dir)
         self.rows_fn = rows_fn
         self.reading_fn = reading_fn
+        self.all_done_fn = all_done_fn  # 고칠 것·볼 것도, 확정 전 영역도, 다시 읽는 중도 없나 (원문 확인 창 전체 기준)
         self.engine = engine
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         fit_to_screen(self, 1400, 880, maximize_below=0)
@@ -268,7 +271,6 @@ class CardViewer(QDialog):
         header.addWidget(self.title)
         header.addWidget(self.progress_label)
         header.addStretch(1)
-        header.addWidget(self.close_btn)
         center = self._build_center(head, view_frame)
         right = self._build_right_panel()
         main = QHBoxLayout()
@@ -431,19 +433,13 @@ class CardViewer(QDialog):
         # 버튼 코드 순서 (01~09): 같은 모양 · 저장 · 추가 · 삭제 · 합치기 · 되돌리기 · 문장 · 포함 · 흡수
         _adopt(icons_body, (self.icon_list, self.same_shape, self.save_btn, self.add_btn, self.del_btn, self.merge_btn,
                             self.restore_btn, self.sentence_btn, self.absorb_btn, self.overlap_btn))
-        # 띠 오른쪽 2x2: 윗줄 = 고른 아이콘을 다시 자르기·삭제(02·04), 아랫줄 = 같은 모양에 모두 적용 · 아이콘 추가(01·03).
-        # (고른 아이콘이 아니라 새 아이콘을 넣는 일은 아래로. 조작 줄에 다 두면 작은 노트북에서 창 최소 폭이 화면보다 넓어졌다.)
-        # 버튼 코드는 _adopt 순서라 자리가 바뀌어도 같다.
-        side = QGridLayout()
-        side.setHorizontalSpacing(4)
-        side.setVerticalSpacing(4)
-        side.addWidget(self.save_btn, 0, 0)
-        side.addWidget(self.del_btn, 0, 1)
-        side.addWidget(self.same_shape, 1, 0)
-        side.addWidget(self.add_btn, 1, 1)
+        # 띠 오른쪽 한 열 (01~04 차례): 같은 모양에 모두 적용 · 이 자리로 저장 · 아이콘 추가 · 삭제.
+        # 1.41: 2x2였을 때는 띠에 아이콘이 한 줄에 1칸만 들어갔다 — 한 열로 좁혀 아이콘을 한 줄에 2칸씩 보인다.
+        # (조작 줄에 다 두면 작은 노트북에서 창 최소 폭이 화면보다 넓어졌다.) 버튼 코드는 _adopt 순서라 자리가 바뀌어도 같다.
         side_box = QVBoxLayout()
-        side_box.setSpacing(0)
-        side_box.addLayout(side)
+        side_box.setSpacing(4)
+        for w in (self.same_shape, self.save_btn, self.add_btn, self.del_btn):
+            side_box.addWidget(w)
         side_box.addStretch(1)
         strip = QHBoxLayout()
         strip.setSpacing(8)
@@ -581,6 +577,7 @@ class CardViewer(QDialog):
         rl.addWidget(self.confirm_btn)
         rl.addWidget(self.nav_btns["prev_bad"])
         rl.addWidget(hint)
+        rl.addWidget(self.close_btn, alignment=Qt.AlignmentFlag.AlignRight)  # 닫기는 모든 창에서 오른쪽 아래
         return rl
 
     def _build_bottom_row(self) -> None:
@@ -616,7 +613,7 @@ class CardViewer(QDialog):
                                          "옮기거나 크기를 바꿀 수 있습니다.\n상자가 바뀐 카드는 아이콘을 다시 찾습니다 "
                                          "(글은 ‘이 영역 다시 읽기’로 다시 읽으세요).")
         self.card_regions_btn.clicked.connect(self._edit_card_regions)
-        header.insertWidget(header.indexOf(self.close_btn), self.card_regions_btn)
+        header.addWidget(self.card_regions_btn)
         # 이전·다음 문제 카드 (고칠 것·볼 것 영역이 있는 카드의 첫 문제 영역). 버튼 코드가 밀리지 않게 맨 뒤(2B-23·24)
         row = QHBoxLayout()
         row.setSpacing(4)
@@ -654,10 +651,30 @@ class CardViewer(QDialog):
             QTimer.singleShot(0, self, self._fit_icon_strip)  # 크기를 바꾸는 신호 안에서 다시 크기를 바꾸지 않게
         return super().eventFilter(obj, ev)
 
+    def _icon_card_w(self) -> int:
+        """아이콘 한 칸 폭: 보통 ICON_CARD_W. 띠에 그 폭으로 2칸이 안 들어가면 ICON_MIN_W까지 좁혀 2칸씩."""
+        vw = self.icon_list.viewport().width() - 4
+        if vw >= 2 * (ICON_CARD_W + 4):
+            return ICON_CARD_W
+        half = vw // 2 - 4
+        return half if half >= ICON_MIN_W else ICON_CARD_W
+
+    @staticmethod
+    def _size_icon_row(it: QListWidgetItem, row: QWidget, w: int) -> None:
+        row.setFixedWidth(w)  # 띠에 가로로 놓으므로 칸 폭을 같게 (긴 상태 글은 줄을 바꾼다)
+        h = row.heightForWidth(w) if row.hasHeightForWidth() else row.sizeHint().height()
+        it.setSizeHint(QSize(w, max(ICON_ROW_H, h)))
+
     def _fit_icon_strip(self) -> None:
         """아이콘 띠 높이: 아이콘 수와 상관없이 아이콘 4칸이 보이는 높이 (한 줄에 4칸이 안 들어가면 줄을 늘림, 2줄까지).
         더 많으면 띠 안에서 스크롤, 적으면 빈칸 (영역마다 띠 높이가 바뀌어 그림이 움직이지 않게). 남는 높이는 그림에 준다."""
-        per = max(1, (self.icon_list.viewport().width() - 4) // (ICON_CARD_W + 4))
+        cw = self._icon_card_w()
+        for i in range(self.icon_list.count()):  # 띠 폭이 바뀌면 칸 폭도 (좁으면 2칸씩 들어가게 좁힘)
+            it = self.icon_list.item(i)
+            row = self.icon_list.itemWidget(it)
+            if row is not None and row.width() != cw:
+                self._size_icon_row(it, row, cw)
+        per = max(1, (self.icon_list.viewport().width() - 4) // (cw + 4))
         # 좁아서 한 줄에 1칸이면 4줄이 되어 영역 그림보다 커진다: 2줄까지만 (나머지는 띠 안에서 스크롤)
         rows = min(-(-ICON_STRIP_CARDS // per), 2)
         row_h = max([ICON_ROW_H] + [self.icon_list.item(i).sizeHint().height() for i in range(self.icon_list.count())])
@@ -858,11 +875,9 @@ class CardViewer(QDialog):
             row.focused.connect(self._row_focused)
             it = QListWidgetItem()
             it.setData(Qt.ItemDataRole.UserRole, e["occ"])
-            row.setFixedWidth(ICON_CARD_W)  # 띠에 가로로 놓으므로 칸 폭을 같게 (긴 상태 글은 줄을 바꾼다)
-            h = row.heightForWidth(ICON_CARD_W) if row.hasHeightForWidth() else row.sizeHint().height()
-            it.setSizeHint(QSize(ICON_CARD_W, max(ICON_ROW_H, h)))
             self.icon_list.addItem(it)
             self.icon_list.setItemWidget(it, row)
+            self._size_icon_row(it, row, self._icon_card_w())
             if e["occ"] == self._cur_occ:
                 it.setSelected(True)
                 self.icon_list.setCurrentItem(it)
@@ -1909,8 +1924,18 @@ class CardViewer(QDialog):
         cur, order = self.key, [r["key"] for _c, r in self.flat]  # 확정 전 순서 (확정하면 목록에서 빠질 수 있다)
         if self._confirm() is None:
             return
+        if self._all_done():  # 모든 문제를 고치고 모두 확정함: ‘목록으로’를 누른 것처럼 닫는다
+            self._orig_text = self.edit.toPlainText()  # 방금 확정해 저장함: 닫을 때 ‘고친 원문’을 다시 묻지 않게
+            self.close_btn.click()
+            return
         self._fetch()
         self._show_region(self._after_confirm(cur, order, +1, wrap=True))
+
+    def _all_done(self) -> bool:
+        try:
+            return bool(self.all_done_fn and self.all_done_fn())
+        except Exception:  # noqa: BLE001 - 알 수 없으면 닫지 않고 다음 문제로
+            return False
 
     def _confirm_prev(self) -> None:
         """◀◀ 확정 → 이전 문제: 이 영역을 확정하고 앞쪽 문제 영역으로 (없으면 확정만 하고 머문다)."""
