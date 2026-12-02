@@ -155,8 +155,9 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         cap.setStyleSheet("color: #3A3A3C; font-weight: bold;")
         tools.addWidget(cap)
         self.add_buttons = {}
-        for kind, text, key in (("text", "+ 글자 영역", "T"), ("tag_pills", "+ 태그 라벨 영역", "L"),
-                                ("protect", "+ 보호 영역", "P"), ("ocr_exclude", "+ 읽기 제외 영역", "O")):
+        # 태그 라벨·보호 영역 그리기 단추는 없앰 (1.44.4): 새 영역은 글자·읽기 제외로. 이미 있는 태그·보호 영역은
+        # 그대로 쓰고 영역 종류 칸에서 바꿀 수 있다
+        for kind, text, key in (("text", "+ 글자 영역", "T"), ("ocr_exclude", "+ 읽기 제외 영역", "O")):
             b = QToolButton()
             b.setText(text)
             b.setToolTip(f"카드 위를 끌어서 새 영역을 그립니다 (단축키 {key})")
@@ -861,9 +862,8 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         self._sync_nav()
 
     def _key_action(self, act: str):
-        if act in ("add_text", "add_tag", "add_protect", "add_ocr_exclude"):
-            kind = {"add_text": "text", "add_tag": "tag_pills", "add_protect": "protect",
-                    "add_ocr_exclude": "ocr_exclude"}[act]
+        if act in ("add_text", "add_ocr_exclude"):
+            kind = {"add_text": "text", "add_ocr_exclude": "ocr_exclude"}[act]
             self._set_add_kind(None if self.scene.add_kind == kind else kind)
         elif act == "fit":
             self.view.fit_again()

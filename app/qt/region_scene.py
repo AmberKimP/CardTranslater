@@ -280,7 +280,7 @@ class PageView(QGraphicsView):
     delete_pressed = Signal()
     page_step = Signal(int)  # -1 이전 쪽, +1 다음 쪽
     page_jump = Signal(int)  # 0 첫 쪽, -1 마지막 쪽
-    key_action = Signal(str)  # 한 글자 단축키: add_text | add_tag | add_protect | fit | rotate | next_region | prev_region
+    key_action = Signal(str)  # 한 글자 단축키: add_text | add_ocr_exclude | fit | rotate | toggle_preview
     align_nudge = Signal(float, float)  # Ctrl+화살표: 이 카드 정렬만 옮기기 (장면 px)
 
     def __init__(self, scene: PageScene):
@@ -426,8 +426,7 @@ class PageView(QGraphicsView):
             ev.accept()
             return
         plain = not (ev.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier))
-        letters = {Qt.Key.Key_T: "add_text", Qt.Key.Key_L: "add_tag", Qt.Key.Key_P: "add_protect",
-                   Qt.Key.Key_O: "add_ocr_exclude", Qt.Key.Key_G: "toggle_preview",
+        letters = {Qt.Key.Key_T: "add_text", Qt.Key.Key_O: "add_ocr_exclude", Qt.Key.Key_G: "toggle_preview",
                    Qt.Key.Key_F: "fit", Qt.Key.Key_R: "rotate"}
         if plain and k in letters:
             self.key_action.emit(letters[k])
