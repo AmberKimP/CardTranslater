@@ -629,6 +629,7 @@ class _CleanStage:
     protect_m: np.ndarray
     keep_meta: dict
     keep_px: dict
+    zone_m: np.ndarray | None = None  # 영역 지정의 보호 영역만 (카드 번호 등: 그 안의 잉크는 본문 줄이 아니다)
 
     def local(self, b: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
         cx0, cy0 = self.crop[0], self.crop[1]
@@ -752,8 +753,14 @@ def _erase_collect_region(ctx: _PageCtx, reg: Region, spans: list[dict], used_sp
         ctx.mask_regions[reg.name] = (modes or {}).get(reg.name) or (reg.erase or {}).get("mode") or "auto"
 
     labels_meta = []
+    tag_plain = False
     if reg.kind == "tag_pills":
         labels_meta = _erase_tag_labels(ctx, reg, rect_pt, assigned, boxes, sample)
+        if not labels_meta and not assigned:
+            # 단색 라벨을 못 찾음 (테두리만 있는 라벨 등): 영역 전체를 칠하지 않고 글자 영역처럼 글자 픽셀만 지운다.
+            # 한글 넣기도 글자 영역처럼 원문 줄 자리에 넣는다 (typeset_compose: tag_labels가 비고 text_layout이 있으면)
+            tag_plain = True
+            ctx.mask_regions[reg.name] = (modes or {}).get(reg.name) or (reg.erase or {}).get("mode") or "auto"
 
     inline_here = [b for b in small_images if overlap_ratio(b, rect_pt) > 0.5]
     boxes += inline_here
@@ -790,6 +797,7 @@ def _erase_collect_region(ctx: _PageCtx, reg: Region, spans: list[dict], used_sp
                 "union_bbox_pt": _r(union([s["bbox"] for s in assigned])) if assigned else None,
             },
             "tag_labels": labels_meta if reg.kind == "tag_pills" else None,
+            **({"tag_plain": True} if tag_plain else {}),
             "inline_images_pt": [_r(b) for b in inline_here],
             "image_text_box_pt": _r(image_text_box) if image_text_box else None,
             "warnings": partial_warn,
@@ -797,12 +805,45 @@ def _erase_collect_region(ctx: _PageCtx, reg: Region, spans: list[dict], used_sp
     )
 
 
+TAG_RING_PX = 16  # 라벨 둘레 띠 폭 (px). 테두리 선(몇 px)을 넘어 바깥 바탕까지 보도록 넉넉히: 그 색이 라벨 색과 다를 때만 단색 라벨
+TAG_RING_MIN_DIST = 45.0  # 라벨 색과 둘레 색의 거리 (RGB)
+
+
+def label_stands_out(img: np.ndarray, box_px, color, pad: int = TAG_RING_PX,
+                     min_dist: float = TAG_RING_MIN_DIST, others: list | None = None) -> bool:
+    """찾은 라벨이 둘레(바깥 띠) 색과 다른 단색 라벨인가. 둘레를 잴 수 없으면 True (예전처럼 라벨로).
+    others: 다른 라벨 상자들 (px). 둘레에서 뺀다: 촘촘한 라벨은 이웃 라벨(같은 색)이 띠를 차지해 진짜 라벨도 걸러졌다."""
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = (int(round(float(v))) for v in box_px)
+    ox0, oy0, ox1, oy1 = max(0, x0 - pad), max(0, y0 - pad), min(W, x1 + pad), min(H, y1 + pad)
+    if ox1 <= ox0 or oy1 <= oy0:
+        return True
+    ring = np.ones((oy1 - oy0, ox1 - ox0), bool)
+    ring[max(0, y0 - oy0):max(0, y1 - oy0), max(0, x0 - ox0):max(0, x1 - ox0)] = False
+    for ob in others or []:
+        bx0, by0, bx1, by1 = (int(round(float(v))) for v in ob)
+        ring[max(0, by0 - oy0):max(0, by1 - oy0), max(0, bx0 - ox0):max(0, bx1 - ox0)] = False
+    px = img[oy0:oy1, ox0:ox1][ring]
+    if len(px) < 20:
+        return True
+    med = np.median(px.reshape(-1, px.shape[-1])[:, :3].astype(np.float32), axis=0)
+    return float(np.linalg.norm(med - np.asarray(color, np.float32)[:3])) >= min_dist
+
+
 def _erase_tag_labels(ctx: _PageCtx, reg: Region, rect_pt: Box, assigned: list[dict], boxes: list,
                       sample: dict | None) -> list[dict]:
     """태그 영역의 라벨을 재서 메타 목록으로 돌려준다. 라벨 상자는 boxes(작업 범위)와 ctx.forced_pt에 더한다."""
     bg = ctx.bg
     labels_meta = []
-    for lab, bpx, bpt in _tag_labels_in(rect_pt, ctx.protect_pt, bg, ctx.before):
+    found = _tag_labels_in(rect_pt, ctx.protect_pt, bg, ctx.before)
+    boxes_px = [bpx for _l, bpx, _b in found]
+    if any(not label_stands_out(ctx.before, bpx, lab.color, others=[o for o in boxes_px if o is not bpx])
+           for lab, bpx, _bpt in found):
+        # 둘레와 같은 색인 라벨이 있음: 단색 라벨이 아니라 어두운 바탕의 테두리 라벨 속 같은 것 (T2). 라벨로 지우고
+        # 다시 그리면 테두리·글자가 사라지고 바탕색 상자만 남는다. 일부만 빼면 번역이 다른 라벨로 밀리므로 영역 전체를
+        # 단색 라벨이 아닌 것으로 본다 (부르는 쪽이 글자 영역처럼 지운다)
+        return []
+    for lab, bpx, bpt in found:
         scale_pt = bg.pt_per_px
         tl = [s for s in assigned if overlap_ratio(s["bbox"], bpt) > 0.3 or overlap_ratio(bpt, s["bbox"]) > 0.3]
         labels_meta.append(
@@ -908,7 +949,15 @@ def _erase_clean_image(ctx: _PageCtx, params: CleanParams | None, seed: int, kee
         res = CleanResult(raw[cy0:cy1, cx0:cx1].copy(), z, z.copy(), z.copy(), z.copy(), 0.0, 0.0)
     new_img = raw.copy()
     new_img[cy0:cy1, cx0:cx1] = res.image
-    return _CleanStage(crop, work_px, res, new_img, forced_m, span_m, protect_m, keep_meta, keep_px)
+    zone_m = np.zeros(protect_m.shape, bool)
+    for b in ctx.protect_pt:
+        fill_box(zone_m, cs_local(crop, px_box_outer(ctx.to_px(b), ctx.size)))
+    return _CleanStage(crop, work_px, res, new_img, forced_m, span_m, protect_m, keep_meta, keep_px, zone_m)
+
+
+def cs_local(crop: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """배경 px 상자 -> 자른 범위 좌표."""
+    return (b[0] - crop[0], b[1] - crop[1], b[2] - crop[0], b[3] - crop[1])
 
 
 def _erase_protect_mask(ctx: _PageCtx, crop: tuple[int, int, int, int], work_px: dict, work_m: np.ndarray,
@@ -983,6 +1032,8 @@ def _erase_text_region(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, reg
                        sources: dict | None, icon_templates: dict | None, keep_lines: dict | None,
                        icon_boxes: dict | None, text_mask_meta: dict, layout_meta: dict) -> None:
     """3b. 영역 하나의 글자 픽셀만 찾아 그 자리만 채운다 (app.erase_text). 결과는 cs와 두 메타 사전에 넣는다."""
+    if sources and isinstance(sources.get(name), list):  # 태그 영역을 글자처럼 지울 때: 라벨마다 한 줄
+        sources = {**sources, name: "\n".join(str(t) for t in sources[name] if str(t).strip())}
     tr = _text_region_find(ctx, cs, name, mode, sources)
     _text_region_match(tr, regs_by_name, sources, keep_lines, cs.keep_px)
     _text_region_icons(ctx, tr, regs_by_name, icon_templates, icon_boxes, cs.keep_px)
@@ -1061,11 +1112,31 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
         tm.core &= inside
         tr.inside = inside
     lay = erase_text.text_layout(tr.look, tm, lb)
+    zone = cs.zone_m[oy0 - cy0:oy1 - cy0, ox0 - cx0:ox1 - cx0] if cs.zone_m is not None else None
+    lay["lines"] = _mark_protected_lines(lay.get("lines") or [], zone)
     if lb != lb_region:  # 좁힌 상자: 상자 위·아래 끝에 붙은 줄(띠 안의 그림 조각)을 먼저 원문에 없는 줄로 본다
         lay["box_y"] = [core[1], core[3]]
     lay["edge_y"] = [lb[1], lb[3]]  # 영역 위·아래 끝 (끝에 닿은 짧은 조각을 원문에 없는 줄로 먼저 뺀다)
     tr.lay = lay
     return tr
+
+
+def _mark_protected_lines(lines: list[dict], prot: np.ndarray | None) -> list[dict]:
+    """보호 영역(카드 번호 ‘A-065’ 같은 읽기 제외 자리) 안에 절반 넘게 든 줄에 "protected": True를 붙인다.
+    찾은 줄이 원문보다 많아 줄을 빼야 할 때 이 줄부터 뺀다 (erase_text._extra_lines). 그렇지 않으면 크기 차이로
+    진짜 줄(이름표)을 대신 빼, 이름표가 지워지지 않고 한글이 카드 번호를 기준으로 작게 들어갔다 (11 1쪽).
+    줄 수가 원문과 같으면 그대로 둔다: 원문에 카드 번호까지 읽어 둔 카드는 그 줄과 맞는다 (이세길 1쪽)."""
+    if prot is None or not prot.any() or not lines:
+        return lines
+    H, W = prot.shape
+    for ln in lines:
+        x0, y0, x1, y1 = (int(v) for v in ln["bbox"])
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+        area = max(1, (x1 - x0) * (y1 - y0))
+        inside = int(prot[y0:y1, x0:x1].sum()) if x1 > x0 and y1 > y0 else 0
+        if inside > 0.5 * area:
+            ln["protected"] = True
+    return lines
 
 
 def _stroke_choice(tr: _TextRegion) -> tuple:

@@ -1035,6 +1035,11 @@ def _extra_lines(lines: list[dict], src: list[str], box_y: tuple | None = None,
     n_drop = len(lines) - len(src)
     if n_drop <= 0:
         return []
+    # 영역 지정의 보호 영역(읽기 제외: 카드 번호 등) 안의 줄부터 뺀다 (erase._mark_protected_lines)
+    prot = [ln for ln in lines if ln.get("protected")][:n_drop]
+    if prot:
+        rest = [ln for ln in lines if ln not in prot]
+        return prot + (_extra_lines(rest, src, box_y, glyph_px, edge_y) if len(prot) < n_drop else [])
 
     def smallest() -> list[dict]:
         out: list[dict] = []

@@ -135,6 +135,27 @@ def _region_style(name: str, reg: dict, base_dir: Path, styles: dict | None, fon
     return style_d, chosen, missing
 
 
+def _tag_as_text(reg: dict, entry: dict | None = None) -> bool:
+    """지우기가 단색 라벨을 못 찾아 글자 영역처럼 지운 태그 영역인가 (erase: tag_plain, 줄 모양 기록이 있음).
+    넣을 번역이 없으면(태그가 없는 카드) 예전처럼 태그 방식(‘라벨 없음’): 글자 방식이면 ‘번역 없음’으로 알린다."""
+    if entry is not None:
+        ko = entry.get("ko")
+        if not (any(str(t).strip() for t in ko) if isinstance(ko, list) else str(ko or "").strip()):
+            return False
+    return bool(reg.get("tag_plain")) and not reg.get("tag_labels") and bool(reg.get("text_layout"))
+
+
+def _tag_entry_as_text(entry: dict, reg: dict) -> dict:
+    """태그 칸(라벨마다 한 줄 목록)을 글 하나로: 원문 줄이 라벨 수만큼 있으면 줄마다, 아니면 한 줄에 띄어 쓴다."""
+    def join(v, sep):
+        return sep.join(str(t) for t in v if str(t).strip()) if isinstance(v, list) else v
+    n_lines = len((reg.get("text_layout") or {}).get("lines") or [])
+    ko = entry.get("ko")
+    n_ko = len([t for t in ko if str(t).strip()]) if isinstance(ko, list) else 1
+    sep = "\n" if isinstance(ko, list) and n_lines >= n_ko else " "
+    return {**entry, "ko": join(ko, sep), "source": join(entry.get("source"), sep)}
+
+
 def _compose_tag_region(page: pymupdf.Page, src_page: pymupdf.Page, reg: dict, entry: dict, style_d: dict,
                         tl: dict, base_dir: Path, rec: dict) -> None:
     """태그 라벨 영역: 라벨마다 흰 글자를 넣는다 (한글이 길면 라벨을 늘려 다시 그린다). 기록은 rec에."""
@@ -358,8 +379,12 @@ def compose_page(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict, card: d
         if missing:
             rec["warnings"].append(f"고른 글꼴 파일이 없어 영역 글꼴로 넣음: {missing}" + _pack_hint(missing))
             rec["font_missing"] = missing
-        if reg.get("kind") == "tag_pills":
+        if reg.get("kind") == "tag_pills" and not _tag_as_text(reg, entry):
             _compose_tag_region(page, src_page, reg, entry, style_d, tl, base_dir, rec)
+        elif reg.get("kind") == "tag_pills":  # 단색 라벨이 없어 글자처럼 지운 태그 영역: 글자 영역처럼 줄 자리에
+            rec["tag_as_text"] = True
+            _compose_text_region(page, src_page, meta, reg, name, _tag_entry_as_text(entry, reg), style_d, rect,
+                                 work, tl, base_dir, region_erase, sentence_fonts, rec)
         else:  # ---- 이름·본문
             _compose_text_region(page, src_page, meta, reg, name, entry, style_d, rect, work, tl, base_dir,
                                  region_erase, sentence_fonts, rec)

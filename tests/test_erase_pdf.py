@@ -144,3 +144,64 @@ def test_erase_page_with_extra_small_image_does_not_crash():
     page.insert_image(pymupdf.Rect(200, 20, 210, 30), pixmap=pymupdf.Pixmap(pymupdf.csRGB, 10, 10, small.tobytes(), 0))
     r = erase_page(page, template(), seed=0)
     assert r.meta["patches"] is not None
+
+
+def test_lines_inside_protect_zone_are_dropped_first_when_too_many():
+    """보호 영역(카드 번호 ‘A-065’ 같은 읽기 제외 자리) 안의 줄은, 찾은 줄이 원문보다 많을 때 먼저 뺀다 (1.44.3).
+    예전에는 크기 차이로 이름표 줄을 대신 빼, 이름표가 지워지지 않고 한글이 카드 번호 기준으로 작게 들어갔다 (11 1쪽).
+    줄 수가 원문과 같으면 빼지 않는다 (원문에 카드 번호까지 읽은 카드: 이세길 1쪽)."""
+    import numpy as np
+
+    from app.erase import _mark_protected_lines
+    from app.erase_text import _extra_lines
+
+    zone = np.zeros((300, 1200), bool)
+    zone[0:80, 1000:1200] = True  # 오른쪽 위 카드 번호 자리
+    number = {"bbox": [1093, 35, 1176, 63], "glyph_h": 28.0}
+    label = {"bbox": [383, 191, 862, 279], "glyph_h": 88.0}  # 띠 테두리까지 붙어 크게 잰 이름표
+    edge = {"bbox": [900, 10, 1100, 40], "glyph_h": 30.0}  # 보호 영역에 조금만 걸친 줄
+    lines = _mark_protected_lines([number, label, edge], zone)
+    assert number.get("protected") and not label.get("protected") and not edge.get("protected")
+    assert _extra_lines([number, label], ["プレイ時効果"], glyph_px=53.0) == [number]
+    assert _extra_lines([number, label], ["A-066", "プレイ時効果"], glyph_px=53.0) == []
+    assert _mark_protected_lines(lines, None) is lines
+
+
+def test_tag_label_must_differ_from_its_surroundings():
+    """단색 라벨(분홍 바탕 흰 글자)만 태그 라벨로 지우고 다시 그린다. 어두운 카드의 테두리 라벨은 속이 바탕과 같은
+    색이라 라벨로 보지 않는다 (T2: 라벨로 지우고 다시 그려 테두리·글자가 사라지고 빈 칸만 남았다, 1.44.3)."""
+    import numpy as np
+
+    from app.erase import label_stands_out
+
+    paper = np.full((80, 200, 3), 235, np.uint8)
+    paper[30:50, 60:140] = (186, 95, 100)  # 분홍 단색 라벨
+    assert label_stands_out(paper, (60, 30, 140, 50), (186, 95, 100))
+    dark = np.full((80, 200, 3), (30, 17, 10), np.uint8)
+    dark[28:52, 58:142] = (60, 170, 60)  # 초록 테두리
+    dark[30:50, 60:140] = (19, 26, 15)  # 속은 바탕과 같은 어두운 색
+    assert not label_stands_out(dark, (60, 30, 140, 50), (19, 26, 15))
+    assert label_stands_out(paper[:2, :2], (0, 0, 2, 2), (0, 0, 0))  # 둘레를 잴 수 없으면 예전처럼 라벨
+    # 촘촘한 라벨: 이웃 라벨(같은 색)이 둘레를 차지해도 그 상자를 빼고 재면 라벨이다
+    tight = np.full((80, 260, 3), 235, np.uint8)
+    for x in (20, 84, 148, 212):
+        tight[30:50, x:x + 60] = (186, 95, 100)
+    boxes = [(x, 30, x + 60, 50) for x in (20, 84, 148, 212)]
+    assert label_stands_out(tight, boxes[1], (186, 95, 100), others=[boxes[0], boxes[2]])
+
+
+def test_plain_tag_region_composes_like_text():
+    from app.typeset_compose import _tag_as_text, _tag_entry_as_text
+
+    lay = {"lines": [{"bbox_pt": [0, 0, 1, 1]}]}
+    assert _tag_as_text({"tag_plain": True, "tag_labels": [], "text_layout": lay})
+    assert not _tag_as_text({"tag_plain": True, "tag_labels": [{"bbox_pt": [0, 0, 1, 1]}], "text_layout": lay})
+    assert not _tag_as_text({"tag_labels": [], "text_layout": lay})  # 예전 메타 (tag_plain 없음): 예전처럼
+    plain = {"tag_plain": True, "tag_labels": [], "text_layout": lay}
+    assert _tag_as_text(plain, {"ko": ["구조물"]}) and not _tag_as_text(plain, {"ko": []})  # 태그 없는 카드는 예전처럼
+    assert not _tag_as_text(plain, {"ko": ["", " "]})
+    reg = {"text_layout": lay}
+    assert _tag_entry_as_text({"ko": ["구조물"], "source": ["構造物"]}, reg) == {"ko": "구조물", "source": "構造物"}
+    assert _tag_entry_as_text({"ko": ["가", "나"]}, reg)["ko"] == "가 나"  # 줄이 하나면 한 줄에 띄어
+    two = {"text_layout": {"lines": [{}, {}]}}
+    assert _tag_entry_as_text({"ko": ["가", "나"]}, two)["ko"] == "가\n나"
