@@ -56,7 +56,7 @@ from app.erase_strokes import (  # noqa: F401 - 나눈 모듈의 이름도 예�
     PICTURE_GLYPH_MAX, PICTURE_GROW_PX, PICTURE_HALO_DIFF, PICTURE_HALO_MAX, PICTURE_HALO_STEP,
     PICTURE_ICON_MAX, PICTURE_KERNEL, PICTURE_MIN_INK, PICTURE_RUN_MIN_W, PICTURE_SIGMA, PICTURE_STRAY_MAX,
     PICTURE_STROKE_LOW, PICTURE_STROKE_MIN, PICTURE_UNNARROW, _box_area, _hat_strokes, _stroke_lines,
-    fill_picture, grow_halo, picture_text_mask, prefer_picture_mask,
+    stroke_fill, grow_halo, stroke_text_mask, prefer_picture_mask,
 )
 
 SPAN_ASSIGN_MIN = 0.30  # span 넓이 중 이 비율 이상이 영역에 들어오면 그 영역의 글자로 보고 지운다
@@ -1074,11 +1074,11 @@ def _stroke_choice(tr: _TextRegion) -> tuple:
     from app import erase_text
 
     prot, lb_region = tr.prot, tr.lb_region
-    alt = picture_text_mask(tr.look, tr.lb, prot, tr.tm.texture)
+    alt = stroke_text_mask(tr.look, tr.lb, prot, tr.tm.texture)
     if tr.lb != lb_region and _box_area(tr.lb) < PICTURE_FULL_RECHECK * _box_area(lb_region):
         # 그림 배경에서는 '글자 상자'로 좁힌 것이 빗나갈 수 있다 (밝은 그림 띠를 상자로 봄): 영역 전체에서
         # 글자 줄이 뚜렷이 더 잡히면 좁히지 않는다
-        full = picture_text_mask(tr.sub, lb_region, prot, tr.tm.texture)
+        full = stroke_text_mask(tr.sub, lb_region, prot, tr.tm.texture)
         if full is not None and full.core.sum() > PICTURE_UNNARROW * (alt.core.sum() if alt is not None else 0):
             return full, True, erase_text.text_mask(tr.sub, lb_region, prot, size_box=lb_region)
     return alt, False, tr.tm
@@ -1196,7 +1196,7 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
         m_fill = grow_halo(sub, tm.mask, prot)
         if lb != lb_region:
             m_fill &= tr.inside
-        filled, used, changed = fill_picture(sub, m_fill, seed=seed), "inpaint", m_fill
+        filled, used, changed = stroke_fill(sub, m_fill, seed=seed), "inpaint", m_fill
     else:
         filled, used, changed = erase_text.fill_text(sub, tm, mode, lb)
     cs.new_img[oy0:oy1, ox0:ox1] = filled

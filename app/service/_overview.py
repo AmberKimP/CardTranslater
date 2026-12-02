@@ -269,3 +269,22 @@ def pdf_page_image(pdf: Path | str, page: int, dpi: int = 110) -> bytes:
 
     with pymupdf.open(pdf) as d:
         return d[page - 1].get_pixmap(dpi=dpi, alpha=False).tobytes("png")
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "REGION_KINDS",
+    "ERASE_MODES",
+    "ALIGNS",
+    "list_projects",
+    "PROJECT_STATUS_LABEL",
+    "project_overview",
+    "project_files",
+    "pages_spec",
+    "set_pages",
+    "move_pages_to_group",
+    "page_count",
+    "shown_pages",
+    "page_image",
+    "pdf_page_image",
+]

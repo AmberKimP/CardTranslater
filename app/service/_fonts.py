@@ -184,3 +184,24 @@ def font_file_info(path: Path | str) -> dict:
     if not info["embeddable"]:
         return {"ok": False, **info, "reason": "PDF에 넣는 것이 허락되지 않은 글꼴입니다 (글꼴 라이선스)"}
     return {"ok": True, **info, "reason": ""}
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "font_choices",
+    "font_pack_status",
+    "FONT_PICK_MODEL",
+    "font_plans",
+    "save_font_choices",
+    "font_preview",
+    "font_label",
+    "font_path",
+    "installed_fonts",
+    "font_cache_dir",
+    "prepare_font",
+    "USER_FONT_DIR",
+    "FONT_EXTS",
+    "user_font_dir",
+    "user_fonts",
+    "font_file_info",
+]

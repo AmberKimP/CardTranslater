@@ -641,7 +641,6 @@ def compose(project_dir: Path | str, *, excel: Path | str | None = None, cleared
     사용자가 계속을 고르면 accept_issues=True로 다시 부른다.
     """
     from app.excel_io import import_translation
-    from app.typeset_compose import run_compose
 
     progress = progress or _base._noop
     project = load_project(Path(project_dir))
@@ -658,6 +657,23 @@ def compose(project_dir: Path | str, *, excel: Path | str | None = None, cleared
             return ComposeResult("needs_confirmation", issues=issues, rows=rows)
         cards, source = imp.cards, str(Path(excel).resolve())
 
+    res = _compose_into_final(project, cleared_dir, cards, source, progress, cancel, pages=pages, test=test,
+                              out_root=out_root, issues=issues, rows=rows)
+    if res.state == "done":
+        progress(_base.ProgressEvent("done", 1, 1, "한글 넣기 완료"))
+    return res
+
+
+def _compose_into_final(project, cleared_dir: Path, cards: dict | None, source: str, progress, cancel, *,
+                        pages: str | None = None, test: bool = False, out_root: Path | str = "test_runs",
+                        issues: list[str] | None = None, rows: int = 0) -> ComposeResult:
+    """한글 넣기를 작업 폴더에 하고 translated/로 바꿔 넣는다 (compose와 엑셀 없이 하는 한글 넣기가 함께 씀).
+    시험(test)이면 test_runs/에 쓰고 배열 이미지는 다시 합치지 않는다. 쪽 지정·시험이 아니면 바뀌지 않은 쪽은 예전
+    결과를 그대로 쓴다. 원본·지운 PDF 해시가 바뀌면 작업 폴더를 지우고 "failed"."""
+    from app.typeset_compose import run_compose
+
+    progress = progress or _base._noop
+    issues = list(issues or [])
     final_dir, run_dir = _output_dirs(project.root, "translated", "compose", test, Path(out_root))
     out_name = "composed.pdf" if test else "translated.pdf"
     reuse = None if (test or pages) else _reuse_dir(final_dir, cleared_dir)  # 시험·쪽 지정은 늘 전부 새로
@@ -681,5 +697,16 @@ def compose(project_dir: Path | str, *, excel: Path | str | None = None, cleared
                         reused_pages=rep.get("reused_pages", []), composed_pages=rep.get("composed_pages", []))
     if not test:
         _translate_erase._attach_sheet_images(project.root, final_dir, res, progress)
-    progress(_base.ProgressEvent("done", 1, 1, "한글 넣기 완료"))
     return res
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "EraseResult",
+    "ComposeResult",
+    "ResultLockedError",
+    "cleanup_work_dirs",
+    "erase",
+    "export_excel",
+    "compose",
+]

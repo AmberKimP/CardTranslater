@@ -711,3 +711,31 @@ def redo_file(file_dir: Path | str, progress: _base.ProgressFn | None = None,
     if xlsx:
         return _erase_compose.compose(fd, excel=xlsx, accept_issues=True, progress=progress, cancel=cancel)
     return _translate_erase._compose_with_cards(fd, _translate_erase.cards_from_translation(fd), progress, cancel)
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "result_pages",
+    "card_erase_info",
+    "set_card_erase_mode",
+    "card_text_offset",
+    "card_text_offsets",
+    "set_card_text_offset",
+    "card_edit_info",
+    "split_paragraphs",
+    "PARAGRAPH_MARK",
+    "paragraph_starts",
+    "mark_paragraphs",
+    "unmark_paragraphs",
+    "save_card_edit",
+    "card_preview",
+    "REVIEW_STATUS",
+    "review_rows",
+    "check_review_text",
+    "save_review",
+    "set_review_checked",
+    "resolve_review_conflict",
+    "review_progress",
+    "recompose_file",
+    "redo_file",
+]

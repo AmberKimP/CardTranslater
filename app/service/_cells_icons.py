@@ -139,11 +139,11 @@ def icon_reread_pending(file_dirs) -> list[dict]:
 def skip_icon_reread(cells: list[dict]) -> None:
     """원문 확인을 열 때 먼저 다시 읽기를 이 칸들은 하지 않는다 (취소했거나 그 칸만 읽지 못함).
     ‘확인 필요’·icon_changed는 그대로라 원문 확인에서 보이고 ‘이 칸 다시 읽기’로 읽을 수 있다."""
-    from app.icons import _extract_files
+    from app.icons import extract_files
 
     for c in cells:
         fd, page, region = Path(c["file_dir"]), c["page"], c["region"]
-        for f in _extract_files(fd, page):
+        for f in extract_files(fd, page):
             rec = formats.read_page(f)
             cell = (rec.get("regions") or {}).get(region)
             if cell is None or "icon_reread" not in cell:
@@ -612,7 +612,7 @@ def icon_review(project_dir: Path | str) -> dict | None:
         e = dic.get(name)
         de = dic.get(o.named or gi.get("dict") or "") or {}
         dimg = icons.icons_dir(info) / de.get("file", f"{o.named or gi.get('dict')}.png") if de else None
-        fd = icons._occ_dir(info, o.file)
+        fd = icons.occ_dir(info, o.file)
         card_label = (f"{o.file_key} " if multi_files else "") + f"{o.page}"
         groups.append({
             "group": g, "occ": o.id,
@@ -630,7 +630,7 @@ def icon_review(project_dir: Path | str) -> dict | None:
             "count": len(members),
             "card": (str(fd), o.page), "card_label": card_label, "region": o.region, "line": o.line, "order": o.order,
             "examples": [f"{x.file_key} p{x.page} {x.region} {x.line}줄: {x.context}" for x in members],
-            "where": [{"file_dir": icons._occ_dir(info, x.file), "page": x.page, "region": x.region, "line": x.line,
+            "where": [{"file_dir": icons.occ_dir(info, x.file), "page": x.page, "region": x.region, "line": x.line,
                        "png": x.png or None, "occ": x.id, "manual": x.manual, "named": x.named,
                        "label": f"{x.file_key} {x.page}쪽 {x.region} {x.line}줄"}
                       for x in members],
@@ -704,7 +704,7 @@ def _card_overview_png(info, work: Path, occ_id: str) -> bytes:
 
     res = icons.load_scan(work)
     o = next(x for x in res.occurrences if x.id == occ_id)
-    fd = icons._occ_dir(info, o.file)
+    fd = icons.occ_dir(info, o.file)
     proj = load_project(fd)
     others = {x.region for x in res.occurrences if (x.file, x.page) == (o.file, o.page)}
     with pymupdf.open(proj.source_pdf) as doc:
@@ -929,7 +929,7 @@ def keep_cell_original(project_dir: Path | str, occ_id: str, keep: bool = True, 
     work = info.game_dir / "work" / "icons"
     res = icons.load_scan(work)
     o = next(x for x in res.occurrences if x.id == occ_id)
-    fd = icons._occ_dir(info, o.file)
+    fd = icons.occ_dir(info, o.file)
     from app.service._translate_erase import set_keep_original, set_keep_paragraphs
     mode, kept_lines = ("whole" if keep else ""), []
     cell0 = load_extracted(fd).get(o.page, {}).get(o.region) or {}
@@ -1020,7 +1020,7 @@ def _mark_keep_slots(info, work: Path, res, slots: list) -> list[str]:
             g = icons.set_not_icon(info, work, x.id)["group"]
             cur = icons.load_scan(work)
             cur.groups[g]["by_keep"] = True  # 원본 그대로 때문에 아이콘 아님 (끄면 되돌린다)
-            icons._save_scan(work, cur)
+            icons.save_scan(work, cur)
             done.append(x.id)
     return done
 
@@ -1079,7 +1079,7 @@ def keep_sentence_original(project_dir: Path | str, anchor_occ: str, tis: list[i
     work = info.game_dir / "work" / "icons"
     res = icons.load_scan(work)
     o = next(x for x in res.occurrences if x.id == anchor_occ)
-    fd = icons._occ_dir(info, o.file)
+    fd = icons.occ_dir(info, o.file)
     r = load_extracted(fd).get(o.page, {}).get(o.region) or {}
     src = r.get("source")
     if not isinstance(src, str):
@@ -1136,7 +1136,7 @@ def sentence_kept(project_dir: Path | str, anchor_occ: str, tis: list[int]) -> b
 
     info = workspace.load_project_info(project_dir)
     o = next(x for x in icons.load_scan(info.game_dir / "work" / "icons").occurrences if x.id == anchor_occ)
-    r = load_extracted(icons._occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}
+    r = load_extracted(icons.occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}
     src = r.get("source")
     if not isinstance(src, str):
         return None
@@ -1186,7 +1186,7 @@ def set_cell_keep_original(file_dir: Path | str, page: int, region: str, keep: b
         return {"restored": restored, "left": left}
     target = fd.resolve()
     files = {x.file for x in icons.load_scan(work).occurrences
-             if (x.page, x.region) == (int(page), region) and icons._occ_dir(info, x.file).resolve() == target}
+             if (x.page, x.region) == (int(page), region) and icons.occ_dir(info, x.file).resolve() == target}
     for f in sorted(files):
         r_, l_ = _restore_keep_slots(info, work, f, int(page), region)
         restored += r_
@@ -1221,7 +1221,7 @@ def cell_keep_mode(project_dir: Path | str, occ_id: str) -> str:
 
     info = workspace.load_project_info(project_dir)
     o = next(x for x in icons.load_scan(info.game_dir / "work" / "icons").occurrences if x.id == occ_id)
-    r = load_extracted(icons._occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}
+    r = load_extracted(icons.occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}
     return keep_state(r)[0]
 
 
@@ -1270,7 +1270,7 @@ def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None
             if one.groups[group].get(k):
                 res.groups[group][k] = one.groups[group][k]
         how = icons.resolve_suggested_name(info, res, group)  # 이미 있는 이름과 겹치면 같은 아이콘 / 다른 이름
-        icons._save_scan(work, res)
+        icons.save_scan(work, res)
     g = res.groups.get(group) or one.groups[group]
     return {"suggest": g.get("suggest", ""), "meaning": g.get("meaning", ""), "ko": g.get("ko", ""),
             "dict": g.get("dict", ""), "name_clash": how}
@@ -1341,3 +1341,46 @@ def confirm_icons(project_dir: Path | str, rows: list[dict], partial: bool = Fal
     return _extract.IconImportResult("confirmed", r.added, r.reused, r.replaced, r.removed,
                             changed_cells=[{"file_dir": fd, "page": pg, "region": rg} for fd, pg, rg in r.changed_cells],
                             notes=r.notes)
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "extracted_cells",
+    "icon_reread_pending",
+    "resettle_icon_cells",
+    "skip_icon_reread",
+    "known_icon_names",
+    "region_crop",
+    "save_source",
+    "RereadResult",
+    "reread_cells",
+    "reread_region",
+    "icon_review",
+    "icons_pending",
+    "icon_place",
+    "card_regions",
+    "add_icon_box_region",
+    "region_icon_image",
+    "set_icon_box",
+    "swap_icon_boxes",
+    "absorb_icon_run",
+    "overlapping_icons",
+    "split_icon_box",
+    "add_icon_box",
+    "set_icon_not_icon",
+    "restore_icon",
+    "reopen_icon",
+    "icon_box_problem",
+    "keep_cell_original",
+    "set_cell_keep_original",
+    "cell_kept",
+    "cell_keep_mode",
+    "has_text_besides_icons",
+    "suggest_icon_name",
+    "icon_dictionary",
+    "update_icon_dictionary",
+    "confirm_icons",
+    "keep_sentence_original",
+    "sentence_kept",
+    "region_keep_mode",
+]

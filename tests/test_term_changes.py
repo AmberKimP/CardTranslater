@@ -108,7 +108,7 @@ def test_apply_writes_card_edits_keeps_excel_updates_cache_and_restores_status(t
     assert card_edits.load(fd_q) == {}  # 초벌 번역 칸은 캐시만 고치면 된다
     # 한글 넣기가 쓰는 번역에 새 용어
     for fd, want in ((fd_p, {1: "골드 1개를 얻는다", 2: "골드를 지불한다"}), (fd_q, {1: "골드를 얻는다"})):
-        out, notes = card_edits.apply(fd, service._translation_cards(fd))
+        out, notes = card_edits.apply(fd, service._review._translation_cards(fd))
         assert {pg: out[pg]["이름"]["ko"] for pg in want} == want and notes == []
     assert service.term_change_candidates(p.dir, changes) == [r for r in rows if not r["auto"]]  # 남은 것은 직접 고칠 칸
 
@@ -120,7 +120,7 @@ def test_unpicked_draft_cell_keeps_its_translation(tmp_path):
     r = service.apply_term_changes(p.dir, picks, changes, prev_status="translated")
     assert r.applied == 2
     assert load_cache(q.dir)["Goldを得る"]["ko"] == "금화를 얻는다"  # 고르지 않은 칸의 번역은 그대로
-    out, _n = card_edits.apply(fd_q, service._translation_cards(fd_q))
+    out, _n = card_edits.apply(fd_q, service._review._translation_cards(fd_q))
     assert out[1]["이름"]["ko"] == "금화를 얻는다"
 
 
@@ -139,15 +139,15 @@ def test_status_not_restored_when_term_left_stale(tmp_path):
 
 def test_swap_terms_lists_and_longest_first():
     ch = [{"old": "금", "new": "골드"}, {"old": "금화", "new": "골드 주화"}]
-    assert service._swap_terms("금화와 금", ch) == "골드 주화와 골드"
-    assert service._swap_terms(["금화", "불"], ch) == ["골드 주화", "불"]
-    assert card_edits.norm(service._swap_terms(["금화", "불"], ch)) == "골드 주화\n불"
+    assert service._glossary._swap_terms("금화와 금", ch) == "골드 주화와 골드"
+    assert service._glossary._swap_terms(["금화", "불"], ch) == ["골드 주화", "불"]
+    assert card_edits.norm(service._glossary._swap_terms(["금화", "불"], ch)) == "골드 주화\n불"
     # 바로 뒤 조사는 새 번역의 받침에 맞춘다 (조사 뒤에 한글이 이어지면 그대로)
     g = [{"old": "금화", "new": "황금"}]
-    assert service._swap_terms("금화를 얻고 금화가 금화로 금화와", g) == "황금을 얻고 황금이 황금으로 황금과"
-    assert service._swap_terms("금화이다", g) == "황금이다"
-    assert service._swap_terms("불로", [{"old": "불", "new": "물"}]) == "물로"
-    assert service._swap_terms("물을", [{"old": "물", "new": "불"}]) == "불을"
+    assert service._glossary._swap_terms("금화를 얻고 금화가 금화로 금화와", g) == "황금을 얻고 황금이 황금으로 황금과"
+    assert service._glossary._swap_terms("금화이다", g) == "황금이다"
+    assert service._glossary._swap_terms("불로", [{"old": "불", "new": "물"}]) == "물로"
+    assert service._glossary._swap_terms("물을", [{"old": "물", "new": "불"}]) == "불을"
 
 
 def test_import_glossary_result_has_detail_and_prev_status(tmp_path, monkeypatch):
@@ -276,11 +276,11 @@ def test_dialog_failure_shows_problem_and_keeps_dialog_open(tmp_path, monkeypatc
 # ---------------------------------------------------------------- 잘못 바꾸지 않기 (코드 리뷰)
 def _plan(ko, source, old, new, extra=()):
     terms = [{"source": "X", "ko": new}, *extra]
-    return service._term_plan(ko, source, [{"source": "X", "old": old, "new": new}], terms)
+    return service._glossary._term_plan(ko, source, [{"source": "X", "old": old, "new": new}], terms)
 
 
 def test_new_containing_old_is_not_swapped_again():
-    assert service._swap_terms("장검과 검을 든다", [{"source": "X", "old": "검", "new": "장검"}]) == "장검과 장검을 든다"
+    assert service._glossary._swap_terms("장검과 검을 든다", [{"source": "X", "old": "검", "new": "장검"}]) == "장검과 장검을 든다"
     pl = _plan("대마법과 마법을 쓴다", "X", "마법", "대마법")
     assert pl["auto"] and pl["proposed"] == "대마법과 대마법을 쓴다"
     assert _plan("대마법을 쓴다", "X", "마법", "대마법")["used"] == []  # 이미 새 번역 (후보 아님)
@@ -294,14 +294,14 @@ def test_new_part_of_old_is_offered_and_cache_agrees(tmp_path):
     assert [(r["page"], r["auto"], r["proposed"]) for r in rows] == [(1, True, "화살을 쏜다")]
     service.apply_term_changes(p.dir, rows, c["changed_detail"])
     assert load_cache(p.dir)["魔法の矢を撃つ"]["ko"] == "화살을 쏜다"
-    out, _n = card_edits.apply(fd, service._translation_cards(fd))
+    out, _n = card_edits.apply(fd, service._review._translation_cards(fd))
     assert out[1]["이름"]["ko"] == "화살을 쏜다"
 
 
 def test_single_syllable_old_is_always_manual():
     # 바꾸기 자체는 낱말 경계만 (다른 낱말 안의 한 글자는 건드리지 않음)
-    assert service._swap_terms("지금 금을", [{"source": "X", "old": "금", "new": "금화"}]) == "지금 금화를"
-    assert service._swap_terms("불가능한 불로", [{"source": "X", "old": "불", "new": "화염"}]) == "불가능한 화염으로"
+    assert service._glossary._swap_terms("지금 금을", [{"source": "X", "old": "금", "new": "금화"}]) == "지금 금화를"
+    assert service._glossary._swap_terms("불가능한 불로", [{"source": "X", "old": "불", "new": "화염"}]) == "불가능한 화염으로"
     # 그래도 한 글자 옛 번역은 자동으로 바꾸지 않는다
     for ko, old, new in (("지금 금을 얻는다", "금", "금화"), ("금에는 금을", "금", "황금"), ("적은 피해를 준 적에게", "적", "원수"),
                          ("사용 불가. 불을 끈다", "불", "화염"), ("물이다 물인", "물", "액체"), ("<b>금</b>을", "금", "금화"),
@@ -321,20 +321,20 @@ def test_auto_only_when_swaps_match_source_count():
     # 원문에 두 번이고 두 번 바꿨으면 자동
     terms = [{"source": "Mana", "ko": "체력"}]
     ch = [{"source": "Mana", "old": "마나", "new": "체력"}]
-    pl = service._term_plan("마나를 내고 마나를 얻는다", "Mana, Mana", ch, terms)
+    pl = service._glossary._term_plan("마나를 내고 마나를 얻는다", "Mana, Mana", ch, terms)
     assert pl["auto"] and pl["proposed"] == "체력을 내고 체력을 얻는다"
     # 원문에 두 번인데 하나만 바꿀 수 있으면 직접 고칠 칸
-    pl = service._term_plan("마나를 낸다", "Mana, Mana", ch, terms)
+    pl = service._glossary._term_plan("마나를 낸다", "Mana, Mana", ch, terms)
     assert not pl["auto"] and pl["proposed"] is None
     # 바꾸지 못한 옛 번역이 남으면 직접 고칠 칸 (목록에 없는 조사)
-    pl = service._term_plan("마나조차 없다", "Mana", ch, terms)
+    pl = service._glossary._term_plan("마나조차 없다", "Mana", ch, terms)
     assert not pl["auto"] and pl["used"] == ["Mana"]
 
 
 def test_chained_changes_are_manual():
     def plan(ko, src, terms, changes):
         g = [{"source": s_, "ko": k} for s_, k in terms]
-        return service._term_plan(ko, src, [{"source": s_, "old": o, "new": n} for s_, o, n in changes], g)
+        return service._glossary._term_plan(ko, src, [{"source": s_, "old": o, "new": n} for s_, o, n in changes], g)
     for args in (("검과 방패", "Sword and Shield", [("Sword", "방패"), ("Shield", "검")],
                   [("Sword", "검", "방패"), ("Shield", "방패", "검")]),
                  ("검과 장검", "Sword and Longsword", [("Sword", "장검"), ("Longsword", "대검")],
@@ -348,10 +348,10 @@ def test_chained_changes_are_manual():
 def test_josa_pairs_and_closing_tag():
     ch = [{"source": "Mana", "old": "마나", "new": "금"}]
     terms = [{"source": "Mana", "ko": "금"}]
-    assert service._term_plan("마나나 체력", "Mana", ch, terms)["proposed"] == "금이나 체력"
-    assert service._term_plan("마나라 부른다", "Mana", ch, terms)["proposed"] == "금이라 부른다"
+    assert service._glossary._term_plan("마나나 체력", "Mana", ch, terms)["proposed"] == "금이나 체력"
+    assert service._glossary._term_plan("마나라 부른다", "Mana", ch, terms)["proposed"] == "금이라 부른다"
     ch = [{"source": "Mana", "old": "마나", "new": "체력"}]
-    pl = service._term_plan("<b>마나</b>를 얻는다", "Mana", ch, [{"source": "Mana", "ko": "체력"}])
+    pl = service._glossary._term_plan("<b>마나</b>를 얻는다", "Mana", ch, [{"source": "Mana", "ko": "체력"}])
     assert pl["auto"] and pl["proposed"] == "<b>체력</b>을 얻는다"
 
 
@@ -382,9 +382,9 @@ def test_changed_term_inside_longer_terms_translation_is_kept():
     trap = [{"source": "トラップ", "old": "트랩", "new": "함정"}]
     terms = [door, {"source": "トラップ", "ko": "함정"}]
     # 원문에 긴 용어 안에만 있으면 바뀐 용어가 아니다
-    assert service._term_plan("가스 트랩도어를 연다", "ガストラップドアを開く", trap, terms)["hits"] == []
+    assert service._glossary._term_plan("가스 트랩도어를 연다", "ガストラップドアを開く", trap, terms)["hits"] == []
     # 둘 다 있으면 긴 용어 번역은 지키고 따로 쓰인 것만 바꾼다
-    pl = service._term_plan("가스 트랩도어의 트랩", "ガストラップドアのトラップ", trap, terms)
+    pl = service._glossary._term_plan("가스 트랩도어의 트랩", "ガストラップドアのトラップ", trap, terms)
     assert pl["auto"] and pl["proposed"] == "가스 트랩도어의 함정"
 
 

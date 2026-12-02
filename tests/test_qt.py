@@ -2334,8 +2334,8 @@ def test_result_viewer_paragraph_fonts_for_paragraph_region(qapp, tmp_path, monk
 
     info, fd = _project_with_mode(tmp_path, "sentence")
     cards = {1: {"이름": {"ko": "첫 문단.\n\n둘째 문단."}}}
-    assert service._compose_with_cards(fd, cards, None, None).state == "done"
-    monkeypatch.setattr(service, "_translation_cards", lambda _fd: cards)
+    assert service._translate_erase._compose_with_cards(fd, cards, None, None).state == "done"
+    monkeypatch.setattr(service._review, "_translation_cards", lambda _fd: cards)
     i0 = service.card_edit_info(fd, 1, "이름")
     assert i0["paragraph_mode"] and i0["paragraph_fonts"] == {}
     assert service.split_paragraphs("첫 문단.\n\n둘째 문단.") == ["첫 문단.", "둘째 문단."]
@@ -2368,7 +2368,7 @@ def test_rename_group_keeps_reviewer_edits_links_and_case_only(qapp, tmp_path):
     ofd = next(d for d in workspace.file_dirs(info) if d.parent.parent.name == "B")
     data = workspace.file_settings(ofd)
     data["pages_in_groups"] = {old: [1]}
-    workspace._write(ofd / "file.json", data)
+    workspace.write_json(ofd / "file.json", data)
     gdir = service.rename_group(info.dir, old, "Monster")
     assert workspace.file_settings(ofd)["pages_in_groups"] == {"Monster": [1]}
     nfd = gdir / "files" / fd.name
@@ -2389,8 +2389,8 @@ def test_result_viewer_keeps_each_cells_paragraph_fonts_and_preview_uses_region(
 
     info, fd = _project_with_mode(tmp_path, "sentence")
     cards = {1: {"이름": {"ko": "가.\n\nB."}}, 2: {"이름": {"ko": "하나.\n\n둘.\n\n셋."}}}
-    assert service._compose_with_cards(fd, cards, None, None).state == "done"
-    monkeypatch.setattr(service, "_translation_cards", lambda _fd: cards)
+    assert service._translate_erase._compose_with_cards(fd, cards, None, None).state == "done"
+    monkeypatch.setattr(service._review, "_translation_cards", lambda _fd: cards)
     service.save_card_edit(fd, 2, "이름", paragraph_fonts={0: GAEGU})
     v = ResultViewer([("이미지", fd / "translated")])
     v.pages.setCurrentRow(0)
@@ -2449,9 +2449,9 @@ def test_scope_review_fixes(qapp, tmp_path, monkeypatch):
     from app.qt import results as res_mod
 
     # 같은 초의 시험 폴더는 겹치지 않는다
-    d1, _ = service._output_dirs(tmp_path, "translated", "compose", True, tmp_path / "t")
+    d1, _ = service._erase_compose._output_dirs(tmp_path, "translated", "compose", True, tmp_path / "t")
     d1.mkdir(parents=True)
-    d2, _ = service._output_dirs(tmp_path, "translated", "compose", True, tmp_path / "t")
+    d2, _ = service._erase_compose._output_dirs(tmp_path, "translated", "compose", True, tmp_path / "t")
     assert d2 != d1 and d2.name.endswith("-compose")
     # 목록에서 고른 그룹이 아직 한글 넣기를 못 하면 알리고 멈춘다
     shown = []
@@ -2475,7 +2475,7 @@ def test_file_without_text_counts_as_translated_when_extracted(tmp_path, monkeyp
     _write_extract(fd, 1, "HELLO")
     _write_extract(fd, 2, "HELLO")
     workspace.set_status(info, "translating")
-    monkeypatch.setattr(service, "_translated_files", lambda _i: {})  # 번역할 칸이 하나도 없는 경우
+    monkeypatch.setattr(service._overview, "_translated_files", lambda _i: {})  # 번역할 칸이 하나도 없는 경우
     f = service.project_overview(info.dir)["groups"][0]["files"][0]
     assert f["translated"] is True
 
@@ -2510,8 +2510,8 @@ def test_review_service_rows_save_same_source_marks_and_conflict(qapp, tmp_path)
     # 엑셀·재번역으로 바탕 번역이 바뀐 칸: edit_conflict, 해결
     d = workspace.file_settings(fd)
     d["card_edits"]["2"]["이름"]["base"] = "옛 번역"
-    workspace._write(fd / "file.json", d)
-    service._clear_review_caches()
+    workspace.write_json(fd / "file.json", d)
+    service._review._clear_review_caches()
     r2 = next(x for x in service.review_rows(info.dir, [fd])["rows"] if x["page"] == 2 and x["region"] == "이름")
     assert r2["edit_conflict"] == {"app": "반가워", "now": "안녕"} and r2["ko"] == "안녕"
     r2 = service.resolve_review_conflict(fd, 2, "이름", "app")
@@ -2532,7 +2532,7 @@ def test_review_no_conflict_when_excel_already_has_app_edit_and_progress_follows
     info, fd = _translated_project(tmp_path)
     d = workspace.file_settings(fd)
     d["card_edits"] = {"2": {"이름": {"ko": "안녕", "base": "옛 번역"}}}  # 앱 고침 = 지금 번역
-    workspace._write(fd / "file.json", d)
+    workspace.write_json(fd / "file.json", d)
     r2 = next(x for x in service.review_rows(info.dir, [fd])["rows"] if x["page"] == 2 and x["region"] == "이름")
     assert r2["edit_conflict"] is None and r2["ko"] == "안녕"
     total = service.review_progress(info.dir)["total"]
@@ -2726,7 +2726,7 @@ def test_review_edit_conflict_buttons(qapp, tmp_path, monkeypatch):
     assert dlg.conflict.isHidden()
     for keep, want in (("now", None), ("app", "앱고침")):
         card_edits.set_text(fd, 1, "이름", "앱고침", "옛번역")  # 앱에서 고친 뒤 번역이 바뀐 칸
-        service._clear_review_caches()
+        service._review._clear_review_caches()
         dlg.load()
         dlg.status.setCurrentIndex(7)  # 엑셀과 앱이 다름
         assert dlg.view_ids and dlg.current_row()["edit_conflict"] == {"app": "앱고침", "now": "안녕"}

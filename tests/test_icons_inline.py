@@ -173,7 +173,7 @@ def test_icon_review_lists_rows_in_card_order_and_flags_issues(tmp_path, monkeyp
     for g in names:
         res.groups[g].update(suggest="coin", meaning="코인", ko="금화")
     res.groups[names[2]]["ko"] = ""  # 마지막에 나온 것만 이슈
-    icons._save_scan(work, res)
+    icons.save_scan(work, res)
     groups = service.icon_review(info.dir)["groups"]
     assert [g["group"] for g in groups] == names
     assert [g["where"][0]["page"] for g in groups] == [1, 2, 3]

@@ -120,7 +120,7 @@ def test_plan_without_claude_and_compose_uses_choice(tmp_path, monkeypatch):
     assert not calls  # 다시 열 때는 다시 추천하지 않는다
 
     service.save_font_choices(fd, {"이름": GAEGU}, {2: {"이름": SERIF}})
-    res = service._compose_with_cards(fd, {1: {"이름": {"ko": "카드 이름"}}, 2: {"이름": {"ko": "두번째"}}}, None, None)
+    res = service._translate_erase._compose_with_cards(fd, {1: {"이름": {"ko": "카드 이름"}}, 2: {"이름": {"ko": "두번째"}}}, None, None)
     assert res.state == "done"
     rep = json.loads((fd / "translated" / "report.json").read_text(encoding="utf-8"))
     used = {pd["page"]: pd["regions"]["이름"].get("font_file") for pd in rep["pages_detail"]}

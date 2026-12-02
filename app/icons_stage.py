@@ -132,7 +132,7 @@ def rescan_regions(info, work: Path, keys: set[tuple]):
         res.occurrences.extend(tres.occurrences)
         res.occurrences.sort(key=lambda o: (o.file, o.page))  # 카드 순서 (같은 쪽 안의 순서는 그대로)
         work.mkdir(parents=True, exist_ok=True)
-        _ic._save_scan(work, res)
+        _ic.save_scan(work, res)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return res

@@ -1301,7 +1301,7 @@ def replace_placeholders(text: str, mapping: dict[int, str]) -> str:
     return re.sub(r"[ 　]{2,}", " ", out) if any(v == "" for v in mapping.values()) else out
 
 
-def _extract_files(file_dir: Path, page: int) -> list[Path]:
+def extract_files(file_dir: Path, page: int) -> list[Path]:
     """그 쪽 추출 결과 파일들 (pages/가 실제로 읽히는 파일, 바깥 사본도 맞춰 둔다)."""
     base = Path(file_dir) / "extract"
     return [p for p in (base / "pages" / f"page-{page:03d}.json", base / f"page-{page:03d}.json") if p.exists()]
@@ -1373,7 +1373,7 @@ def apply_region(file_dir: Path, page: int, region: str, mapping: dict[int, str]
 def _apply_region_locked(file_dir: Path, page: int, region: str, mapping: dict[int, str],
                          strip: dict[int, dict] | None, note: str) -> str | None:
     got = None
-    for f in _extract_files(file_dir, page):
+    for f in extract_files(file_dir, page):
         rec = formats.read_page(f)
         r = rec["regions"].get(region)
         if not r or not isinstance(r.get("source"), str):
@@ -1542,7 +1542,7 @@ class ScanResult:
         return len(self.occurrences)
 
 
-def _occ_dir(info, f: str) -> Path:
+def occ_dir(info, f: str) -> Path:
     """찾은 자리의 파일 폴더. 데이터 폴더 기준 경로(게임 단위), 예전 결과는 프로젝트 기준."""
     from app.workspace import data_root
 
@@ -1806,7 +1806,7 @@ def scan(info, work: Path, only: set | None = None) -> ScanResult:
         finally:
             doc.close()
     _group(res)
-    _save_scan(work, res)
+    save_scan(work, res)
     return res
 
 
@@ -1900,7 +1900,7 @@ def _area(png: str) -> int:
     return int(a.shape[0] * a.shape[1])
 
 
-def _save_scan(work: Path, res: ScanResult) -> None:
+def save_scan(work: Path, res: ScanResult) -> None:
     data = {"occurrences": [o.__dict__ for o in res.occurrences], "groups": res.groups, "auto": res.auto}
     write_json(work / "scan.json", data)
 

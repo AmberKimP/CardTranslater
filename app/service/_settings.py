@@ -75,3 +75,16 @@ def data_dir() -> Path:
     from app import settings
 
     return settings.data_dir()
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "engine_status",
+    "get_settings",
+    "save_settings",
+    "DONE_SOUND_MIN_S",
+    "save_done_sound",
+    "done_sound_file",
+    "default_done_sound",
+    "data_dir",
+]

@@ -43,7 +43,7 @@ def test_missing_font_file_in_fonts_json(tmp_path):
     """fonts.json의 글꼴 파일이 없어졌으면(지웠거나 다른 PC의 경로) 영역 글꼴로 넣고 그 칸에 경고를 남긴다."""
     info, fd = _image_project(tmp_path)
     service.save_font_choices(fd, {"이름": "C:/nowhere/Gone.ttf"}, {})
-    res = service._compose_with_cards(fd, {1: {"이름": {"ko": "가나다"}}, 2: {"이름": {"ko": "라마"}}}, None, None)
+    res = service._translate_erase._compose_with_cards(fd, {1: {"이름": {"ko": "가나다"}}, 2: {"이름": {"ko": "라마"}}}, None, None)
     assert res.state == "done"
     rep = json.loads((fd / "translated" / "report.json").read_text(encoding="utf-8"))
     for pd in rep["pages_detail"]:
@@ -80,7 +80,7 @@ def test_attach_sheet_images_error_keeps_compose_done(tmp_path, monkeypatch):
         raise ValueError("원본 크기가 다름")
 
     monkeypatch.setattr(images, "compose_sheets", boom)
-    res = service._compose_with_cards(fd, {}, None, None)
+    res = service._translate_erase._compose_with_cards(fd, {}, None, None)
     assert res.state == "done" and not res.sheet_images
     assert "원본 크기가 다름" in res.sheet_error
     assert (fd / "translated" / "translated.pdf").exists()
@@ -95,7 +95,7 @@ def test_sheet_images_with_excluded_pages(tmp_path):
     service.save_region_template(g["dir"], {"regions": [
         {"name": "이름", "rect": {"x": 0.1, "y": 0.1, "w": 0.5, "h": 0.15}}]})
     assert service.erase(r.file_dir, "1-2").ok  # 3~6쪽은 뺀다
-    res = service._compose_with_cards(r.file_dir, {}, None, None)
+    res = service._translate_erase._compose_with_cards(r.file_dir, {}, None, None)
     assert res.state == "done" and res.sheet_error is None and len(res.sheet_images) == 1
     out = np.asarray(Image.open(res.sheet_images[0]).convert("RGB"))
     orig = np.asarray(Image.open(tmp_path / "in" / "s.png").convert("RGB"))

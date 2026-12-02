@@ -213,7 +213,7 @@ def test_suggested_name_of_other_group_counts_as_taken(named_project):
     work = info.game_dir / "work" / "icons"
     res = icons.load_scan(work)
     res.groups["gx"] = {"rep": "", "count": 1, "shape": "s-x", "suggest": "lily_2"}
-    icons._save_scan(work, res)
+    icons.save_scan(work, res)
     assert service.resolve_icon_name(info.dir, g, "lily") == {"name": "lily_3", "renamed": True, "same_as": ""}
 
 

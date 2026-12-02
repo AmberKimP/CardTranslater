@@ -86,7 +86,7 @@ def test_sentence_mode_plan_save_and_compose(tmp_path, monkeypatch):
     again = service.font_plans(info.dir)[0]["regions"][0]["cards"][0]["sentences"]
     assert [x["selected"] for x in again] == [None, GAEGU]  # 다시 열면 고른 것이 보인다
     cards = {p: {"이름": {"ko": t["이름"]}} for p, t in texts.items()}
-    assert service._compose_with_cards(fd, cards, None, None).state == "done"
+    assert service._translate_erase._compose_with_cards(fd, cards, None, None).state == "done"
     rep = json.loads((fd / "translated" / "report.json").read_text(encoding="utf-8"))
     r1 = rep["pages_detail"][0]["regions"]["이름"]
     assert r1["sentence_fonts"] == {"1": GAEGU} and r1["font_file"] == SANS
@@ -102,7 +102,7 @@ def test_cell_mode_ignores_sentence_choices(tmp_path, monkeypatch):
     reg = service.font_plans(info.dir)[0]["regions"][0]
     assert reg["font_mode"] == "cell" and reg["cards"][0]["sentences"] == []
     service.save_font_choices(fd, {"이름": SANS}, {}, {1: {"이름": {1: GAEGU}}})
-    service._compose_with_cards(fd, {1: {"이름": {"ko": "첫. 둘."}}}, None, None)
+    service._translate_erase._compose_with_cards(fd, {1: {"이름": {"ko": "첫. 둘."}}}, None, None)
     doc = pymupdf.open(fd / "translated" / "translated.pdf")
     assert not any("Gaegu" in f[3] for f in doc.get_page_fonts(0))
 
@@ -112,7 +112,7 @@ def test_missing_font_gets_status_shown_in_viewer(tmp_path):
 
     _info, fd = _image_project(tmp_path)
     service.save_font_choices(fd, {"이름": "C:/nowhere/Gone.ttf"}, {})
-    service._compose_with_cards(fd, {1: {"이름": {"ko": "가나다"}}}, None, None)
+    service._translate_erase._compose_with_cards(fd, {1: {"이름": {"ko": "가나다"}}}, None, None)
     pages = service.result_pages(fd / "translated")
     assert "글꼴 없음" in pages[0]["status"]
     from app.qt.results import ResultViewer
@@ -265,8 +265,8 @@ def test_sheet_combines_cards_from_moved_group(tmp_path):
     owner, members = service.sheet_family(other)
     assert owner == fd and {m.resolve() for m in members} == {fd.resolve(), other.resolve()}
     assert service.erase(fd, "1").ok and service.erase(other, "2").ok
-    service._compose_with_cards(fd, {1: {"이름": {"ko": "가나다"}}}, None, None)
-    res = service._compose_with_cards(other, {2: {"이름": {"ko": "라마바"}}}, None, None)
+    service._translate_erase._compose_with_cards(fd, {1: {"이름": {"ko": "가나다"}}}, None, None)
+    res = service._translate_erase._compose_with_cards(other, {2: {"이름": {"ko": "라마바"}}}, None, None)
     assert res.sheet_error is None and [p.name for p in res.sheet_images] == ["s.png"]
     a = Image.open(fd / "translated" / "images" / "s.png")  # 원래 그룹 결과에도 같은 시트를 다시 썼다
     b = Image.open(other / "translated" / "images" / "s.png")
@@ -415,7 +415,7 @@ def test_ref_fonts_saved_and_used_by_compose(tmp_path, monkeypatch):
     data = font_plan.load(fd)
     assert data["sentence_slots"] == {"이름": {"ref": [GAEGU, None, None], "page": 1}}
     cards = {1: {"이름": {"ko": "첫 문장. 둘째 문장."}}, 2: {"이름": {"ko": "하나뿐"}}}
-    assert service._compose_with_cards(fd, cards, None, None).state == "done"
+    assert service._translate_erase._compose_with_cards(fd, cards, None, None).state == "done"
     rep = json.loads((fd / "translated" / "report.json").read_text(encoding="utf-8"))
     assert rep["pages_detail"][0]["regions"]["이름"]["sentence_fonts"] == {"0": GAEGU}
     assert rep["pages_detail"][1]["regions"]["이름"]["sentence_fonts"] == {"0": GAEGU}  # 다른 카드에도

@@ -227,7 +227,7 @@ def test_image_sheet_layouts_old_project_recut(tmp_path):
     saved = service.image_sheet_layouts(r.file_dir)
     meta = workspace.file_settings(r.file_dir)
     del meta["from_images"]["sheets"]  # 예전 프로젝트: 가로×세로만 남아 있다
-    workspace._write(r.file_dir / "file.json", meta)
+    workspace.write_json(r.file_dir / "file.json", meta)
     assert service.image_sheet_layouts(r.file_dir) == saved
     assert service.image_sheet_layouts(tmp_path) == []  # 이미지로 넣지 않은 파일
 
@@ -240,7 +240,7 @@ def test_compose_writes_sheet_images_for_image_input(tmp_path):
     service.save_region_template(g["dir"], {"regions": [
         {"name": "이름", "rect": {"x": 0.1, "y": 0.1, "w": 0.5, "h": 0.15}}]})
     assert service.erase(r.file_dir, "1-6").ok
-    res = service._compose_with_cards(r.file_dir, {}, None, None)
+    res = service._translate_erase._compose_with_cards(r.file_dir, {}, None, None)
     assert res.state == "done" and res.sheet_error is None
     assert [p.name for p in res.sheet_images] == ["s.png"]
     assert res.sheet_images[0] == r.file_dir / "translated" / "images" / "s.png"
@@ -255,7 +255,7 @@ def _composed_image_file(tmp_path):
     service.save_region_template(g["dir"], {"regions": [
         {"name": "이름", "rect": {"x": 0.1, "y": 0.1, "w": 0.5, "h": 0.15}}]})
     assert service.erase(r.file_dir, "1-6").ok
-    assert service._compose_with_cards(r.file_dir, {}, None, None).state == "done"
+    assert service._translate_erase._compose_with_cards(r.file_dir, {}, None, None).state == "done"
     return r.file_dir
 
 
@@ -275,7 +275,7 @@ def test_import_edited_pdf_makes_sheet_images_and_survives_recompose(tmp_path):
     for b in lay["boxes"]:  # 모든 카드 자리가 고친 PDF의 색
         assert (arr[b[1] + 5:b[3] - 5, b[0] + 5:b[2] - 5] == (0, 0, 250)).all()
     assert Image.open(r.sheet_images[0]).size == Image.open(tmp_path / "in" / "s.png").size
-    service._compose_with_cards(fd, {}, None, None)  # 한글 넣기를 다시 해도
+    service._translate_erase._compose_with_cards(fd, {}, None, None)  # 한글 넣기를 다시 해도
     assert service.edited_sheet_images(fd) == r.sheet_images and (fd / "edited" / "edited.pdf").exists()
 
 

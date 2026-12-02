@@ -17,7 +17,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app.workspace import ProjectInfo, _read, _write, file_dirs, file_key
+from app.workspace import ProjectInfo, file_dirs, file_key, read_json, write_json
 
 CATEGORIES = ["카드 이름", "분류어·태그", "키워드·능력", "자원·토큰", "행동", "문구", "기타"]
 # '문구': 조사·어미가 붙은 긴 구절(예: すべての判定にボーナスがもらえる). 번역 때 권장 표현으로만 주고
@@ -385,7 +385,7 @@ def glossary_path(info: ProjectInfo) -> Path:
 
 def load_glossary(info: ProjectInfo) -> dict:
     p = glossary_path(info)
-    data = _read(p) if p.exists() else {"game": info.game, "version": 0, "terms": []}
+    data = read_json(p) if p.exists() else {"game": info.game, "version": 0, "terms": []}
     data["terms"] = [t for t in data.get("terms", []) if not is_icon_term(t.get("source", ""))]  # 예전에 들어간 아이콘
     return data
 
@@ -403,7 +403,7 @@ def confirm(info: ProjectInfo, terms: list[dict]) -> dict:
     data = {"game": info.game, "version": int(old.get("version", 0)) + 1,
             "confirmed_at": time.strftime("%Y-%m-%d %H:%M:%S"), "confirmed_in_project": info.name,
             "terms": terms}
-    _write(glossary_path(info), data)
+    write_json(glossary_path(info), data)
     return {"version": data["version"], "terms": len(terms), "changed": changed, "changed_detail": detail}
 
 

@@ -34,7 +34,7 @@ def _occ_region(info, o: Occurrence) -> tuple[Path, np.ndarray, str]:
     from app.extract import load_extracted
     from app.project import load_project
 
-    fd = _ic._occ_dir(info, o.file)
+    fd = _ic.occ_dir(info, o.file)
     proj = load_project(fd)
     reg = next(r for r in proj.template.regions_for(o.page) if r.name == o.region)
     with pymupdf.open(next((fd / "source").glob("*.pdf"))) as doc:
@@ -202,7 +202,7 @@ def set_manual_box(info, work: Path, occ_id: str, box: tuple[int, int, int, int]
     o = next(x for x in res.occurrences if x.id == occ_id)
     if o.named:
         open_named(info, res, o)
-        _ic._save_scan(work, res)
+        _ic.save_scan(work, res)
     _fd, img, _text = _occ_region(info, o)
     H, W = img.shape[:2]
     x0, y0, x1, y1 = (int(round(v)) for v in box)
@@ -257,7 +257,7 @@ def set_manual_box(info, work: Path, occ_id: str, box: tuple[int, int, int, int]
     elif gi.get("dict_how") in ("same", "legacy", "variant"):  # 예전 자리의 사전 이름은 새 그림과 맞지 않는다
         gi.pop("dict", None)
         gi.pop("dict_how", None)
-    _ic._save_scan(work, res)
+    _ic.save_scan(work, res)
     return {"group": g, "old": g, "old_gone": False, "new_group": not had_picture, "dict": match,
             "order_conflict": order_conflicts(res, o),
             "box": [x0, y0, x1, y1],
@@ -325,7 +325,7 @@ def swap_boxes(info, work: Path, a_id: str, b_id: str) -> dict:
                 gi[k] = v
             else:
                 gi.pop(k, None)
-    _ic._save_scan(work, res)
+    _ic.save_scan(work, res)
     return {"a": ra, "b": rb}
 
 
@@ -394,7 +394,7 @@ def recheck_boxed_numbers(info, work: Path) -> int:
         sep = text[hit[2]:t.start()] if hit[0] == "before" else text[t.end():hit[1]]
         new_src = _ic.strip_spans(text, [(hit[1], hit[2])])
         entry = {"index": o.ti, "name": o.named, "text": text[hit[1]:hit[2]], "side": hit[0], "sep": sep}
-        for f in _ic._extract_files(fd, o.page):
+        for f in _ic.extract_files(fd, o.page):
             rec = formats.read_page(f)
             r = rec["regions"].get(o.region)
             if not r or r.get("source") != text:
@@ -409,7 +409,7 @@ def recheck_boxed_numbers(info, work: Path) -> int:
                 r["note"] = " / ".join([x for x in (r.get("note") or "").split(" / ") if x] + [note])
             formats.write_page(f, rec)
             fixed += 1
-    _ic._save_scan(work, res)
+    _ic.save_scan(work, res)
     return fixed
 
 
@@ -419,7 +419,7 @@ def open_named(info, res: "ScanResult", o: "Occurrence") -> None:
     미리 채워진다 (dict_how="prev"). 토큰을 원문에서 찾지 못하면 ValueError."""
     from app.extract import load_extracted
 
-    fd = _ic._occ_dir(info, o.file)
+    fd = _ic.occ_dir(info, o.file)
     src = (load_extracted(fd).get(o.page, {}).get(o.region) or {}).get("source")
     src = src if isinstance(src, str) else ""
     toks = list(_ic.TOKEN_RE.finditer(src))
@@ -457,7 +457,7 @@ def _reopen_token(fd: Path, page: int, region: str, src: str, ti: int, note: str
     t = list(_ic.TOKEN_RE.finditer(src))[ti]
     name = t.group(1)
     rep = _ic.PLACEHOLDER
-    for f in _ic._extract_files(fd, page):
+    for f in _ic.extract_files(fd, page):
         rec = formats.read_page(f)
         r = (rec.get("regions") or {}).get(region)
         if r is None or r.get("source") != src:
@@ -492,7 +492,7 @@ def set_not_icon(info, work: Path, occ_id: str) -> dict:
         gi["not_icon"] = True
         gi.pop("by_keep", None)  # 사람이 다시 정함: 원본 그대로를 꺼도 되돌리지 않는다 (원본 그대로가 부르면 다시 붙인다)
         res.groups[old] = gi
-        _ic._save_scan(work, res)
+        _ic.save_scan(work, res)
         return {"group": old, "old": old, "old_gone": False, "new_group": False}
     gi["count"] -= 1
     if gi.get("rep") == o.id:
@@ -502,7 +502,7 @@ def set_not_icon(info, work: Path, occ_id: str) -> dict:
     g = f"g{max(nums, default=0) + 1:02d}"
     res.groups[g] = {"rep": o.id if o.png else "", "count": 1, "not_icon": True}
     o.group = g
-    _ic._save_scan(work, res)
+    _ic.save_scan(work, res)
     return {"group": g, "old": old, "old_gone": False, "new_group": True}
 
 
@@ -574,7 +574,7 @@ def run_partners(info, work: Path, occ_id: str) -> dict:
 
     res = _ic.load_scan(Path(work))
     o = next(x for x in res.occurrences if x.id == occ_id)
-    src = (load_extracted(_ic._occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}).get("source")
+    src = (load_extracted(_ic.occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}).get("source")
     run = next((r for r in placeholder_runs(src if isinstance(src, str) else "") if o.index in r), [])
     out = {"boxed": [], "unfound": [], "boxed_line": [], "other_line": []}
     for x in res.occurrences:
@@ -607,7 +607,7 @@ def reopen_icon(info, work: Path, anchor_occ: str, ti: int) -> dict:
     mine = cell_occurrences(res, a, src).get(ti)
     if mine is not None and mine.named:  # 그 토큰의 자리가 이미 있다 (2A의 한 줄): 그 자리를 연다
         open_named(info, res, mine)
-        _ic._save_scan(work, res)
+        _ic.save_scan(work, res)
         return {"occ": mine.id, "group": mine.group}
     t = toks[ti]
     name = t.group(1)
@@ -660,7 +660,7 @@ def reopen_icon(info, work: Path, anchor_occ: str, ti: int) -> dict:
         res.groups[o.group]["shape"] = _ic.shape_of_row(res, o, _ic.shape_pair(_ic.load_png(Path(o.png))))
     pos = max((res.occurrences.index(x) for x in same), default=len(res.occurrences) - 1)
     res.occurrences.insert(pos + 1, o)
-    _ic._save_scan(work, res)
+    _ic.save_scan(work, res)
     return {"occ": oid, "group": o.group}
 
 
@@ -694,7 +694,7 @@ def restore_icon(info, work: Path, occ_id: str) -> dict:
             o.group = f"위치 못 찾음 {o.id}"
             gi = res.groups.setdefault(o.group, {"rep": "", "count": 1})
             gi.pop("not_icon", None)
-    _ic._save_scan(work, res)
+    _ic.save_scan(work, res)
     return {"group": o.group}
 
 
@@ -709,7 +709,7 @@ def absorb_into(info, work: Path, host_id: str, occ_ids: list[str]) -> list[str]
     res = _ic.load_scan(work)
     for g in groups:
         res.groups[g]["absorbed"] = host_id
-    _ic._save_scan(work, res)
+    _ic.save_scan(work, res)
     return groups
 
 
@@ -775,7 +775,7 @@ def split_icon(info, work: Path, occ_id: str, part_box) -> dict:
     if o.named:  # 이름이 있는 아이콘: 먼저 [[?]]로 연다 (둘 다 새로 이름을 정한다)
         open_named(info, res, o)
     # 원문: 그 [[?]] 뒤에 [[?]] 하나 더
-    fd = _ic._occ_dir(info, o.file)
+    fd = _ic.occ_dir(info, o.file)
     src = (load_extracted(fd).get(o.page, {}).get(o.region) or {}).get("source")
     if not isinstance(src, str):
         raise ValueError("이 칸의 원문을 찾지 못했습니다")
@@ -790,7 +790,7 @@ def split_icon(info, work: Path, occ_id: str, part_box) -> dict:
         new_id, o.file, o.file_key, o.page, o.region, new_idx, new_src.replace("\n", " / "),
         group=g, line=line, order=order, reason="카드 보기에서 나눈 자리", unique=o.unique, ti=new_ti))
     res.groups[g] = {"rep": "", "count": 1}
-    _ic._save_scan(work, res)
+    _ic.save_scan(work, res)
     r1 = set_manual_box(info, work, o.id, a)  # 두 자리 모두 그 상자로 다시 잘라 같은 모양끼리 다시 묶는다
     r2 = set_manual_box(info, work, new_id, b)
     return {"first": o.id, "second": new_id, "groups": [r1["group"], r2["group"]]}
@@ -800,13 +800,13 @@ def _insert_token(info, res: "ScanResult", cell_occ: "Occurrence", src: str, at:
                   spaced: bool = False) -> tuple[str, int, int]:
     """그 칸 원문 src의 글자 위치 at에 [[?]]를 넣어 추출 결과 파일에 쓰고, 같은 칸 자리들의 순번(index·ti·줄·순서)과
     icon_numbers 순번을 맞춘다 (res만 고침, 저장은 부른 쪽이). 돌려줌 (새 원문, 새 토큰의 ti, 새 [[?]]의 index)."""
-    fd = _ic._occ_dir(info, cell_occ.file)
+    fd = _ic.occ_dir(info, cell_occ.file)
     toks = list(_ic.TOKEN_RE.finditer(src))
     ph_old = [ti for ti, t in enumerate(toks) if t.group(1) == "?"]
     new_ti = sum(1 for t in toks if t.start() < at)
     new_idx = sum(1 for t in toks if t.group(1) == "?" and t.start() < at)
     new_src = src[:at] + (spaced_placeholder(src, at) if spaced else _ic.PLACEHOLDER) + src[at:]
-    for f in _ic._extract_files(fd, cell_occ.page):
+    for f in _ic.extract_files(fd, cell_occ.page):
         rec = formats.read_page(f)
         r = (rec.get("regions") or {}).get(cell_occ.region)
         if r is not None and r.get("source") == src:
@@ -1036,7 +1036,7 @@ def _add_icon_at(info, work: Path, res: "ScanResult", a: "Occurrence", box) -> d
         new_id, a.file, a.file_key, a.page, a.region, new_idx, new_src.replace("\n", " / "),
         group=g, line=line, order=order, reason="카드 보기에서 새로 넣은 자리", unique=a.unique, ti=new_ti, added=True))
     res.groups[g] = {"rep": "", "count": 1}
-    _ic._save_scan(work, res)
+    _ic.save_scan(work, res)
     r = set_manual_box(info, work, new_id, (x0, y0, x1, y1))
     return {"occ": new_id, "group": r["group"], "line": line, "order": order, "dict": r.get("dict", "")}
 

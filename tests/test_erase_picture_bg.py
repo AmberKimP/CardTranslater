@@ -20,11 +20,11 @@ def _write(img, text, org, scale=0.9, color=(30, 30, 30), thick=2):
     cv2.putText(img, text, org, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thick, cv2.LINE_AA)
 
 
-def test_picture_text_mask_finds_dark_text_line():
+def test_stroke_text_mask_finds_dark_text_line():
     img = _picture()
     _write(img, "ABCDEFGH KLMN", (30, 70))
     box = (10, 30, 350, 100)
-    tm = erase.picture_text_mask(img, box)
+    tm = erase.stroke_text_mask(img, box)
     assert tm is not None
     ys, xs = np.nonzero(tm.core)
     # 글자 줄 자리(y 46~71, x 30~244)에서 찾는다: 첫 글자부터 끝 글자까지
@@ -33,16 +33,16 @@ def test_picture_text_mask_finds_dark_text_line():
     assert tm.mask.sum() >= tm.core.sum()
 
 
-def test_picture_text_mask_none_without_text():
-    assert erase.picture_text_mask(_picture(), (10, 30, 350, 100)) is None
+def test_stroke_text_mask_none_without_text():
+    assert erase.stroke_text_mask(_picture(), (10, 30, 350, 100)) is None
 
 
-def test_fill_picture_keeps_pixels_outside_mask():
+def test_stroke_fill_keeps_pixels_outside_mask():
     img = _picture()
     _write(img, "ABCDEFGH", (30, 70))
     mask = np.zeros(img.shape[:2], bool)
     mask[45:80, 25:200] = True
-    out = erase.fill_picture(img, mask, seed=3)
+    out = erase.stroke_fill(img, mask, seed=3)
     assert np.array_equal(out[~mask], img[~mask])
     # 채운 자리는 둘레 그림 밝기에 가깝다 (검은 글자가 남지 않는다)
     assert erase.luminance(out)[mask].mean() > 150

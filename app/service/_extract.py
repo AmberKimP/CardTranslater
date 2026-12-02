@@ -312,7 +312,7 @@ def suggest_missing_names(info, work: Path, res, *, engine: str = "claude-code",
         icons.suggest_names(target, client, ICON_SUGGEST_MODEL, work / "suggest")
         for g in want:  # 물어봄 (모델이 이름을 주지 않았어도 창을 열 때마다 또 묻지 않게)
             res.groups[g]["suggest_tried"] = True
-        icons._save_scan(work, res)  # 받은 제안부터 남긴다 (아래 겹침 확인이 실패해도 제안은 쓴다)
+        icons.save_scan(work, res)  # 받은 제안부터 남긴다 (아래 겹침 확인이 실패해도 제안은 쓴다)
         # 제안이 사전 이름(crown 등)과 겹치면: 그림이 같을 때만 그 아이콘, 다르면 crown_2. 모양마다 한 줄만 보고
         # 같은 모양 줄에 그대로 옮긴다 (줄마다 보면 그림 비교가 줄 수의 제곱만큼 든다)
         done_shape: dict[str, str] = {}
@@ -332,7 +332,7 @@ def suggest_missing_names(info, work: Path, res, *, engine: str = "claude-code",
                 icons.resolve_suggested_name(info, res, g)
             except Exception:  # noqa: BLE001 - 그 줄만 겹침 확인 없이 둔다
                 continue
-        icons._save_scan(work, res)
+        icons.save_scan(work, res)
     except (Paused, CardError, NotAvailable, Exception) as e:  # noqa: BLE001 - 제안 없이도 검증은 할 수 있다
         return f"이름 제안을 받지 못함: {getattr(e, 'reason', e)}"
     return ""
@@ -365,3 +365,26 @@ def import_icons(project_dir: Path | str, xlsx: Path | str) -> IconImportResult:
     return IconImportResult("confirmed", r.added, r.reused, r.replaced, r.removed,
                             changed_cells=[{"file_dir": fd, "page": pg, "region": rg} for fd, pg, rg in r.changed_cells],
                             notes=r.notes)
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "ExtractResult",
+    "EXTRACT_MODES",
+    "extract",
+    "learn_tag_colors",
+    "evaluate_extract",
+    "list_games",
+    "new_project",
+    "list_groups",
+    "back_to_extracting",
+    "add_files",
+    "ProjectExtractResult",
+    "scoped_file_dirs",
+    "extract_project",
+    "IconScanResult",
+    "ICON_SUGGEST_MODEL",
+    "find_icons",
+    "IconImportResult",
+    "import_icons",
+]

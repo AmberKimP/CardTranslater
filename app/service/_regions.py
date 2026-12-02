@@ -253,3 +253,17 @@ def align_rect(rect: dict, t: dict | None, inverse: bool = False) -> dict:
     r = RatioRect(float(rect["x"]), float(rect["y"]), float(rect["w"]), float(rect["h"]))
     o = _inv(r, t) if inverse else _fwd(r, t, clip=False)
     return {"x": o.x, "y": o.y, "w": o.w, "h": o.h}
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "load_region_template",
+    "validate_region_template",
+    "save_region_template",
+    "AlignResult",
+    "align_group",
+    "align_info",
+    "nudge_alignment",
+    "reset_alignment",
+    "align_rect",
+]

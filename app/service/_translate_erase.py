@@ -679,28 +679,9 @@ def import_edited_pdf(file_dir: Path | str, pdf: Path | str, progress: _base.Pro
 
 def _compose_with_cards(fd: Path, cards: dict, progress, cancel) -> _erase_compose.ComposeResult:
     """번역 카드(dict)로 바로 한글 넣기 (엑셀 없이)."""
-    from app.typeset_compose import run_compose
-
     project = load_project(fd)
-    final_dir, run_dir = _erase_compose._output_dirs(project.root, "translated", "compose", False, Path("test_runs"))
-    try:
-        run_dir, code = run_compose(project.root, fd / "cleared", None, run_dir, cards=cards,
-                                    translation_source="초벌 번역 (translate/cache.json)", out_name="translated.pdf",
-                                    progress=progress or _base._noop, cancel=cancel,
-                                    reuse_dir=_erase_compose._reuse_dir(final_dir, fd / "cleared"))
-        rep = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
-        if code:
-            _erase_compose._discard(run_dir, final_dir)
-            return _erase_compose.ComposeResult("failed", final_dir, status_summary=rep["status_summary"],
-                                 error="원본 또는 지운 PDF 해시가 바뀌었습니다")
-    except BaseException:
-        _erase_compose._discard(run_dir, final_dir)
-        raise
-    _erase_compose._commit(run_dir, final_dir)
-    res = _erase_compose.ComposeResult("done", final_dir, status_summary=rep["status_summary"],
-                        reused_pages=rep.get("reused_pages", []), composed_pages=rep.get("composed_pages", []))
-    _attach_sheet_images(fd, final_dir, res, progress or _base._noop)
-    return res
+    return _erase_compose._compose_into_final(project, fd / "cleared", cards, "초벌 번역 (translate/cache.json)",
+                                              progress, cancel)
 
 
 def erase_icon_boxes(regions: dict | None, page_rect, template_regions) -> dict[str, list]:
@@ -747,3 +728,38 @@ def _out_of_order(items: list, pos: dict, tol: float = 2.0) -> set:
             if (ab[1] >= bbx[3] - tol) if a[0] != b[0] else (ab[0] >= bbx[2] - tol):
                 bad |= {(na, ka), (nb, kb)}
     return bad
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "TRANSLATE_MODELS",
+    "translate_project",
+    "game_dir",
+    "review_xlsx_for",
+    "export_project_excel",
+    "cards_from_translation",
+    "ProjectStepResult",
+    "erase_project",
+    "erase_sig",
+    "KEEP_ORIGINAL",
+    "erase_sources",
+    "icon_only_regions",
+    "set_keep_original",
+    "set_keep_paragraphs",
+    "erase_keep_lines",
+    "stale_erased_pages",
+    "files_needing_erase",
+    "stale_erase_files",
+    "erase_paused",
+    "set_erase_paused",
+    "set_card_limit",
+    "compose_project",
+    "image_sheet_layouts",
+    "sheet_family",
+    "EDITED_DIR",
+    "EDITED_PDF",
+    "EditedImportResult",
+    "can_import_edited",
+    "edited_sheet_images",
+    "import_edited_pdf",
+]

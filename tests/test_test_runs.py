@@ -62,7 +62,7 @@ def test_pick_hard_cards_counts_and_distinct(tmp_path):
         (3, "글자 가장 긴 카드 (30자)"), (5, "아이콘 가장 많은 카드 (2개)"), (4, "아이콘 가장 많은 카드 (1개)")]
     assert picks[0]["file_key"] == workspace.file_key(fd) and Path(picks[0]["file_dir"]) == fd
     assert all(p["page"] != 6 for p in picks)
-    assert service._source_counts("<b>가나</b> [[coin]]\n다<c1>라</c1>") == (4, 1)
+    assert service._test_runs._source_counts("<b>가나</b> [[coin]]\n다<c1>라</c1>") == (4, 1)
 
 
 def test_pick_hard_cards_falls_back_to_fewer(tmp_path):
@@ -95,10 +95,10 @@ def test_parse_test_pages_respects_card_limit(tmp_path):
 def test_test_file_dir_handles_both_separators_and_stays_in_files(tmp_path):
     _info, fd = _group_project(tmp_path)
     gdir = fd.parent.parent
-    assert service._test_file_dir(gdir, "카드/cards") == fd
-    assert service._test_file_dir(gdir, "카드\\cards") == fd
-    assert service._test_file_dir(gdir, "..") is None and service._test_file_dir(gdir, "") is None
-    assert service._test_file_dir(gdir, "카드/..") is None
+    assert service._test_runs._test_file_dir(gdir, "카드/cards") == fd
+    assert service._test_runs._test_file_dir(gdir, "카드\\cards") == fd
+    assert service._test_runs._test_file_dir(gdir, "..") is None and service._test_runs._test_file_dir(gdir, "") is None
+    assert service._test_runs._test_file_dir(gdir, "카드/..") is None
 
 
 def test_failed_or_cancelled_selection_removes_its_folders(tmp_path, monkeypatch):
@@ -147,9 +147,9 @@ def test_history_keeps_five_and_deletes_only_under_test_runs(tmp_path, monkeypat
     outside = tmp_path / "elsewhere"
     gdir = tmp_path / "group"
     first = _entry(tmp_path, 0, outside)  # 시험 폴더 밖: 밀려나도 지우지 않는다
-    service._record_test(gdir, first)
+    service._test_runs._record_test(gdir, first)
     entries = [_entry(tmp_path, i, runs) for i in range(1, 7)]
-    ids = [service._record_test(gdir, e)["id"] for e in entries]
+    ids = [service._test_runs._record_test(gdir, e)["id"] for e in entries]
     hist = service.test_history(gdir)
     assert [e["id"] for e in hist] == ids[::-1][:5] and len(set(ids)) == 6  # 새것부터 5개, id는 서로 다름
     assert hist[0]["label"] == "앞 6장" and hist[0]["at"]
@@ -158,7 +158,7 @@ def test_history_keeps_five_and_deletes_only_under_test_runs(tmp_path, monkeypat
     assert not (runs / "1-compose").exists() and not (runs / "1-erase").exists()  # 밀려난 시험 폴더는 지움
     assert (runs / "2-compose").exists()
     # test_runs 폴더 자체나 그 바깥은 지우지 않는다
-    assert service._remove_test_dir(runs) is False and service._remove_test_dir(outside / "0-compose") is False
+    assert service._test_runs._remove_test_dir(runs) is False and service._test_runs._remove_test_dir(outside / "0-compose") is False
     assert runs.is_dir() and (outside / "0-compose").is_dir()
 
 
@@ -166,8 +166,8 @@ def test_history_drops_missing_and_broken_file(tmp_path):
     import shutil
 
     gdir = tmp_path / "g"
-    a = service._record_test(gdir, _entry(tmp_path, 1, tmp_path / "r"))
-    b = service._record_test(gdir, _entry(tmp_path, 2, tmp_path / "r"))
+    a = service._test_runs._record_test(gdir, _entry(tmp_path, 1, tmp_path / "r"))
+    b = service._test_runs._record_test(gdir, _entry(tmp_path, 2, tmp_path / "r"))
     shutil.rmtree(a["runs"][0]["compose_dir"])
     assert [e["id"] for e in service.test_history(gdir)] == [b["id"]]
     (gdir / service.TEST_HISTORY_FILE).write_text("{깨짐", encoding="utf-8")
@@ -193,9 +193,9 @@ def test_compare_tests_pairs_common_cards_with_align_status(tmp_path):
     key = workspace.file_key(fd)
     ra = _fake_run(tmp_path / "runs", "a", {1: ["넘침"], 2: []})
     rb = _fake_run(tmp_path / "runs", "b", {2: ["글자 축소"], 3: []})
-    a = service._record_test(gdir, {"label": "앞 2장", "cards": [{"file_key": key, "page": 1}, {"file_key": key, "page": 2}],
+    a = service._test_runs._record_test(gdir, {"label": "앞 2장", "cards": [{"file_key": key, "page": 1}, {"file_key": key, "page": 2}],
                                     "runs": [{"file_key": key, "compose_dir": str(ra), "erase_dir": ""}], "summary": {}})
-    b = service._record_test(gdir, {"label": "쪽 2-3", "cards": [{"file_key": key, "page": 2}, {"file_key": key, "page": 3}],
+    b = service._test_runs._record_test(gdir, {"label": "쪽 2-3", "cards": [{"file_key": key, "page": 2}, {"file_key": key, "page": 3}],
                                     "runs": [{"file_key": key, "compose_dir": str(rb), "erase_dir": ""}], "summary": {}})
     (fd / "align.json").write_text(json.dumps({"pages": {"2": {"status": "check"}}}), encoding="utf-8")
     rows = service.compare_tests(gdir, a["id"], b["id"])
@@ -264,7 +264,7 @@ def test_test_dialogs_smoke(qapp, tmp_path, monkeypatch):
     ra = _fake_run(tmp_path / "runs", "a", {1: ["넘침"]})
     rb = _fake_run(tmp_path / "runs", "b", {1: []})
     for d, lab in ((ra, "앞 1장"), (rb, "쪽 1")):
-        service._record_test(gdir, {"label": lab, "cards": [{"file_key": "카드/cards", "page": 1}],
+        service._test_runs._record_test(gdir, {"label": lab, "cards": [{"file_key": "카드/cards", "page": 1}],
                                     "runs": [{"file_key": "카드/cards", "compose_dir": str(d), "erase_dir": ""}],
                                     "summary": {"넘침": 1} if d == ra else {}})
     called = []

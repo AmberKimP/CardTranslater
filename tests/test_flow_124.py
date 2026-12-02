@@ -170,8 +170,8 @@ def _r9a_project(tmp_path, monkeypatch):
 
     info, fd = _project_with_mode(tmp_path, "sentence")
     cards = {1: {"이름": {"ko": "첫째 줄이다.\n둘째 줄이다.\n셋째 줄."}}, 2: {"이름": {"ko": "하나뿐"}}}
-    assert service._compose_with_cards(fd, cards, None, None).state == "done"
-    monkeypatch.setattr(service, "_translation_cards", lambda _fd: cards)
+    assert service._translate_erase._compose_with_cards(fd, cards, None, None).state == "done"
+    monkeypatch.setattr(service._review, "_translation_cards", lambda _fd: cards)
     return info, fd, cards
 
 
@@ -214,7 +214,7 @@ def test_saved_korean_breaks_reach_compose_and_never_leak(tmp_path, monkeypatch)
         return real(page, src_page, meta, card, *a, **k)
 
     monkeypatch.setattr(typeset_compose, "compose_page", spy)
-    assert service._compose_with_cards(fd, cards, None, None).state == "done"
+    assert service._translate_erase._compose_with_cards(fd, cards, None, None).state == "done"
     first = next(v for v in seen.values() if "첫째" in v["ko"])
     assert "[====]" not in first["ko"] and first["paragraph_breaks"] == [1]
     # 원문 칸에는 줄 수가 같을 때만 같은 나눔 (이 견본은 원문이 없거나 줄 수가 달라 그대로)

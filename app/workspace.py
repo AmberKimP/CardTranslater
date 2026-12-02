@@ -44,16 +44,13 @@ def _safe(name: str) -> str:
     return n
 
 
-def _read(p: Path) -> dict:
+def read_json(p: Path) -> dict:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
 # 추출 결과(쪽 파일) 읽고-고치고-쓰기를 한 번에: ② 원문 확인에서 뒤에서 다시 읽는 스레드와 화면이 같은 쪽 파일을
 # 고칠 때 한쪽 고침이 사라지지 않게 (_update_cell·save_source·apply_region 등이 잡는다. 같은 스레드는 다시 잡아도 됨)
 EXTRACT_LOCK = threading.RLock()
-
-
-_write = write_json  # 예전 이름 (여러 모듈이 workspace._write로 부른다)
 
 
 # project.json 읽고-고치고-쓰기를 한 번에 (열 때 형식 고쳐 쓰기와 상태 바꾸기가 서로의 고침을 지우지 않게)
@@ -90,9 +87,9 @@ def list_games(root: Path = DEFAULT_ROOT) -> list[dict]:
     for g in sorted(d.iterdir()) if d.exists() else []:
         if not (g / "game.json").exists():
             continue
-        info = _read(g / "game.json")
+        info = read_json(g / "game.json")
         gl = g / "glossary.json"
-        terms = len(_read(gl).get("terms", [])) if gl.exists() else 0
+        terms = len(read_json(gl).get("terms", [])) if gl.exists() else 0
         projects = [p["name"] for p in list_projects(root) if p["game"] == info["name"]]
         files = {"glossary_review": (g / "용어집_검증.xlsx").exists(), "icon_review": (g / "아이콘_검증.xlsx").exists(),
                  "translation_review": (g / "번역_검수.xlsx").exists()}
@@ -126,12 +123,12 @@ def create_project(name: str, game: str, source_language: str = "ja",
     gdir = game_dir(game, root)
     new_game = not (gdir / "game.json").exists()
     if new_game:
-        _write(gdir / "game.json", {"name": game.strip(), "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+        write_json(gdir / "game.json", {"name": game.strip(), "created": time.strftime("%Y-%m-%d %H:%M:%S"),
                                     "source_language": source_language})
-    gname = _read(gdir / "game.json")["name"]
+    gname = read_json(gdir / "game.json")["name"]
     pd = projects_dir(root)
     for f in (pd.glob("*/project.json") if pd.exists() else []):  # 같은 게임 안에 같은 이름은 안 된다
-        d = _read(f)  # 형식 번호와 상관없이 이름만 본다
+        d = read_json(f)  # 형식 번호와 상관없이 이름만 본다
         if d.get("game") == gname and d.get("name", "").strip() == name.strip():
             raise FileExistsError(str(f.parent))
     pdir = pd / _safe(name)
@@ -141,7 +138,7 @@ def create_project(name: str, game: str, source_language: str = "ja",
         while pdir.exists():
             pdir = pd / _safe(f"{name} ({gname}) {n}")
             n += 1
-    write_project_json(pdir, {formats.KEY: formats.PROJECT, "name": name.strip(), "game": _read(gdir / "game.json")["name"],
+    write_project_json(pdir, {formats.KEY: formats.PROJECT, "name": name.strip(), "game": read_json(gdir / "game.json")["name"],
                                    "status": "extracting", "source_language": source_language,
                                    "created": time.strftime("%Y-%m-%d %H:%M:%S")})
     return load_project_info(pdir), new_game
@@ -152,7 +149,7 @@ def load_project_info(project_dir: Path | str) -> ProjectInfo:
     f = d / "project.json"
     if not f.exists():
         raise FileNotFoundError(f"{d}는 게임에 속한 프로젝트가 아닙니다 (project.json 없음). new-project로 만드세요")
-    raw = _read(f)
+    raw = read_json(f)
     before = raw.get(formats.KEY)
     data = formats.migrate_project(raw, f)
     if before != data[formats.KEY] and str(f) not in _UPGRADE_FAILED:
@@ -167,7 +164,7 @@ def _upgrade_project_json(f: Path) -> None:
     """잠근 뒤 다시 읽어 그때도 옛 형식이면 고쳐 쓴다. 폴더를 새로 만들지 않는다 (지우는 중인 프로젝트를 되살리지 않게)."""
     with PROJECT_LOCK:
         try:
-            raw = _read(f)
+            raw = read_json(f)
             if raw.get(formats.KEY) == formats.PROJECT:
                 return
             formats.write_project(f, formats.migrate_project(raw, f), mkdir=False)
@@ -197,7 +194,7 @@ def game_projects(info: ProjectInfo) -> list[ProjectInfo]:
     pd = info.dir.parent
     for d in sorted(pd.iterdir()) if pd.exists() else []:
         f = d / "project.json"
-        if f.exists() and _read(f).get("game") == info.game:
+        if f.exists() and read_json(f).get("game") == info.game:
             out.append(load_project_info(d))
     if not any(p.dir == info.dir for p in out):
         out.append(info)
@@ -246,7 +243,7 @@ def list_projects(root: Path = DEFAULT_ROOT) -> list[dict]:
     d = projects_dir(root)
     for p in sorted(d.iterdir()) if d.exists() else []:
         if (p / "project.json").exists():
-            data = _read(p / "project.json")  # 새 버전 파일도 목록에는 보인다 (여는 것은 load_project_info가 막음)
+            data = read_json(p / "project.json")  # 새 버전 파일도 목록에는 보인다 (여는 것은 load_project_info가 막음)
             status = data.get("status")
             n = data.get(formats.KEY, 0)
             if not isinstance(n, int) or isinstance(n, bool) or n > formats.PROJECT:  # 모르는 형식: 열 수 없음
@@ -267,9 +264,9 @@ def list_groups(info: ProjectInfo) -> list[dict]:
         if not (g / "group.json").exists():
             continue
         regions = g / "regions.json"
-        n_regions = len(_read(regions).get("regions", [])) if regions.exists() else 0
+        n_regions = len(read_json(regions).get("regions", [])) if regions.exists() else 0
         files = [f.name for f in sorted((g / "files").iterdir())] if (g / "files").exists() else []
-        out.append({"name": _read(g / "group.json")["name"], "dir": g, "files": files, "regions": n_regions})
+        out.append({"name": read_json(g / "group.json")["name"], "dir": g, "files": files, "regions": n_regions})
     return out
 
 
@@ -283,7 +280,7 @@ def group_names(gdir: Path) -> set[str]:
     names = {g.name}
     f = g / "group.json"
     if f.exists():
-        names |= set(_read(f).get("old_names") or [])
+        names |= set(read_json(f).get("old_names") or [])
     return names
 
 
@@ -300,7 +297,7 @@ def rename_group(info: ProjectInfo, old: str, new: str) -> Path:
     same_folder = src.name.casefold() == dst.name.casefold()  # 대소문자만 바뀜 (Windows는 같은 폴더로 본다)
     if not same_folder and dst.exists():
         raise ValueError(f"같은 이름의 그룹이 이미 있습니다: {new}")
-    data = _read(src / "group.json")
+    data = read_json(src / "group.json")
     old_display = data.get("name") or src.name
     olds = [n for n in (data.get("old_names") or []) if n != dst.name]
     if src.name != dst.name and src.name not in olds:
@@ -315,7 +312,7 @@ def rename_group(info: ProjectInfo, old: str, new: str) -> Path:
             tmp.rename(dst)
         else:
             src.rename(dst)
-    _write(dst / "group.json", data)
+    write_json(dst / "group.json", data)
     # 다른 그룹 파일이 이 그룹을 이름으로 가리키는 연결(쪽을 다른 그룹으로 옮긴 것)도 새 이름으로
     for fj in groups_dir(info).glob("*/files/*/file.json"):
         fdata = formats.read_file(fj)
@@ -343,7 +340,7 @@ def add_files(info: ProjectInfo, files: list[Path | str], group: str, *, new_gro
     if not new_group and not exists:
         raise KeyError(f"그룹이 없습니다: {group}")
     if new_group:
-        _write(gdir / "group.json", {"name": group.strip(), "created": time.strftime("%Y-%m-%d %H:%M:%S")})
+        write_json(gdir / "group.json", {"name": group.strip(), "created": time.strftime("%Y-%m-%d %H:%M:%S")})
     if regions_from:
         shutil.copyfile(regions_from, gdir / "regions.json")
     added, skipped = [], []
@@ -375,7 +372,7 @@ def move_pages_to_group(file_dir: Path, pages: list[int], group: str, *, new_gro
     n = page_count(src_dir)
     if not pages or any(not 1 <= p <= n for p in pages):
         raise ValueError(f"쪽을 1~{n} 안에서 고르세요")
-    src_group = _read(src_dir.parent.parent / "group.json")["name"]
+    src_group = read_json(src_dir.parent.parent / "group.json")["name"]
     if group == src_group:
         raise ValueError("지금 그룹과 같은 그룹입니다")
     pdf = sorted((src_dir / "source").glob("*.pdf"))[0]

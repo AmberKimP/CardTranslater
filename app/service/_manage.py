@@ -108,7 +108,7 @@ def delete_game(game: Path | str, root: Path | None = None, with_projects: bool 
     if g.is_dir() and (g / "game.json").exists():
         gdir = g.resolve()
         root = gdir.parent.parent
-        name = workspace._read(gdir / "game.json").get("name", gdir.name)
+        name = workspace.read_json(gdir / "game.json").get("name", gdir.name)
     else:
         name = str(game)
         gdir = workspace.game_dir(name, root).resolve()
@@ -537,7 +537,7 @@ def recut_file(file_dir: Path | str, check: RecutCheck | None = None) -> ImageAd
     info = workspace.project_of(fd)
     if info is None or fd.parent.name != "files":
         raise ValueError(f"그룹 안의 파일 폴더가 아닙니다: {fd}")
-    group = workspace._read(fd.parents[1] / "group.json")["name"]
+    group = workspace.read_json(fd.parents[1] / "group.json")["name"]
     settings = workspace.file_settings(fd)
     fi, imgs, pdf = _recut_sources(fd)
     with tempfile.TemporaryDirectory(prefix="recut-") as td:
@@ -594,3 +594,40 @@ def recut_file(file_dir: Path | str, check: RecutCheck | None = None) -> ImageAd
     applog.log.info("다시 자르기: %s (예전 파일: %s, 카드 %d -> %d, 최대 %dpx)", workspace.file_key(res.file_dir),
                     trashed, chk.cards_before, chk.cards_after, chk.moved_px)
     return res
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "self_check",
+    "license_text",
+    "release_notes",
+    "delete_project",
+    "delete_game",
+    "RESET_WHAT",
+    "reset_files",
+    "rename_group",
+    "delete_group",
+    "delete_file",
+    "api_key_info",
+    "set_api_key",
+    "clear_api_key",
+    "claude_login_status",
+    "launch_claude_login",
+    "install_claude_code",
+    "start_logging",
+    "log_folder",
+    "log_job_time",
+    "timing_report",
+    "export_logs",
+    "set_engine",
+    "ImageAddResult",
+    "image_preview",
+    "image_display",
+    "card_reading_order",
+    "pdf_page_count",
+    "pdf_sheet_images",
+    "add_images",
+    "RecutCheck",
+    "recut_check",
+    "recut_file",
+]

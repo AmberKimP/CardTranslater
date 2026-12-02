@@ -135,7 +135,7 @@ def _stroke_lines(hat: np.ndarray, box: tuple[int, int, int, int]) -> tuple[np.n
     return keep, glyph, total_w, allowed
 
 
-def picture_text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndarray | None = None,
+def stroke_text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndarray | None = None,
                       texture: float = 0.0):
     """그림 배경 위 글자를 획 모양으로 찾는다. 믿을 만한 글자 줄이 없으면 None.
 
@@ -219,7 +219,7 @@ def grow_halo(img: np.ndarray, mask: np.ndarray, protect: np.ndarray | None = No
     return out
 
 
-def fill_picture(img: np.ndarray, mask: np.ndarray, seed: int = 0) -> np.ndarray:
+def stroke_fill(img: np.ndarray, mask: np.ndarray, seed: int = 0) -> np.ndarray:
     """그림 배경의 글자 자리(mask)를 채운다. mask 밖 픽셀은 그대로 둔다.
 
     TELEA 인페인팅만 쓰면 빽빽한 글자 줄에서 줄무늬 얼룩이 생긴다. 그래서 인페인팅 결과(그림의 선·색 경계를 이어 줌)를

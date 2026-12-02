@@ -392,3 +392,23 @@ def last_project() -> Path | None:
 
     p = settings.load().last_project
     return Path(p) if p and (Path(p) / "project.json").exists() else None
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "TestRunsResult",
+    "test_run_cards",
+    "test_run_selection",
+    "TestRunResult",
+    "test_run",
+    "TEST_HISTORY_FILE",
+    "TEST_HISTORY_KEEP",
+    "ALIGN_CHECK",
+    "pick_hard_cards",
+    "parse_test_pages",
+    "test_history",
+    "rerun_test",
+    "compare_tests",
+    "remember_project",
+    "last_project",
+]

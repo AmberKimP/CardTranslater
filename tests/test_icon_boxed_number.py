@@ -51,7 +51,7 @@ def test_boxed_number_finds_the_token_digit():
 
 def test_boxed_flag_survives_scan_save_and_load(tmp_path):
     o = Occurrence("o1", "f", "k", 1, "본문", 0, "", manual=True, number={"text": "2", "side": "before", "boxed": True})
-    icons._save_scan(tmp_path, icons.ScanResult(occurrences=[o]))
+    icons.save_scan(tmp_path, icons.ScanResult(occurrences=[o]))
     back = icons.load_scan(tmp_path).occurrences[0]
     assert back.number == {"text": "2", "side": "before", "boxed": True} and back.num_in_image
 
@@ -105,7 +105,7 @@ def test_moving_a_box_far_away_drops_the_old_name_suggestion(tmp_path):
     res = icons.load_scan(work)
     o = res.occurrences[0]
     res.groups[o.group].update(suggest="coin_3", meaning="코인", ko="코인")
-    icons._save_scan(work, res)
+    icons.save_scan(work, res)
     service.set_icon_box(info.dir, o.id, o.box)  # 같은 자리: 제안은 그대로
     gi = icons.load_scan(work).groups[icons.load_scan(work).occurrences[0].group]
     assert gi.get("suggest") == "coin_3"

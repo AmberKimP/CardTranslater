@@ -55,7 +55,7 @@ def test_parallel_erase_and_compose_match_single_process(tmp_path):
     from app.typeset_compose import run_compose
 
     service.erase_project(info.dir)  # 한글 넣기는 지운 결과(cleared/)가 있어야 한다
-    cards = service._translation_cards(fd)
+    cards = service._review._translation_cards(fd)
     d1, _ = run_compose(fd, fd / "cleared", None, tmp_path / "c1", cards=cards, workers=1)
     d2, _ = run_compose(fd, fd / "cleared", None, tmp_path / "c2", cards=cards, workers=2)
     assert _pixels(d1 / "composed.pdf") == _pixels(d2 / "composed.pdf")

@@ -83,7 +83,7 @@ def test_icon_entries_carry_number_in_picture_for_unnamed_rows(monkeypatch):
     class Info:
         pass
 
-    monkeypatch.setattr(icons, "_occ_dir", lambda info, f: f)
+    monkeypatch.setattr(icons, "occ_dir", lambda info, f: f)
     out = sc._icon_entries(Info(), res, {})
     (e,) = next(iter(out.values()))
     assert e["state"] == "unnamed" and e["num_image"] == {"text": "5", "side": "before"} and e["strip"] is None
@@ -125,7 +125,7 @@ def test_same_shape_row_with_a_name_is_copied_not_asked(monkeypatch, tmp_path):
         "g2": {"rep": "o2", "shape": "s1"},  # 새 줄, 모양 같음 -> 옮겨 적기
         "g3": {"rep": "o3", "shape": "s9"},  # 새 줄, 모양 다름 -> 묻는다
     })
-    monkeypatch.setattr(icons, "_save_scan", lambda work, r: None)
+    monkeypatch.setattr(icons, "save_scan", lambda work, r: None)
     got = []
     monkeypatch.setattr(_extract, "suggest_missing_names",
                         lambda info, work, r, engine="", client=None, groups=None: got.append(groups) or "")
@@ -152,7 +152,7 @@ def test_suggest_missing_names_asks_only_given_groups_and_marks_them(monkeypatch
 
     monkeypatch.setattr(icons, "suggest_names", fake_suggest)
     monkeypatch.setattr(icons, "resolve_suggested_name", lambda info, r, g: "")
-    monkeypatch.setattr(icons, "_save_scan", lambda work, r: None)
+    monkeypatch.setattr(icons, "save_scan", lambda work, r: None)
     note = _extract.suggest_missing_names(object(), tmp_path, res, client=object(), groups={"g1"})
     assert note == "" and asked == [["g1"]]
     assert res.groups["g1"]["suggest"] == "coin_crate" and res.groups["g1"]["suggest_tried"]
@@ -339,7 +339,7 @@ def test_fill_variants_prefills_unnamed_numbered_rows(monkeypatch, tmp_path):
     monkeypatch.setattr(icons_cells, "load_png", lambda p: None)
     monkeypatch.setattr(icons, "shape_pair", lambda a: "A")
     monkeypatch.setattr(icons, "same_icon", lambda a, b: 0.95)
-    monkeypatch.setattr(icons, "_save_scan", lambda work, r: None)
+    monkeypatch.setattr(icons, "save_scan", lambda work, r: None)
     assert sc._fill_variants(object(), tmp_path, res) == 1
     assert res.groups["g1"]["dict"] == "5_coinup" and res.groups["g1"]["dict_how"] == "variant"
     assert "dict" not in res.groups["g2"] and "dict" not in res.groups["g3"]

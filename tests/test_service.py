@@ -140,7 +140,7 @@ def test_erase_and_compose_log_page_times_and_problem_cells(tmp_path, caplog):
     assert meta["timing"]["erase_s"] >= 0 and "verify_s" in meta["timing"]
     assert any("[시간] 글자 지우기" in m and "쪽 2" in m for m in caplog.messages)
     caplog.clear()
-    res = service._compose_with_cards(proj, {1: {"이름": {"ko": "아주 긴 번역 " * 40}}, 2: {"이름": {"ko": "짧음"}}},
+    res = service._translate_erase._compose_with_cards(proj, {1: {"이름": {"ko": "아주 긴 번역 " * 40}}, 2: {"이름": {"ko": "짧음"}}},
                                       None, None)
     assert res.state == "done"
     rep = _json.loads((proj / "translated" / "report.json").read_text(encoding="utf-8"))

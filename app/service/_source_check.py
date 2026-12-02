@@ -99,7 +99,7 @@ def rescan_card_icons(project_dir: Path | str, cards: list[tuple]) -> int:
         return 0
     want = {(_norm(fd), int(p)) for fd, p in cards}
     keys = {(o.file, o.page, o.region) for o in res.occurrences
-            if (_norm(icons._occ_dir(info, o.file)), o.page) in want}
+            if (_norm(icons.occ_dir(info, o.file)), o.page) in want}
     if keys:
         icons_stage.rescan_regions(info, work, keys)
     return len(keys)
@@ -147,7 +147,7 @@ def _fill_variants(info, work, res) -> int:
             gi["dict"], gi["dict_how"] = v, "variant"
             n += 1
     if n:
-        icons._save_scan(work, res)
+        icons.save_scan(work, res)
     return n
 
 
@@ -193,7 +193,7 @@ def _suggest_unasked(info, work, res, engine: str | None, client=None) -> str:
         return ""
     left = _copy_same_shape(res, groups)
     if left != groups:
-        icons._save_scan(work, res)
+        icons.save_scan(work, res)
     groups = left
     if not groups:
         return ""
@@ -272,7 +272,7 @@ def _icon_entries(info, res, dic: dict) -> dict[tuple, list[dict]]:
         if e.get("file"):
             p = icons.icons_dir(info) / e["file"]
             dimg = str(p) if p.exists() else None
-        out.setdefault((_norm(icons._occ_dir(info, o.file)), o.page, o.region), []).append({
+        out.setdefault((_norm(icons.occ_dir(info, o.file)), o.page, o.region), []).append({
             "occ": o.id, "group": g, "name": name, "named": o.named, "shape": gi.get("shape", ""),
             "ko": str(st.get("ko") or e.get("ko") or gi.get("ko") or ""),
             "meaning": str(st.get("meaning") or e.get("meaning") or gi.get("meaning") or ""),
@@ -311,7 +311,7 @@ def _set_members(info, res) -> dict[tuple, list[dict]]:
         if not (gi.get("auto") and gi.get("absorbed")):
             continue
         for o in (x for x in res.occurrences if x.group == g):
-            out.setdefault((_norm(icons._occ_dir(info, o.file)), o.page, o.region), []).append(
+            out.setdefault((_norm(icons.occ_dir(info, o.file)), o.page, o.region), []).append(
                 {"index": o.index, "host_group": group_of.get(gi["absorbed"], "")})
     return out
 
@@ -613,7 +613,7 @@ def stage_icon_names(project_dir: Path | str, entries: list[dict]) -> None:
         return
     for e in entries:
         icons_stage.stage(res, e["group"], None if e.get("clear") else e)
-    icons._save_scan(work, res)
+    icons.save_scan(work, res)
 
 
 def _rows_for(info, res, dic: dict, keys: set[tuple]) -> list[dict]:
@@ -761,3 +761,24 @@ def erase_game_files(project_dir: Path | str, files: list, *, progress=None, can
             out.state, out.reason = r.state, r.reason
     return out
 
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "STATUS_ORDER",
+    "REGION_STATUS_LABEL",
+    "check_files",
+    "ensure_icon_scan",
+    "rescan_icons",
+    "region_status",
+    "preview_source",
+    "strip_icon_numbers",
+    "source_check_rows",
+    "icon_kinds",
+    "stage_icon_names",
+    "resolve_icon_name",
+    "confirm_regions",
+    "source_fix_count",
+    "erase_game_files",
+    "rescan_card_icons",
+    "card_region_rects",
+]

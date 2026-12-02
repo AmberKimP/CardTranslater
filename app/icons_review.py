@@ -380,7 +380,7 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
 
     for o in res.occurrences:
         if o.named and decision.get(o.group, o.named) != o.named:
-            src = (load_extracted(_ic._occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}).get("source")
+            src = (load_extracted(_ic.occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}).get("source")
             toks = list(_ic.TOKEN_RE.finditer(src if isinstance(src, str) else ""))
             if not (0 <= o.ti < len(toks)) or toks[o.ti].group(1) != o.named:
                 out.blocking.append(f"{o.group}: 원문에서 [[{o.named}]]을 찾지 못했습니다 "
@@ -396,7 +396,7 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
             except ValueError as e:
                 out.blocking.append(f"{o.group}: {e}")
     if out.blocking:
-        _ic._save_scan(work, res)
+        _ic.save_scan(work, res)
         return out
     # 원문 바꾸기 (칸마다 한 번에)
     # 옆 숫자는 아이콘 이름으로 정했고 상자를 손으로 잡지 않았고 사전 그림의 숫자와 같을 때만 원문에서 뺀다
@@ -430,15 +430,15 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
         if partial:
             from app.extract import load_extracted as _le
 
-            v = (_le(_ic._occ_dir(info, f)).get(page, {}).get(region) or {}).get("source")
+            v = (_le(_ic.occ_dir(info, f)).get(page, {}).get(region) or {}).get("source")
             old_src[(f, page, region)] = v if isinstance(v, str) else ""
-        new = _ic.apply_region(_ic._occ_dir(info, f), page, region, mapping, strips.get((f, page, region)))
+        new = _ic.apply_region(_ic.occ_dir(info, f), page, region, mapping, strips.get((f, page, region)))
         if partial and new is not None:
             new_src[(f, page, region)] = new
         out.removed += sum(1 for v in mapping.values() if v == "")
         out.replaced += sum(1 for v in mapping.values() if v)
     for (f, page, region), whys in changed.items():
-        fd = _ic._occ_dir(info, f)
+        fd = _ic.occ_dir(info, f)
         mark_icon_changed(fd, page, region, sorted(set(whys)))
         out.changed_cells.append((fd, page, region))
     # 확정한 아이콘의 자리(손으로 잡은 상자 포함)를 칸에 남긴다: ②를 다시 열어 찾을 때 그 자리를 그대로 쓴다
@@ -453,10 +453,10 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
             continue
         boxes.setdefault((o.file, o.page, o.region), []).append((o.line, o.order, name, o.box))
     for (f, page, region), items in boxes.items():
-        save_icon_boxes(_ic._occ_dir(info, f), page, region, items)
+        save_icon_boxes(_ic.occ_dir(info, f), page, region, items)
     if partial:
         _settle_partial(res, decision, per_region, old_src, new_src)
-        _ic._save_scan(work, res)
+        _ic.save_scan(work, res)
         return out
     shutil.rmtree(work, ignore_errors=True)
     return out
@@ -521,7 +521,7 @@ def save_icon_boxes(file_dir: Path, page: int, region: str, items: list[tuple]) 
         k = seen.get(name, 0)
         seen[name] = k + 1
         entries.append({"name": name, "k": k, "box": [round(float(v), 1) for v in box]})
-    for f in _ic._extract_files(file_dir, page):
+    for f in _ic.extract_files(file_dir, page):
         rec = formats.read_page(f)
         r = rec["regions"].get(region)
         if not r or not isinstance(r.get("source"), str):
@@ -538,7 +538,7 @@ ICON_CHANGED_NOTE = "② 원문 확인에서 아이콘 자리가 바뀜"
 def mark_icon_changed(file_dir: Path, page: int, region: str, whys: list[str]) -> None:
     """아이콘 자리가 바뀐 칸을 ‘확인 필요’로 표시한다 (② 원문 확인이 그 칸을 보여 주고, 다시 읽어 비교하게).
     사람이 원문 확인에서 저장하면 풀린다."""
-    for f in _ic._extract_files(file_dir, page):
+    for f in _ic.extract_files(file_dir, page):
         rec = formats.read_page(f)
         r = rec["regions"].get(region)
         if not r or not isinstance(r.get("source"), str):

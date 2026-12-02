@@ -67,3 +67,22 @@ def test_project_status_labels_are_korean():
 
 def test_region_status_labels_cover_status_order():
     assert set(service.STATUS_ORDER) == set(service.REGION_STATUS_LABEL)
+
+
+def test_submodules_export_only_public_names_that_exist():
+    """하위 모듈의 __all__: `_` 이름 없음, 모두 실제로 있음, 패키지 이름과 같은 객체 (1.43.0)."""
+    for mod in service._SUBMODULES:
+        assert mod.__all__, mod.__name__
+        for name in mod.__all__:
+            assert not name.startswith("_"), (mod.__name__, name)
+            assert getattr(service, name) is getattr(mod, name), (mod.__name__, name)
+
+
+def test_service_has_no_private_reexports():
+    """app.service에 보이는 `_` 이름은 하위 모듈과 패키지 자체의 도구뿐이다 (시험은 하위 모듈을 직접 부른다)."""
+    import types
+
+    allowed = {"_gather", "_ServiceModule", "_MISSING", "_SUBMODULES"}
+    extra = [n for n, v in vars(service).items()
+             if n.startswith("_") and not n.startswith("__") and n not in allowed and not isinstance(v, types.ModuleType)]
+    assert not extra, extra

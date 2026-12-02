@@ -189,7 +189,7 @@ def test_upgrade_on_open_does_not_recreate_deleted_project(tmp_path, monkeypatch
     data = _read(f)
     data.pop("format")
     f.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    real = workspace._read
+    real = workspace.read_json
 
     def read_then_delete(p):
         out = real(p)
@@ -197,7 +197,7 @@ def test_upgrade_on_open_does_not_recreate_deleted_project(tmp_path, monkeypatch
             shutil.rmtree(info.dir)  # 읽은 직후 다른 스레드가 프로젝트를 지움
         return out
 
-    monkeypatch.setattr(workspace, "_read", read_then_delete)
+    monkeypatch.setattr(workspace, "read_json", read_then_delete)
     workspace.load_project_info(info.dir)  # 오류 없이 읽고
     assert not info.dir.exists()  # 폴더를 되살리지 않는다
 

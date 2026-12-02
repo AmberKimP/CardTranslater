@@ -186,7 +186,7 @@ def test_recheck_boxed_numbers_version_migration(tmp_path, monkeypatch):
     res = types.SimpleNamespace(occurrences=[old, cur])
     seen, saved = [], []
     monkeypatch.setattr(icons, "load_scan", lambda work: res)
-    monkeypatch.setattr(icons, "_save_scan", lambda work, r: saved.append(r))
+    monkeypatch.setattr(icons, "save_scan", lambda work, r: saved.append(r))
     monkeypatch.setattr(icons_place, "_occ_region", lambda info, o: seen.append(o.id) or (tmp_path, np.zeros((5, 5, 3)), ""))
     monkeypatch.setattr(icons_place, "_boxed_number", lambda *a: None)
     assert icons_place.recheck_boxed_numbers(None, tmp_path) == 0

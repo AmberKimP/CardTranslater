@@ -584,3 +584,20 @@ def apply_term_changes(project_dir: Path | str, picks: list[dict], changes: list
     _review._clear_review_caches()
     font_plan._raw_cache.clear()
     return res
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "GlossaryReviewResult",
+    "GLOSSARY_MODEL",
+    "finish_extraction",
+    "GlossaryConfirmResult",
+    "import_glossary",
+    "glossary_review_rows",
+    "glossary_example_places",
+    "save_glossary_rows",
+    "confirm_glossary_rows",
+    "term_change_candidates",
+    "TermApplyResult",
+    "apply_term_changes",
+]

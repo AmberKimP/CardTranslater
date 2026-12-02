@@ -461,7 +461,7 @@ def test_saving_box_suggests_a_name(qapp, tmp_path, monkeypatch):
         work = info.game_dir / "work" / "icons"
         res = icons.load_scan(work)
         res.groups[group].update(suggest="lily", ko="백합")
-        icons._save_scan(work, res)
+        icons.save_scan(work, res)
         return {"suggest": "lily", "meaning": "", "ko": "백합"}
     monkeypatch.setattr(service, "suggest_icon_name", fake_suggest)
     monkeypatch.setattr(card_viewer.worker, "run_with_dialog",

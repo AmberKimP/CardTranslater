@@ -8,3 +8,13 @@ from app.progress import Cancelled, CancelToken, ProgressEvent, ProgressFn  # no
 from app.progress import noop as _noop  # noqa: F401
 
 SCHEMA = "cardtranslater.erase-page/2"  # 2: 원본 이미지 유지 + patches
+
+
+# app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+__all__ = [
+    "SCHEMA",
+    "ProgressEvent",
+    "ProgressFn",
+    "Cancelled",
+    "CancelToken",
+]

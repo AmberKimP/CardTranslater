@@ -88,7 +88,7 @@ def test_keep_original_needs_read_cell_and_leaves_review(tmp_path):
     with pytest.raises((ValueError, FileNotFoundError)):
         service.set_keep_original(proj, 2, "이름", True)
     _write_sources(proj, {1: "HELLO WORLD", 2: "AB CD"})
-    before = {(r["page"], r["region"]) for r in service._review_file_rows(proj)}
+    before = {(r["page"], r["region"]) for r in service._review._review_file_rows(proj)}
     service.set_keep_original(proj, 2, "이름", True)
-    after = {(r["page"], r["region"]) for r in service._review_file_rows(proj)}
+    after = {(r["page"], r["region"]) for r in service._review._review_file_rows(proj)}
     assert (2, "이름") in before and (2, "이름") not in after and (1, "이름") in after
