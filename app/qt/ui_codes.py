@@ -6,6 +6,8 @@
 - Ctrl+D: 디버깅 모드. 버튼 글자 대신 버튼 코드를 보이고, 버튼을 누르면 코드만 복사하고 동작은 하지 않는다.
   다시 Ctrl+D를 누르면 원래대로.
 
+- 버튼 클릭 기록: 같은 필터가 누른 버튼을 로그에 ``[UI]`` 한 줄로 남긴다 (ui_log).
+
 각 창은 고치지 않는다: 앱 전체 이벤트 필터 하나가 창이 뜰 때 제목을 붙이고 버튼을 바꾼다.
 """
 from __future__ import annotations
@@ -96,6 +98,9 @@ class UiCodes(QObject):
         super().__init__(app)
         self.debug = False
         self._busy = False
+        from app.qt.ui_log import UiLog
+
+        self.clicks = UiLog(self)  # 버튼 클릭 기록 ([UI] 줄)
         app.installEventFilter(self)
 
     # ---- 창 번호
@@ -189,6 +194,8 @@ class UiCodes(QObject):
             return True
         if self.debug and t == QEvent.Type.Shortcut:
             return True  # 단축키(QShortcut·QAction·Alt+글자)로 동작이 실행되지 않게 (단축키 객체는 위젯이 아니다)
+        if not self.debug and t in _LOG_TYPES and getattr(self, "clicks", None) is not None:
+            self.clicks.on_event(obj, ev, t)  # 디버깅 모드에서는 눌러도 동작하지 않으므로 적지 않는다
         if not isinstance(obj, QWidget):
             return False
         if t in (QEvent.Type.Show, QEvent.Type.WindowTitleChange):
@@ -211,6 +218,10 @@ class UiCodes(QObject):
             if isinstance(fw, QAbstractButton) or ev.key() != Qt.Key.Key_Space:
                 return True  # 디버깅 중에는 Enter·Space로도 버튼이 눌리지 않게
         return False
+
+
+_LOG_TYPES = frozenset((QEvent.Type.Polish, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                        QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Shortcut))
 
 
 def install(app: QApplication) -> UiCodes:

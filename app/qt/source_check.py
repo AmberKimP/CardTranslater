@@ -685,6 +685,7 @@ class SourceCheckDialog(QDialog):
 
     def _view_button(self, c: dict) -> QWidget:
         btn = QPushButton("카드 보기")
+        btn.setObjectName("row.card_viewer")  # 클릭 기록 이름 (ui_log): 줄마다 같은 이름
         btn.setToolTip("이 카드를 크게 보며 영역·아이콘을 고칩니다")
         btn.setStyleSheet("QPushButton { padding: 2px 10px; min-height: 18px; }")
         btn.clicked.connect(lambda _c=False, key=c["key"]: self._open_card(key))
@@ -903,11 +904,13 @@ class SourceCheckDialog(QDialog):
             scale.setSingleStep(0.05)
             scale.setToolTip("한글 글자 높이 대비 아이콘 높이")
             not_icon = QCheckBox()
+            not_icon.setObjectName("dict.not_icon")  # 클릭 기록 이름 (ui_log)
             uses = QWidget()
             ul = QHBoxLayout(uses)
             ul.setContentsMargins(8, 0, 4, 0)
             ul_label = QLabel()
             show = QPushButton("곳 보기")
+            show.setObjectName("dict.show_places")  # 클릭 기록 이름 (ui_log)
             show.setStyleSheet("QPushButton { padding: 2px 10px; min-height: 18px; }")
             show.clicked.connect(lambda _c=False, g=tuple(k["groups"]), nm=k: self.show_groups(set(g), nm))
             ul.addWidget(ul_label)

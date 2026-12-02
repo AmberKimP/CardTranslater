@@ -15,6 +15,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QThreadPool, Signal
 from PySide6.QtWidgets import QProgressDialog
+from shiboken6 import isValid
 
 from app import service
 from app.qt import worker
@@ -25,12 +26,16 @@ _CURRENT: "BackgroundEraser | None" = None  # 지금 프로젝트 화면의 뒤�
 
 
 def current() -> "BackgroundEraser | None":
+    """지금 뒤에서 지우기. 그 화면이 이미 지워졌으면(Qt 객체가 삭제됨) None."""
+    global _CURRENT
+    if _CURRENT is not None and not isValid(_CURRENT):
+        _CURRENT = None
     return _CURRENT
 
 
 def run_exclusive(parent, title: str, job: worker.Job, on_done, on_failed=None) -> None:
     """cleared/를 다루는 화면 작업: 뒤에서 지우기를 멈추고 그 스레드가 끝나기를 기다린 뒤 돌리고, 끝나면(취소 포함) 놓아 준다."""
-    bg = _CURRENT
+    bg = current()
     if bg is None:
         worker.run_with_dialog(parent, title, job, on_done, on_failed)
         return

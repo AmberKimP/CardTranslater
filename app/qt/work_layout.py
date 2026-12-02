@@ -110,6 +110,7 @@ class NavBox:
         self.grid.setVerticalSpacing(4)
         for i, (kind, text, tip, keys) in enumerate(spec):
             b = QPushButton(text)
+            b.setObjectName(f"nav.{kind}")  # 클릭 기록 이름 (ui_log)
             b.setToolTip(tip + (f" ({keys})" if keys else ""))
             b.setAutoDefault(False)
             b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)  # 왼쪽 칸을 넓히지 않게

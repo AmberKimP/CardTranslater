@@ -392,6 +392,9 @@ class IconPlaceView(QWidget):
             return
         if self.new and (self.new[2] - self.new[0] < 4 or self.new[3] - self.new[1] < 4):
             self.new = None  # 너무 작음
+        if self.new is not None:  # 상자를 다 그리거나 옮김: 아이콘 하나 고리(그림 → 저장)의 첫 구간
+            from app.qt import ui_log
+            ui_log.write(self, "cv.box", "drag", e.globalPosition().toPoint())
         self.update()
         self.box_moved.emit()
         self.drawn.emit()
