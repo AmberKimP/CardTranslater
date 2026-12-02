@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import html as _html
+import logging
 import os
 from pathlib import Path
 from typing import Callable
@@ -29,6 +30,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 
 from app import service
 from app.qt import worker
+from app.qt.card_nav import NO_TARGET, CardNav  # noqa: F401 (NO_TARGET: 예전처럼 여기서도)
+from app.qt import card_nav
+from app.qt.card_nav import nk as _nk
 from app.qt.dialogs import (PRIMARY_QSS, ask_choice, file_label, fit_to_screen, hint_bar, page_title, set_hint,
                             show_error, show_problem)
 from app.qt.icon_place import IconPlaceView, busy
@@ -53,16 +57,9 @@ ICON_MIN_W = 190  # 띠가 좁으면 칸을 이만큼까지 좁혀 한 줄에 2�
 ICON_STRIP_CARDS = 4  # 아이콘 띠는 아이콘 4칸이 보이는 높이 (더 많으면 띠 안에서 스크롤, 적으면 빈칸)
 PREV_CONFIRM_TEXT, NEXT_CONFIRM_TEXT, CONFIRM_ONLY_TEXT = "◀◀ 확정 → 이전 문제", "이 영역 확정 → 다음 문제", "이 영역 확정"
 NAV_HINT = "Alt+←/→ 영역 · Alt+Shift+←/→ 문제 카드"
-NO_TARGET = {"prev": "다른 영역이 없습니다", "next": "다른 영역이 없습니다",
-             "next_card": "다음 카드가 없습니다", "prev_card_bad": "앞쪽에 문제 카드가 없습니다",
-             "next_card_bad": "뒤쪽에 문제 카드가 없습니다"}
 SENTENCE_TEXT, SENTENCE_UNDO_TEXT ="이 문장만 원본 그대로", "이 문장 원본 그대로 · 되돌리기"  # 카드 보기·아이콘 자리 잡기와 같은 말
 
-
-def _nk(key) -> tuple:
-    """영역·카드 열쇠를 비교하기 좋게 (경로 표기 차이를 없앤다)."""
-    key = tuple(key)
-    return (os.path.normcase(os.path.abspath(str(key[0]))),) + key[1:]
+log = logging.getLogger("cardtranslater.card_viewer")
 
 
 def _dot(color: str, size: int = 12) -> QIcon:
@@ -206,6 +203,12 @@ class CardViewer(QDialog):
     changed = Signal()
     confirmed = Signal(dict)
 
+    # 목록은 self.nav(CardNav)가 갖는다. 예전 이름으로도 읽고 쓸 수 있게 둔다
+    cards = property(lambda self: self.nav.cards, lambda self, v: setattr(self.nav, "cards", v))
+    flat = property(lambda self: self.nav.flat, lambda self, v: setattr(self.nav, "flat", v))
+    _by_key = property(lambda self: self.nav.by_key, lambda self, v: setattr(self.nav, "by_key", v))
+    _reading = property(lambda self: self.nav.reading, lambda self, v: setattr(self.nav, "reading", v))
+
     def __init__(self, project_dir: Path, rows_fn: Callable[[], list[dict]], start: tuple, parent=None,
                  engine: str | None = None, reading_fn: Callable[[], set] | None = None,
                  all_done_fn: Callable[[], bool] | None = None):
@@ -223,10 +226,7 @@ class CardViewer(QDialog):
         self._loading = False
         self._card_cache: dict[tuple, dict] = {}
         self._known: list[str] = []
-        self.cards: list[dict] = []
-        self.flat: list[tuple[dict, dict]] = []
-        self._by_key: dict = {}
-        self._reading: set = set()
+        self.nav = CardNav()  # 카드·영역 목록과 이동 (Qt 없음)
         self.key: tuple | None = None
         self._entries: list[dict] = []
         self._cur_occ: str | None = None
@@ -693,18 +693,16 @@ class CardViewer(QDialog):
         except Exception as e:  # noqa: BLE001
             # 뒤에서 다시 읽는 스레드가 추출 결과 파일을 바꿔 쓰는 순간에 읽으면 잠깐 실패할 수 있다: 목록을 비우면 ‘보여 줄
             # 영역이 없습니다’가 떠 창을 다시 열어야 했다 (8쪽). 예전 목록을 그대로 두고 조금 뒤 다시 읽는다
-            import logging
-
             logging.getLogger("cardtranslater.ui").warning("카드 보기 목록을 읽지 못함 (예전 목록 유지)", exc_info=True)
             if not self.cards:
                 self._flash(f"목록을 읽지 못했습니다: {e}", "warn")
             QTimer.singleShot(1500, self, self._retry_fetch)
             return
-        self.flat = [(c, r) for c in self.cards for r in c["regions"]]
-        self._by_key = {_nk(r["key"]): (c, r) for c, r in self.flat}
+        self.nav.set_rows(self.cards)
         try:
             self._reading = {_nk(k) for k in (self.reading_fn() if self.reading_fn else set())}
         except Exception:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             self._reading = set()
 
     def _retry_fetch(self) -> None:
@@ -721,33 +719,19 @@ class CardViewer(QDialog):
 
     @staticmethod
     def is_problem(r: dict) -> bool:
-        # 확정 전만으로는 문제가 아니다. 추측한 아이콘 이름은 region_status가 ‘볼 것’으로 만든다 (원문 확인 목록과 같은 기준)
-        return r["status"] in ("fix", "check")
+        return card_nav.is_problem(r)  # CardNav와 같은 기준 (시험은 card_nav.is_problem을 바꿔 끼운다)
 
     def _eff_status(self, r: dict) -> str:
-        return "reading" if _nk(r["key"]) in self._reading else r["status"]
+        return self.nav.eff_status(r)
 
     def _initial_key(self, start: tuple) -> tuple | None:
-        fd, page = start[0], start[1]
-        card = next((c for c in self.cards if _nk(c["key"]) == _nk((fd, page))), None)
-        if card is None:
-            return self.flat[0][1]["key"] if self.flat else None
-        if len(start) > 2:
-            r = next((r for r in card["regions"] if r["region"] == start[2]), None)
-            if r is not None:
-                return r["key"]
-        r = next((r for r in card["regions"] if self.is_problem(r)), None) or card["regions"][0]
-        return r["key"]
+        return self.nav.initial_key(start)
 
     def _region(self) -> dict | None:
-        if self.key is None:
-            return None
-        hit = self._by_key.get(_nk(self.key))
-        return hit[1] if hit else None
+        return self.nav.region(self.key)
 
     def _card(self) -> dict | None:
-        hit = self._by_key.get(_nk(self.key)) if self.key is not None else None
-        return hit[0] if hit else None
+        return self.nav.card(self.key)
 
     def _dirty(self) -> bool:
         return self.key is not None and self.edit.toPlainText() != self._orig_text
@@ -798,6 +782,7 @@ class CardViewer(QDialog):
         try:
             return list(service.known_icon_names(fd))
         except Exception:  # noqa: BLE001 - 자동 완성만 못 한다
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             return []
 
     def _fill_header(self, reg: dict) -> None:
@@ -828,7 +813,7 @@ class CardViewer(QDialog):
                     png, _sz = service.page_image(card["file_dir"], card["page"], dpi=60)
                     info["pm"].loadFromData(png, "PNG")
             except Exception:  # noqa: BLE001 - 카드 그림은 보조
-                pass
+                log.debug("카드 보기: 넘어간 오류", exc_info=True)
             self._card_cache[k] = info
         return self._card_cache[k]
 
@@ -909,6 +894,7 @@ class CardViewer(QDialog):
             try:
                 self._place = service.icon_place(self.project_dir, e["occ"])
             except Exception:  # noqa: BLE001 - 찾기 결과가 없으면 영역 그림만
+                log.debug("카드 보기: 넘어간 오류", exc_info=True)
                 self._place = {}
         if self._place:
             pm.loadFromData(self._place["png"], "PNG")
@@ -929,14 +915,17 @@ class CardViewer(QDialog):
             try:  # 아이콘 자리를 잡는 그림과 같은 좌표 (빈 영역에 ‘아이콘 추가’할 때 감싼 상자를 그대로 넘긴다)
                 pm.loadFromData(service.region_icon_image(reg["file_dir"], reg["page"], reg["region"]), "PNG")
             except Exception:  # noqa: BLE001 - 그림만 못 보인다
+                log.debug("카드 보기: 넘어간 오류", exc_info=True)
                 try:
                     pm.loadFromData(service.region_crop(reg["file_dir"], reg["page"], reg["region"]), "PNG")
                 except Exception:  # noqa: BLE001
+                    log.debug("카드 보기: 넘어간 오류", exc_info=True)
                     pm = QPixmap()
             self.view.set_data(pm, None, None, [])
         try:
             self._region_mode = service.region_keep_mode(reg["file_dir"], int(reg["page"]), reg["region"])
         except Exception:  # noqa: BLE001 - 표시만
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             self._region_mode = "cell"
 
     def _fill_source(self, reg: dict, prefill: str | None) -> None:
@@ -996,6 +985,7 @@ class CardViewer(QDialog):
         try:
             ref = service.preview_source(c)
         except Exception:  # noqa: BLE001 - 미리 보기를 못 만들면 원문 그대로
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             ref = raw
         removed = c.get("icon_removed")
         removed = None if removed is None else bool(removed)
@@ -1115,6 +1105,7 @@ class CardViewer(QDialog):
             try:
                 kept = service.sentence_kept(self.project_dir, anchor, tis)
             except Exception:  # noqa: BLE001 - 표시만
+                log.debug("카드 보기: 넘어간 오류", exc_info=True)
                 kept = None
         whole = bool(self.keep_btn.isChecked())
         self.sentence_btn.setEnabled(kept is not None and not whole)
@@ -1128,6 +1119,7 @@ class CardViewer(QDialog):
             self._overlaps = service.overlapping_icons(self._place.get("marks") or [], box, exclude=cur_occ) \
                 if box and self._place else []
         except Exception:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             self._overlaps = []
         n = len(self._overlaps)
         self.overlap_btn.setText(f"겹친 아이콘 {n}개 흡수" if n > 1 else "겹친 아이콘 흡수")
@@ -1257,6 +1249,7 @@ class CardViewer(QDialog):
                 rn = service.resolve_icon_name(self.project_dir, e["group"], name,
                                                    exclude_groups=[x["group"] for x in targets])
             except Exception:  # noqa: BLE001 - 견주지 못하면 적은 이름 그대로
+                log.debug("카드 보기: 넘어간 오류", exc_info=True)
                 rn = {"name": name, "renamed": False, "same_as": ""}
             if rn["renamed"]:
                 notes.append(f"‘{name}’은(는) 그림이 다른 아이콘의 이름이라 ‘{rn['name']}’(으)로 적음")
@@ -1277,6 +1270,7 @@ class CardViewer(QDialog):
         try:
             service.stage_icon_names(self.project_dir, rows)
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "이름을 적지 못했습니다", ex)
             return
         self.changed.emit()
@@ -1315,7 +1309,7 @@ class CardViewer(QDialog):
             try:
                 self._reading = {_nk(k) for k in (self.reading_fn() if self.reading_fn else set())}
             except Exception:  # noqa: BLE001
-                pass
+                log.debug("카드 보기: 넘어간 오류", exc_info=True)
             self._update_buttons()
             return
         self._refresh_pending = True
@@ -1397,6 +1391,7 @@ class CardViewer(QDialog):
             for e in sel:
                 service.set_icon_not_icon(self.project_dir, ids[e["occ"]])
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "‘아이콘 아님’으로 정하지 못했습니다", ex)
             self._after_op()  # 새로 그리기만 (다음 아이콘으로 옮기거나 다시 읽지 않는다)
             return
@@ -1420,6 +1415,7 @@ class CardViewer(QDialog):
             ids = self._open_entries([by[host]] + [by[o] for o in others])
             service.absorb_icon_run(self.project_dir, ids[host], [ids[o] for o in others])
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "아이콘을 합치지 못했습니다", ex)
             return
         self._after_op(host, "아이콘을 합쳤습니다", advance=host)
@@ -1433,6 +1429,7 @@ class CardViewer(QDialog):
             for e in sel:
                 service.restore_icon(self.project_dir, e["occ"])
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "되돌리지 못했습니다", ex)
         self._after_op(msg="아이콘으로 되돌렸습니다")
 
@@ -1444,6 +1441,7 @@ class CardViewer(QDialog):
         try:
             service.absorb_icon_run(self.project_dir, self._run_host, [e["occ"]])
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "아이콘을 합치지 못했습니다", ex)
             return
         self._after_op(self._run_host, "옆 아이콘에 포함했습니다")
@@ -1460,11 +1458,13 @@ class CardViewer(QDialog):
                 show_problem(self, "자리를 저장하지 못했습니다", str(ex), "아이콘을 조금 더 크게 감싸 주세요.")
                 return
             except Exception as ex:  # noqa: BLE001
+                log.debug("카드 보기: 넘어간 오류", exc_info=True)
                 show_error(self, "자리를 저장하지 못했습니다", ex)
                 return
         try:
             service.absorb_icon_run(self.project_dir, e["occ"], list(self._overlaps))
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "아이콘을 흡수하지 못했습니다", ex)
             return
         self._after_op(e["occ"], "겹친 아이콘을 흡수했습니다")
@@ -1483,6 +1483,7 @@ class CardViewer(QDialog):
             keep = not service.sentence_kept(self.project_dir, anchor, tis)
             service.keep_sentence_original(self.project_dir, anchor, tis, keep)
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "문장 원본 그대로를 바꾸지 못했습니다", ex)
             return
         self._after_op(msg="그 문장을 원본 그대로 둡니다" if keep else "그 문장을 다시 한글화합니다")
@@ -1568,6 +1569,7 @@ class CardViewer(QDialog):
         try:
             prob = service.icon_box_problem(self.project_dir, e["occ"], box)
         except Exception:  # noqa: BLE001 - 검사는 없어도 된다
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             prob = ""
         if prob and ask_choice(self, "아이콘 상자 확인", prob,
                                [("다시 잡기", "reject"), ("그래도 아이콘 하나로 저장", "accept")], default=0,
@@ -1579,6 +1581,7 @@ class CardViewer(QDialog):
             show_problem(self, "자리를 저장하지 못했습니다", str(ex), "아이콘을 조금 더 크게 감싸 주세요.")
             return None
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "자리를 저장하지 못했습니다", ex)
             return None
         self._cur_occ = e["occ"]
@@ -1592,6 +1595,7 @@ class CardViewer(QDialog):
                 try:
                     service.absorb_icon_run(self.project_dir, e["occ"], r["run_unfound"])
                 except Exception as ex:  # noqa: BLE001
+                    log.debug("카드 보기: 넘어간 오류", exc_info=True)
                     show_error(self, "아이콘을 합치지 못했습니다", ex)
         extra = []
         if r.get("order_conflict"):
@@ -1619,6 +1623,7 @@ class CardViewer(QDialog):
         try:
             service.swap_icon_boxes(self.project_dir, e["occ"], other)
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "자리를 바꾸지 못했습니다", ex)
             return ""
         return "두 아이콘의 자리를 원문 순서대로 바꿨습니다. 이름이 그림과 맞는지 확인하세요"
@@ -1667,6 +1672,7 @@ class CardViewer(QDialog):
                          "" if "글자만" in str(ex) else "아이콘을 조금 더 크게 감싸 주세요.")
             return
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "아이콘을 넣지 못했습니다", ex)
             return
         self._suggest_then(r["occ"], f"원문 {r['line']}줄에 아이콘을 넣었습니다")
@@ -1708,7 +1714,7 @@ class CardViewer(QDialog):
                 try:
                     owner._update_chips()
                 except Exception:  # noqa: BLE001
-                    pass
+                    log.debug("카드 보기: 넘어간 오류", exc_info=True)
         return thaw
 
     def _edit_card_regions(self) -> None:
@@ -1737,6 +1743,7 @@ class CardViewer(QDialog):
         try:
             groups = service.list_groups(gdir.parent.parent)
         except Exception:  # noqa: BLE001 - 그룹 목록을 못 읽으면 이 파일만
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             groups = []
         g = next((x for x in groups if _nk((x["dir"],)) == _nk((gdir,))), None)
         files = [Path(g["dir"]) / "files" / f for f in g["files"]] if g else [fd]
@@ -1750,7 +1757,7 @@ class CardViewer(QDialog):
                     pages = [int(c["page"]) for c in mine if str(c["file_dir"]) == f]
                     out.update({(f, p): v for p, v in service.card_region_rects(f, pages).items()})
                 except Exception:  # noqa: BLE001 - 못 읽은 파일은 견주지 않는다
-                    pass
+                    log.debug("카드 보기: 넘어간 오류", exc_info=True)
             return out
         before = rects()
         ed = RegionEditor(gdir, files, self)
@@ -1779,6 +1786,7 @@ class CardViewer(QDialog):
                 msg = (f"영역이 바뀐 카드 {len(changed)}장의 아이콘을 다시 찾았습니다. "
                        "바뀐 영역의 글은 ‘이 영역 다시 읽기’로 다시 읽으세요")
             except Exception as ex:  # noqa: BLE001
+                log.debug("카드 보기: 넘어간 오류", exc_info=True)
                 show_error(self, "아이콘을 다시 찾지 못했습니다", ex)
             self.changed.emit()
         self._fetch()
@@ -1803,6 +1811,7 @@ class CardViewer(QDialog):
         try:
             service.set_cell_keep_original(reg["file_dir"], reg["page"], reg["region"], keep)
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "정하지 못했습니다", ex)
             self.keep_btn.setChecked(not keep)
             return
@@ -1903,6 +1912,7 @@ class CardViewer(QDialog):
         try:
             r = service.confirm_regions(self.project_dir, [tuple(reg["key"])], edits)
         except Exception as ex:  # noqa: BLE001
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             show_error(self, "확정하지 못했습니다", ex)
             return None
         if r["state"] != "confirmed":
@@ -1921,7 +1931,7 @@ class CardViewer(QDialog):
     def _confirm_next(self) -> None:
         if not self.confirm_btn.isEnabled():  # Ctrl+Enter도 버튼이 꺼져 있으면 하지 않는다
             return
-        cur, order = self.key, [r["key"] for _c, r in self.flat]  # 확정 전 순서 (확정하면 목록에서 빠질 수 있다)
+        cur, order = self.key, self.nav.order()  # 확정 전 순서 (확정하면 목록에서 빠질 수 있다)
         if self._confirm() is None:
             return
         if self._all_done():  # 모든 문제를 고치고 모두 확정함: ‘목록으로’를 누른 것처럼 닫는다
@@ -1935,92 +1945,30 @@ class CardViewer(QDialog):
         try:
             return bool(self.all_done_fn and self.all_done_fn())
         except Exception:  # noqa: BLE001 - 알 수 없으면 닫지 않고 다음 문제로
+            log.debug("카드 보기: 넘어간 오류", exc_info=True)
             return False
 
     def _confirm_prev(self) -> None:
         """◀◀ 확정 → 이전 문제: 이 영역을 확정하고 앞쪽 문제 영역으로 (없으면 확정만 하고 머문다)."""
-        cur, order = self.key, [r["key"] for _c, r in self.flat]
+        cur, order = self.key, self.nav.order()
         if self._confirm() is None:
             return
         self._fetch()
         self._show_region(self._after_confirm(cur, order, -1, wrap=False))
 
     def _after_confirm(self, cur, order: list, step: int, wrap: bool):
-        """확정한 뒤 갈 영역: 확정 전 순서(order)에서 cur 다음(step 방향)의 문제 영역 중 지금 목록에 있는 첫 영역.
-        목록 창이 ‘문제만’이면 문제를 다 고친 카드는 목록에서 빠져 cur를 찾지 못했다: 그때 첫 카드의 첫 영역(3쪽 본문)으로
-        가던 문제. 문제 영역이 없으면 cur (목록에서 빠졌으면 cur 다음의 아무 영역, 그것도 없으면 첫 영역)."""
-        keys = [_nk(k) for k in order]
-        i = keys.index(_nk(cur)) if cur is not None and _nk(cur) in keys else -1
-        if i < 0:  # 예전 순서에도 없음: 지금 목록 기준
-            return self._neighbor(cur, step, only_problem=True, wrap=wrap) or cur
-        n = len(order)
-        if step > 0:
-            rng = list(range(i + 1, n)) + (list(range(0, i)) if wrap else [])
-        else:
-            rng = list(range(i - 1, -1, -1)) + (list(range(n - 1, i, -1)) if wrap else [])
-        for j in rng:
-            hit = self._by_key.get(keys[j])
-            if hit is not None and self.is_problem(hit[1]):
-                return hit[1]["key"]
-        if _nk(cur) in self._by_key:
-            return cur
-        for j in rng:  # cur가 목록에서 빠짐: 순서상 가까운, 아직 목록에 있는 영역
-            if keys[j] in self._by_key:
-                return self._by_key[keys[j]][1]["key"]
-        return cur
+        """확정한 뒤 갈 영역 (CardNav.after_confirm)."""
+        return self.nav.after_confirm(cur, order, step, wrap)
 
     # ------------------------------------------------------------ 옮기기
     def _index(self, key) -> int | None:
-        k = _nk(key) if key is not None else None
-        return next((i for i, (_c, r) in enumerate(self.flat) if _nk(r["key"]) == k), None)
+        return self.nav.index(key)
 
     def _neighbor(self, key, step: int, only_problem: bool, wrap: bool = False) -> tuple | None:
-        i = self._index(key)
-        n = len(self.flat)
-        if i is None or not n:
-            return None
-        order = range(i + 1, n) if step > 0 else range(i - 1, -1, -1)
-        cand = list(order)
-        if wrap:
-            cand += list(range(0, i)) if step > 0 else list(range(n - 1, i, -1))
-        for j in cand:
-            r = self.flat[j][1]
-            if not only_problem or self.is_problem(r):
-                return r["key"]
-        return None
+        return self.nav.neighbor(key, step, only_problem, wrap)
 
     def _target(self, kind: str) -> tuple | None:
-        if self.key is None:
-            return None
-        # 이전·다음 영역은 끝에서 돌아간다 (첫 영역의 ◀ 이전 영역 = 마지막 영역): 끝에서 버튼이 꺼져 있었다
-        if kind == "prev":
-            return self._neighbor(self.key, -1, False, wrap=True)
-        if kind == "next":
-            return self._neighbor(self.key, +1, False, wrap=True)
-        if kind == "prev_bad":
-            return self._neighbor(self.key, -1, True)
-        if kind == "next_card":
-            card = self._card()
-            i = self._index(self.key)
-            if card is None or i is None:
-                return None
-            for _c, r in self.flat[i + 1:]:
-                if _nk(r["key"])[:2] != _nk(card["key"]):
-                    first = next((x for x in next(c for c in self.cards if _nk(c["key"]) == _nk(r["key"])[:2])
-                                  ["regions"] if self.is_problem(x)), None)
-                    return (first or r)["key"]
-        if kind in ("prev_card_bad", "next_card_bad"):
-            card = self._card()
-            idx = next((i for i, c in enumerate(self.cards) if card is not None and _nk(c["key"]) == _nk(card["key"])),
-                       None)
-            if idx is None:
-                return None
-            order = self.cards[idx + 1:] if kind == "next_card_bad" else self.cards[idx - 1::-1] if idx else []
-            for c in order:
-                first = next((x for x in c["regions"] if self.is_problem(x)), None)
-                if first is not None:
-                    return first["key"]
-        return None
+        return self.nav.target(self.key, kind)
 
     def _go(self, kind: str) -> None:
         """이동 (단추·단축키). 갈 곳이 없으면 알린다 (단축키는 꺼진 단추와 달리 눌러도 아무 표시가 없었다)."""

@@ -200,7 +200,7 @@ def test_problem_card_skips_cards_without_problems(qapp, tmp_path, monkeypatch):
 
     info, fd, files, v = _viewer(qapp, tmp_path, pages=3)
     # 2쪽 카드에는 문제 영역이 없는 것으로: 다음 문제 카드는 3쪽
-    monkeypatch.setattr(CardViewer, "is_problem", staticmethod(lambda r: r["key"][1] != 2))
+    monkeypatch.setattr("app.qt.card_nav.is_problem", lambda r: r["key"][1] != 2)
     v._fetch()
     assert v._target("next_card_bad")[1] == 3
     v._select(v._target("next_card_bad"))
