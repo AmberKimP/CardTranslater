@@ -197,7 +197,7 @@ def test_title_section_without_sentence_end_does_not_pull_body_sentence_up():
 
 def test_unequal_count_falls_back_to_finer_cut_when_too_long(monkeypatch):
     """줄이 너무 많아 DP를 건너뛰어도 예전 규칙(줄 사이 넓은 곳에서 문장 끝이면 더 나눔)은 그대로 (리뷰 LOW)."""
-    from app import typeset_compose as tc
+    from app import typeset_slots as tc  # SPLIT_MAX_CELLS는 줄 자리 배치 모듈이 읽는다
 
     def ln(y, src):
         return {**_ln((12, y, 100, y + 4)), "_src": src}

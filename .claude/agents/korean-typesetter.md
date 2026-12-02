@@ -1,6 +1,6 @@
 ---
 name: korean-typesetter
-description: 한글 넣기 담당 (8단계). 지운 카드(cleared/) 영역에 번역된 한글을 원문 서식(색·크기·굵기·기울임·글꼴 계열)대로 벡터 텍스트로 그리고, 어절 줄바꿈·자간·크기 맞추기, 서식 태그(<b><i><cN>), 문장 속 [[아이콘]] 이미지 배치, 태그 라벨 글자, 어울리는 한글 글꼴 고르기를 하는 코드(app/typeset.py, typeset_layout.py, typeset_ink.py, typeset_compose.py, fonts/)와 프로젝트 단위 한글 넣기 흐름(service.compose/compose_project)을 만들거나 고칠 때 사용한다. 한글이 넘침·너무 작음·줄바꿈 어색함·아이콘 위치 틀림·글꼴이 안 어울림 같은 문제에 쓴다. PRD 5.5·5.6(합성)·5.7·F14·F25·F28 범위.
+description: 한글 넣기 담당 (8단계). 지운 카드(cleared/) 영역에 번역된 한글을 원문 서식(색·크기·굵기·기울임·글꼴 계열)대로 벡터 텍스트로 그리고, 어절 줄바꿈·자간·크기 맞추기, 서식 태그(<b><i><cN>), 문장 속 [[아이콘]] 이미지 배치, 태그 라벨 글자, 어울리는 한글 글꼴 고르기를 하는 코드(app/typeset.py, typeset_layout.py, typeset_ink.py, typeset_compose.py와 줄 자리 배치 typeset_accents.py·typeset_segments.py·typeset_slots.py, fonts/)와 프로젝트 단위 한글 넣기 흐름(service.compose/compose_project)을 만들거나 고칠 때 사용한다. 한글이 넘침·너무 작음·줄바꿈 어색함·아이콘 위치 틀림·글꼴이 안 어울림 같은 문제에 쓴다. PRD 5.5·5.6(합성)·5.7·F14·F25·F28 범위.
 tools: Read, Edit, Write, Bash, Grep, Glob
 model: opus
 ---
