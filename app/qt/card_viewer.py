@@ -31,7 +31,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 from app import service
 from app.qt import worker
 from app.qt.card_nav import NO_TARGET, CardNav  # noqa: F401 (NO_TARGET: 예전처럼 여기서도)
-from app.qt import card_nav
+from app.qt import card_icons, card_nav
+from app.qt.card_icons import CONFIRM_ONLY_TEXT, NEXT_CONFIRM_TEXT, PREV_CONFIRM_TEXT  # noqa: F401 (시험이 여기서 읽는다)
 from app.qt.card_nav import nk as _nk
 from app.qt.dialogs import (PRIMARY_QSS, ask_choice, file_label, fit_to_screen, hint_bar, page_title, set_hint,
                             show_error, show_problem)
@@ -55,7 +56,6 @@ LEFT_W, RIGHT_W, RIGHT_MIN_W = 240, 400, 380  # 왼쪽(이동) 칸 폭, 오른�
 ICON_CARD_W, ICON_ROW_H = 250, 92  # 아이콘 띠의 아이콘 한 칸 폭·높이 (px). 이름 · 상태(몇 번 줄) · 그 줄 모양 세 줄
 ICON_MIN_W = 190  # 띠가 좁으면 칸을 이만큼까지 좁혀 한 줄에 2칸씩 (1.41)
 ICON_STRIP_CARDS = 4  # 아이콘 띠는 아이콘 4칸이 보이는 높이 (더 많으면 띠 안에서 스크롤, 적으면 빈칸)
-PREV_CONFIRM_TEXT, NEXT_CONFIRM_TEXT, CONFIRM_ONLY_TEXT = "◀◀ 확정 → 이전 문제", "이 영역 확정 → 다음 문제", "이 영역 확정"
 NAV_HINT = "Alt+←/→ 영역 · Alt+Shift+←/→ 문제 카드"
 SENTENCE_TEXT, SENTENCE_UNDO_TEXT ="이 문장만 원본 그대로", "이 문장 원본 그대로 · 되돌리기"  # 카드 보기·아이콘 자리 잡기와 같은 말
 
@@ -961,18 +961,7 @@ class CardViewer(QDialog):
 
     @staticmethod
     def _strip_boxed(text: str, c: dict) -> str:
-        """다시 읽은 글에서 아이콘 그림에 든 옆 숫자를 뺀다 (확정할 때 원문에서 빼는 숫자: 아이콘의 strip).
-        그대로 원문 칸에 넣으면 확정 때 숫자가 원문과 아이콘에 두 번 들어갔다."""
-        import re
-
-        for e in c.get("icons") or []:
-            st, name = e.get("strip"), e.get("name")
-            if not st or not name or not st.get("text"):
-                continue
-            num, tok = re.escape(str(st["text"])), re.escape(f"[[{name}]]")
-            pat = rf"{num}[ 　]*(?={tok})" if st.get("side", "before") == "before" else rf"(?<={tok})[ 　]*{num}"
-            text = re.sub(pat, "", text, count=1)
-        return text
+        return card_icons.strip_boxed(text, c)
 
     def _names_for(self, c: dict) -> set:
         """읽은 결과에 붙일 수 있는 아이콘 이름: 사전 이름 + 이 영역에 정해 둔 확정 전 이름."""
@@ -1038,7 +1027,10 @@ class CardViewer(QDialog):
     def _update_buttons(self) -> None:
         reg = self._region()
         reading = reg is not None and self._eff_status(reg) == "reading"
-        ok = reg is not None and not reading and not self._rereading
+        cs = card_icons.confirm_state(reg, reading, self._rereading,
+                                      has_prev=reg is not None and self._neighbor(self.key, -1, True) is not None,
+                                      has_next=reg is not None and self._neighbor(self.key, +1, True, wrap=True) is not None)
+        ok = cs.ok
         self.confirm_btn.setEnabled(ok)
         self.reread_btn.setEnabled(ok)
         self.keep_btn.setEnabled(ok and reg["source"] is not None)
@@ -1057,18 +1049,13 @@ class CardViewer(QDialog):
                 self.nav_btns[kind].setEnabled(self._target(kind) is not None)
         # 확정 버튼 둘(◀◀ 확정 → 이전 문제 · 이 영역 확정 → 다음 문제): 이 영역의 아이콘이 모두 끝나야 켜진다.
         # 이전·다음 문제 영역이 없으면 ‘이 영역 확정’ (확정하고 이 영역에 머문다)
-        blocking = reg is not None and any(e.get("blocking") for e in reg.get("icons") or [])
-        can = ok and not blocking
-        has_prev = reg is not None and self._neighbor(self.key, -1, True) is not None
-        has_next = reg is not None and self._neighbor(self.key, +1, True, wrap=True) is not None
         pb = self.nav_btns["prev_bad"]
-        pb.setText(PREV_CONFIRM_TEXT if has_prev else CONFIRM_ONLY_TEXT)
-        pb.setEnabled(can)
-        self.confirm_btn.setText(NEXT_CONFIRM_TEXT if has_next else CONFIRM_ONLY_TEXT)
-        self.confirm_btn.setEnabled(can)
-        # 앞·뒤 문제가 모두 없으면 두 단추가 모두 ‘이 영역 확정’이 된다: 같은 일을 하는 아래 단추는 숨긴다
-        pb.setVisible(pb.text() != self.confirm_btn.text())
-        if blocking and ok:
+        pb.setText(cs.prev_text)
+        pb.setEnabled(cs.enabled)
+        self.confirm_btn.setText(cs.next_text)
+        self.confirm_btn.setEnabled(cs.enabled)
+        pb.setVisible(cs.show_prev)  # 앞·뒤 문제가 모두 없으면 같은 일을 하는 아래 단추는 숨긴다
+        if cs.blocking and ok:
             why = "이 영역에 이름 없는·위치 못 찾은 아이콘이 있습니다. 아이콘을 모두 정한 뒤 확정하세요"
             pb.setToolTip(why)
             self.confirm_btn.setToolTip(why)
@@ -1085,19 +1072,15 @@ class CardViewer(QDialog):
                 if b is not None:
                     b.setEnabled(False)
             return
-        sel = self._selected()
-        has_new = self.view.new is not None
         cur = self._cur_entry()
-        self.save_btn.setEnabled(has_new and cur is not None)
-        reg = self._region()
-        can_add = bool(self._entries) or (reg is not None and reg.get("kind") == "text"
-                                           and isinstance(reg.get("source"), str))
-        self.add_btn.setEnabled(has_new and can_add)
-        self.del_btn.setEnabled(any(e["state"] not in ("not_icon", "absorbed") for e in sel))
-        host, others = self._merge_plan()
-        self.merge_btn.setEnabled(bool(host and others))
-        self.merge_btn.setText(f"합치기 ({len(others) + 1}개)" if host and others else "합치기")
-        self.restore_btn.setEnabled(any(e["state"] in ("not_icon", "absorbed") for e in sel))
+        t = card_icons.icon_tools(self._entries, self._selected(), cur, self._cur_occ, self.view.new is not None,
+                                  self._region())
+        self.save_btn.setEnabled(t.save)
+        self.add_btn.setEnabled(t.add)
+        self.del_btn.setEnabled(t.delete)
+        self.merge_btn.setEnabled(t.merge)
+        self.merge_btn.setText(t.merge_text)
+        self.restore_btn.setEnabled(t.restore)
         tis = self._sentence_tis() if self._region_mode == "sentence" else []
         anchor = self._entries[0]["occ"] if self._entries else None
         kept = None
@@ -1398,12 +1381,7 @@ class CardViewer(QDialog):
         self._after_op(msg="‘아이콘 아님’으로 했습니다 (확정하면 원문에서 빠집니다)", advance=was)
 
     def _merge_plan(self) -> tuple[str | None, list[str]]:
-        sel = self._selected()
-        if len(sel) < 2:
-            return None, []
-        boxed = [e["occ"] for e in sel if e["state"] != "lost" and e.get("image")]
-        host = self._cur_occ if self._cur_occ in boxed else (boxed[0] if boxed else None)
-        return host, [e["occ"] for e in sel if e["occ"] != host] if host else []
+        return card_icons.merge_plan(self._selected(), self._cur_occ)
 
     @busy
     def _merge(self) -> None:
@@ -1470,8 +1448,7 @@ class CardViewer(QDialog):
         self._after_op(e["occ"], "겹친 아이콘을 흡수했습니다")
 
     def _sentence_tis(self) -> list[int]:
-        sel = self._selected() or ([self._cur_entry()] if self._cur_entry() else [])
-        return [e["ti"] for e in sel if e.get("ti") is not None]
+        return card_icons.sentence_tis(self._selected(), self._cur_entry())
 
     @busy
     def _toggle_sentence(self) -> None:
@@ -1495,46 +1472,11 @@ class CardViewer(QDialog):
 
     def _where_parts(self, e: dict | None) -> tuple[str, str]:
         """(‘3번 줄’, ‘■を得る’). 모르면 ("", "")."""
-        reg = self._region() or {}
-        if not e or not isinstance(reg.get("source"), str):
-            return "", ""
-        lines = reg["source"].split("\n")
-        li = int(e.get("line") or 0) - 1
-        if not 0 <= li < len(lines):
-            return "", ""
-        before = sum(len(ICON_TOKEN_RE.findall(ln)) for ln in lines[:li])
-        k = int(e.get("ti", -1)) - before
-        n = iter(range(10_000))
-        snippet = ICON_TOKEN_RE.sub(lambda _m: "■" if next(n) == k else "□", lines[li]).strip()
-        if len(snippet) > 18:
-            snippet = snippet[:17] + "…"
-        return f"{li + 1}번 줄", snippet
+        return card_icons.where_parts((self._region() or {}).get("source"), e)
 
     def _box_owner(self, e: dict, box) -> dict | None:
-        """방금 잡은 상자가 고른 아이콘의 예상 자리 밖이고 다른 ‘위치 못 찾음·이름 없음’ 아이콘의 예상 자리 안이면 그 아이콘.
-        (1쪽: 아래 아이콘 줄의 [[?]]를 고른 채 위 글 줄의 동전을 잡아 저장해, 동전이 아래 줄 자리로 들어갔다)"""
-        if not self._place:
-            return None
-        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-
-        def inside(b) -> bool:
-            return bool(b) and b[0] <= cx <= b[2] and b[1] <= cy <= b[3]
-        own = self._place.get("guess") or self._place.get("box")  # 예상 자리, 자리가 있던 아이콘은 지금 자리
-        if own is not None and self._place.get("guess"):
-            # 예상 자리는 짐작이다 (1.33.0부터 아이콘 크기 근처로 좁음): 조금 벗어난 진짜 자리를 옆 [[?]]의 것으로 묻지 않게
-            # 가운데 기준 1.5배로 넓혀 본다 (다른 줄의 아이콘을 잡은 경우는 여전히 밖이다)
-            mx, my = (own[2] - own[0]) * 0.25, (own[3] - own[1]) * 0.25
-            own = (own[0] - mx, own[1] - my, own[2] + mx, own[3] + my)
-        if own is None or inside(own):  # 제 자리·예상 자리 안이면 그대로 (자리를 조금 고쳐 잡음)
-            return None
-        by_occ = {x["occ"]: x for x in self._entries}
-        cands = [m for m in self._place.get("marks") or []
-                 if m.get("guess") and m.get("occ") and m["occ"] != e["occ"] and inside(m.get("box"))
-                 and (by_occ.get(m["occ"]) or {}).get("state") in ("lost", "unnamed")]
-        if not cands:
-            return None
-        best = min(cands, key=lambda m: abs((m["box"][0] + m["box"][2]) / 2 - cx) + abs((m["box"][1] + m["box"][3]) / 2 - cy))
-        return by_occ[best["occ"]]
+        """방금 잡은 상자가 다른 ‘위치 못 찾음·이름 없음’ 아이콘의 예상 자리면 그 아이콘 (card_icons.box_owner)."""
+        return card_icons.box_owner(self._place, self._entries, e, box)
 
     @busy
     def _save_box(self) -> None:

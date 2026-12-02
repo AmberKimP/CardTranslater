@@ -68,7 +68,7 @@ def source_font(base: QFont, bigger: int = 2) -> QFont:
 
 
 # ---- 원문 확인: 읽은 결과 비교·아이콘 이름
-ICON_TOKEN_RE = re.compile(r"\[\[([^\[\]]*)\]\]")
+from app.qt.card_icons import ICON_TOKEN_RE  # noqa: E402,F401 (한 곳에만 둔다)
 UNKNOWN_ICON = "[[?]]"
 _UNIT_RE = re.compile(r"\[\[[^\[\]]*\]\]|.", re.S)  # 아이콘 토큰은 한 덩어리, 나머지는 한 글자씩
 DIFF_STYLE = "color:#C00000; font-weight:bold; background-color:#FFF2CC"
