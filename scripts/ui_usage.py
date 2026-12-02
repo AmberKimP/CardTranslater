@@ -29,6 +29,10 @@ START = "=== CardTranslater 시작 ==="
 GAP_S = 60
 SAVE_KEYS = {"save_btn", "key:Ctrl+S"}
 JOIN_S = 3.0  # 0Z 단추 뒤 이 안에 0B 단계 단추를 누르면 ‘흐름 이음’
+RENAMED = {  # (창, 옛 기록 이름) → 지금 이름: 버전이 달라도 같은 단추로 센다
+    ("9A", "9A-16"): "folder_btn",  # 결과 보기 ‘폴더 열기’ (위치 번호로 남던 때)
+    ("0F", "_top_order[9]"): "close_btn",  # 영역 지정 ‘닫기’ (목록 번호로 남던 때; 저장은 처음부터 save_btn)
+}
 SPOT_PX = 5
 SPOT_S = 1.0
 
@@ -80,7 +84,9 @@ def read(paths: list[Path], since_version: str | None = None) -> list[tuple]:
                 t = datetime.strptime(f"{m.group(1)},{m.group(2) or '0'}", "%Y-%m-%d %H:%M:%S,%f")
                 x = int(m.group(6)) if m.group(6) else None
                 y = int(m.group(7)) if m.group(7) else None
-                out.append((session, t, m.group(3), m.group(4), m.group(5), x, y, version))
+                win, name = m.group(3), m.group(4)
+                name = RENAMED.get((win, name), name)
+                out.append((session, t, win, name, m.group(5), x, y, version))
     return out
 
 

@@ -96,7 +96,7 @@ class SourceCheckDialog(QDialog):
         self._closed = False
         # 다시 읽기 줄이 모두 끝났을 때 부를 함수 (창을 닫은 뒤에도: 프로젝트 화면이 지웠던 파일을 다시 지운다)
         self.on_idle = None
-        self.go_next = None  # ‘닫고 ③ 용어집으로’를 누르면 닫은 뒤 한 박자 뒤에 부를 함수 (steps.py가 같은 프로젝트인지 보고 연다)
+        self.go_next_requested = False  # ‘닫고 ③ 용어집으로’를 눌러 닫혔는지 (steps.py가 뒷일 뒤에 ③을 연다)
         self._cards: list[dict] = []
         self._kinds: list[dict] = []
         self._visible: list[dict] = []  # 지금 목록에 보이는 카드 (카드 보기가 이 순서를 따른다)
@@ -553,10 +553,10 @@ class SourceCheckDialog(QDialog):
             return
         if self.reading or not self.confirm_btn.isEnabled():
             return
-        cb = self.go_next
+        if not self._close_checks_ok():  # 일반 닫기와 같은 확인 (저장 안 한 사전 고침·카드 보기의 고친 원문)
+            return
+        self.go_next_requested = True  # 부른 쪽(steps.source_check)이 창을 닫은 뒤 뒷일을 마치고 ③을 연다
         self.accept()
-        if cb is not None:
-            QTimer.singleShot(0, cb)  # 창이 닫히고 부른 쪽이 화면을 새로 고친 뒤 (닫는 중에 새 창을 열지 않으려고)
 
     def _update_chips(self):
         counts = {s: 0 for s in self.chips}
@@ -1212,11 +1212,11 @@ class SourceCheckDialog(QDialog):
                                                       detail=m), cancellable=False)
 
     # ================================================================ 닫기
-    def reject(self):
+    def _close_checks_ok(self) -> bool:
+        """창을 닫기 전 확인(닫기·‘닫고 ③으로’ 공통): 저장 안 한 사전 고침을 묻고, 열린 카드 보기를 닫아 본다
+        (고친 원문이 있어 카드 보기가 거절하면 False). 통과하면 _closed가 켜진다."""
         if not self._dict_unsaved_ok():
-            return
-        if self.reading:
-            notify_page(self, f"원문 확인: 다시 읽기 {len(self.reading)}개가 뒤에서 진행 중입니다. 창을 닫아도 계속 읽습니다.")
+            return False
         self._closed = True
         v = self._viewer
         if v is not None:
@@ -1226,9 +1226,16 @@ class SourceCheckDialog(QDialog):
                     self._closed = False
                     v.raise_()
                     v.activateWindow()
-                    return
+                    return False
             except RuntimeError:
                 pass
+        return True
+
+    def reject(self):
+        if not self._close_checks_ok():
+            return
+        if self.reading:
+            notify_page(self, f"원문 확인: 다시 읽기 {len(self.reading)}개가 뒤에서 진행 중입니다. 창을 닫아도 계속 읽습니다.")
         super().reject()
 
     def done(self, code):

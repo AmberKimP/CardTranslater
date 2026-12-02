@@ -195,8 +195,11 @@ def test_exclude_dialog_send_flash_keeps_dialog_open(qapp, tmp_path, monkeypatch
     assert not (e.list.item(1).flags() & Qt.ItemFlag.ItemIsUserCheckable) and e.checked() == [2]
     e.send_to_group()  # 보낼 쪽이 남지 않았다: 다시 보내지 않는다 (오류 창 — 테스트에서는 자동으로 닫힘)
     assert workspace.included_pages(fd) == [1, 3]
-    e.accept()  # ‘체크한 쪽 빼기’: 보낸 쪽은 계속 빠져 있다
+    reason = workspace.file_settings(fd).get("exclude_reason")
+    assert reason  # 보내면서 적힌 이유 (예: 다른 그룹에서 처리)
+    e.accept()  # ‘체크한 쪽 빼기’ (이유 칸은 비어 있음): 보낸 쪽은 계속 빠져 있고 이유도 그대로
     assert workspace.included_pages(fd) == [1, 3]
+    assert workspace.file_settings(fd).get("exclude_reason") == reason
 
 
 def test_home_buttons_disabled_without_selection_with_tooltip(qapp, tmp_path):
@@ -579,10 +582,13 @@ def test_source_check_go_glossary_callback_opens_glossary_only_in_same_project(q
 
     class FakeDialog:
         def __init__(self, pdir, files, parent=None, engine=None, focus=None, scope=None):
-            self.project_dir, self.reading, self.on_idle, self.go_next = pdir, set(), None, None
+            self.project_dir, self.reading, self.on_idle, self.go_next_requested = pdir, set(), None, False
             made.append(self)
 
         def exec(self):
+            self.go_next_requested = True  # ‘닫고 ③ 용어집으로’
+            if not same_project:  # 닫은 뒤 다른 프로젝트를 열었다
+                monkeypatch.setattr(StepActions, "pdir", property(lambda s: Path(tmp_path) / "other"))
             return 1
 
         def refresh(self):
@@ -590,15 +596,85 @@ def test_source_check_go_glossary_callback_opens_glossary_only_in_same_project(q
 
     monkeypatch.setattr(sc, "SourceCheckDialog", FakeDialog)
     monkeypatch.setattr(steps, "_changed_cells", lambda files: [])
-    monkeypatch.setattr(steps, "_erase_stale", lambda *a, **k: None)
+    monkeypatch.setattr(steps, "_erase_stale", lambda *a, **k: False)
     opened = []
     monkeypatch.setattr(steps, "glossary", lambda: opened.append(1))
     steps._open_source_check([], None, None, {})
-    assert len(made) == 1 and made[0].go_next is not None
-    if not same_project:  # 닫은 뒤 다른 프로젝트를 열었다
-        monkeypatch.setattr(StepActions, "pdir", property(lambda s: Path(tmp_path) / "other"))
-    made[0].go_next()
+    assert len(made) == 1
     assert opened == ([1] if same_project else [])
+    win.close()
+
+
+def _fake_sc(monkeypatch, sc, steps, events):
+    class FakeDialog:
+        def __init__(self, pdir, files, parent=None, engine=None, focus=None, scope=None):
+            self.project_dir, self.reading, self.on_idle, self.go_next_requested = pdir, set(), None, False
+
+        def exec(self):
+            self.go_next_requested = True
+            return 1
+
+        def refresh(self):
+            pass
+
+    monkeypatch.setattr(sc, "SourceCheckDialog", FakeDialog)
+    monkeypatch.setattr(steps, "glossary", lambda: events.append("glossary"))
+
+
+def test_go_glossary_opens_after_stale_erase_message_box(qapp, tmp_path, monkeypatch):
+    """2A→3A: 다시 지우기 안내 창(확인 안 한 칸)이 먼저 뜨고 닫힌 뒤에 ③이 열린다."""
+    import app.qt.source_check as sc
+
+    win, page, _info = _open_page(tmp_path)
+    steps = page.steps
+    events = []
+    _fake_sc(monkeypatch, sc, steps, events)
+    monkeypatch.setattr(steps, "_changed_cells", lambda files: [{"x": 1}])
+    monkeypatch.setattr(service, "stale_erase_files", lambda dirs, cells=None: ["d1"] if not cells else [])
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: events.append("box")))
+    steps._open_source_check([], None, None, {})
+    assert events == ["box", "glossary"]
+    win.close()
+
+
+def test_go_glossary_waits_for_stale_re_erase_job(qapp, tmp_path, monkeypatch):
+    """다시 지우기 작업이 시작되면 ③은 그 작업의 끝(성공·실패)에 연다 (함께 돌지 않는다)."""
+    import app.qt.source_check as sc
+    from app.qt import bg_erase
+
+    win, page, _info = _open_page(tmp_path)
+    steps = page.steps
+    events = []
+    _fake_sc(monkeypatch, sc, steps, events)
+    monkeypatch.setattr(steps, "_changed_cells", lambda files: [])
+    monkeypatch.setattr(service, "stale_erase_files", lambda dirs, cells=None: ["d1"])
+    jobs = []
+    monkeypatch.setattr(bg_erase, "run_exclusive", lambda parent, title, job, done, fail=None: jobs.append((done, fail)))
+    monkeypatch.setattr(steps, "_erase_stale_done", lambda r: events.append("erase_done"))
+    steps._open_source_check([], None, None, {})
+    assert events == [] and len(jobs) == 1  # 지우는 동안 ③은 열리지 않았다
+    jobs[0][0](SimpleNamespace(state="done", files=[], reason=""))
+    assert events == ["erase_done", "glossary"]
+    events.clear()
+    steps._open_source_check([], None, None, {})
+    jobs[1][1]("실패")  # 실패해도 이어서 연다
+    assert events[-1] == "glossary"
+    win.close()
+
+
+def test_translation_excel_note_uses_summary_popup_not_auto_open(qapp, tmp_path, monkeypatch):
+    """번역이 문제 없이 끝나도 검수 엑셀을 다시 못 만들었다는 알림이 있으면 알림 줄 자동 열기 대신 요약 창."""
+    win, page, _info = _open_page(tmp_path)
+    steps = page.steps
+    got = _exec_log(monkeypatch)
+    opened = []
+    monkeypatch.setattr(steps, "review_translation", lambda: opened.append(1))
+    monkeypatch.setattr(service, "auto_open_enabled", lambda key: True)
+    r = SimpleNamespace(state="done", reason="", retry_after=None, term_mismatch=[], icon_mismatch=[], leftover=[],
+                        cells=3, translated=3, from_glossary=0, cached=0, excel_note="검수 엑셀을 다시 만들지 못했습니다")
+    steps._translate_done(r, Path(steps.pdir))
+    qapp.processEvents()
+    assert got and got[0][0] == "④ 전체 번역" and opened == []
     win.close()
 
 

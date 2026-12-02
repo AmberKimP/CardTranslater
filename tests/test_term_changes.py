@@ -245,13 +245,16 @@ def test_import_glossary_step_opens_term_dialog(tmp_path, monkeypatch):
 
         def refresh(self):
             pass
+
+        def notify(self, text, button=None, fn=None):  # 0B 알림 한 줄
+            shown.append(text)
     page = Page()
     acts = steps.StepActions.__new__(steps.StepActions)
     acts.page = page
     monkeypatch.setattr(steps.StepActions, "pdir", property(lambda self: p.dir))
     acts.import_glossary(str(tmp_path / "x.xlsx"))
     assert {x for x in seen[0] if x} == {"황금 1개를 얻는다", "황금을 지불한다", "황금을 얻는다"}
-    assert "3칸을 바꿨습니다" in shown[-1] and "다시 번역할 필요가 없습니다" in shown[-1]
+    assert "3칸을 바꿨습니다" in shown[-1] and "다시 번역할 필요가 없습니다" in shown[-1]  # 알림 줄
     assert workspace.load_project_info(p.dir).status == "translated"
 
 

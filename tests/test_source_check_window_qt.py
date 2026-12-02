@@ -476,8 +476,7 @@ def test_primary_button_shows_count_then_goes_to_glossary(qapp, tmp_path, monkey
     _name_kind(dlg)  # 이름을 정하면 그 모양의 영역이 확정 전이 된다
     n = len(dlg.pending_keys())
     assert n > 0 and dlg.confirm_btn.text() == f"모두 확정 ({n})" and dlg.confirm_btn.isEnabled()
-    hits = []
-    dlg.go_next = lambda: hits.append(1)
+    assert dlg.go_next_requested is False
     monkeypatch.setattr(dlg, "pending_keys", lambda: [])  # 확정 전이 0이 됨
     monkeypatch.setattr(dlg, "_status", lambda r: "ok")  # 고칠 것도 0
     dlg.reading = set()
@@ -485,9 +484,45 @@ def test_primary_button_shows_count_then_goes_to_glossary(qapp, tmp_path, monkey
     assert dlg.confirm_btn.text() == GO_GLOSSARY_TEXT == "닫고 ③ 용어집으로" and dlg.confirm_btn.isEnabled()
     dlg.show()
     dlg.confirm_btn.click()
-    assert not dlg.isVisible() and hits == []  # 닫힌 뒤 한 박자 뒤에 부른다 (닫는 중에 새 창을 열지 않으려고)
-    qapp.processEvents()
-    assert hits == [1]  # 콜백이 한 번
+    assert not dlg.isVisible() and dlg.go_next_requested  # 닫기만: ③은 부른 쪽(steps)이 뒷일 뒤에 연다
+
+
+def _primary_ready(dlg, monkeypatch):
+    monkeypatch.setattr(dlg, "pending_keys", lambda: [])
+    monkeypatch.setattr(dlg, "_status", lambda r: "ok")
+    dlg.reading = set()
+    dlg._update_chips()
+    assert dlg.confirm_btn.isEnabled()
+
+
+def test_primary_go_glossary_asks_about_unsaved_dict_edits(qapp, tmp_path, monkeypatch):
+    """‘닫고 ③으로’도 일반 닫기처럼 저장 안 한 사전 고침을 묻는다 (거절하면 창을 둔다)."""
+    info, fd, dlg = _open(tmp_path, "primary_dict", pages=1)
+    _primary_ready(dlg, monkeypatch)
+    dlg.show()
+    asked = []
+    answers = [False, True]
+    monkeypatch.setattr(dlg, "_dict_unsaved_ok", lambda: asked.append(1) or answers.pop(0))
+    dlg.confirm_btn.click()
+    assert asked == [1] and dlg.isVisible() and not dlg.go_next_requested  # 거절: 창·요청 그대로
+    dlg.confirm_btn.click()
+    assert asked == [1, 1] and not dlg.isVisible() and dlg.go_next_requested
+
+
+def test_primary_go_glossary_refused_while_card_viewer_has_unsaved_edit(qapp, tmp_path, monkeypatch):
+    """열린 카드 보기가 닫기를 거절하면(고친 원문) ‘닫고 ③으로’도 창을 닫지 않는다."""
+    info, fd, dlg = _open(tmp_path, "primary_viewer", pages=1)
+    _primary_ready(dlg, monkeypatch)
+    dlg.show()
+    v = dlg.open_viewer((str(fd), 1, "본문"))
+    assert v is not None and v.isVisible()
+    refuse = [True]
+    monkeypatch.setattr(type(v), "closeEvent", lambda self, ev: ev.ignore() if refuse[0] else ev.accept())  # 고친 원문
+    dlg.confirm_btn.click()
+    assert dlg.isVisible() and v.isVisible() and not dlg.go_next_requested
+    refuse[0] = False  # 저장하거나 버림
+    dlg.confirm_btn.click()
+    assert not dlg.isVisible() and dlg.go_next_requested
 
 
 def test_primary_button_disabled_while_rereading_with_tooltip(qapp, tmp_path, monkeypatch):

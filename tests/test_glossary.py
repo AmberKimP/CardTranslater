@@ -268,7 +268,13 @@ def test_glossary_review_dialog_edit_sort_add_and_confirm(tmp_path, monkeypatch)
     assert hh.sortIndicatorSection() == C["등장 횟수"] and hh.sortIndicatorOrder() == Qt.SortOrder.DescendingOrder
     assert dlg.table.item(0, C["원문 용어"]).text() == "炎"
     # 확정 단추는 아래 줄 ‘번역 시작’ (머리 줄이 아니라)
-    assert dlg.ok_btn.text() == "번역 시작 (보통)" and dlg.ok_btn.y() == dlg.rebuild_btn.y()
+    from PySide6.QtCore import QPoint
+
+    dlg.show()
+    QApplication.processEvents()
+    assert dlg.ok_btn.text() == "번역 시작 (보통)"
+    assert dlg.rebuild_btn.mapTo(dlg, QPoint(0, 0)).y() < dlg.ok_btn.mapTo(dlg, QPoint(0, 0)).y()  # 후보 다시 만들기는 머리 줄
+    dlg.close()
     dlg.only_check.setChecked(False)
 
     dlg.table.sortItems(C["원문 용어"])  # 머리글 정렬 (다시 누르면 반대)

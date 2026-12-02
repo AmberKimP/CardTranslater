@@ -232,7 +232,7 @@ class StepActions:
             show_problem(self.page, "아이콘을 찾지 못했습니다", scan.get("note") or "",
                          "원문 확인은 할 수 있습니다. 아이콘은 창의 ‘아이콘 다시 찾기’로 다시 찾을 수 있습니다.")
         elif scan.get("note"):
-            self.page.win.statusBar().showMessage(scan["note"], 8000)
+            self._note(scan["note"])
         # 지난번 창이 아직 뒤에서 다시 읽는 중이면 그 창을 다시 연다 (읽는 중 표시·줄이 이어지게)
         old = getattr(self, "_sc_dlg", None)
         try:
@@ -255,23 +255,26 @@ class StepActions:
         sc_pdir = Path(self.pdir)
 
         def go_glossary():
-            """2A의 ‘닫고 ③ 용어집으로’: 닫힌 뒤 한 박자 뒤에 불린다 (그사이 다른 프로젝트를 열었으면 열지 않는다)."""
+            """2A의 ‘닫고 ③ 용어집으로’: 닫은 뒤 처리(새로 고침·다시 지우기)를 마친 다음에 연다 (그사이 다른 프로젝트를
+            열었으면 열지 않는다)."""
             try:
                 if self._same_project(sc_pdir):
                     self.glossary()
             except RuntimeError:  # 지워진 화면
                 return
-        dlg.go_next = go_glossary
+        dlg.go_next_requested = False
         dlg.exec()
+        go_next = bool(dlg.go_next_requested)
+        dlg.go_next_requested = False
         self.page.refresh()
         # 원문이 바뀐 파일 중 이미 글자를 지운 파일은 다시 지운다 (이 프로젝트 파일만, 아직 확인하지 않은 칸이 있는
         # 파일은 확인한 뒤에). 다시 읽는 중이면 다 읽은 뒤에
         pdir = Path(self.pdir)  # 다 읽은 뒤에 지울 때 그사이 다른 프로젝트를 열었으면 지우지 않는다
 
-        def erase():
+        def erase(after=None) -> bool:
             if Path(self.pdir) != pdir:
-                return
-            self._erase_stale(all_dirs, self._changed_cells(files))
+                return False
+            return self._erase_stale(all_dirs, self._changed_cells(files), after)
         if dlg.reading:
             def idle():
                 dlg.on_idle = None
@@ -279,8 +282,10 @@ class StepActions:
                     self.page.refresh()
                 erase()
             dlg.on_idle = idle
-        else:
-            erase()
+            if go_next:  # 다시 읽기는 뒤에서 계속: 지우기는 다 읽은 뒤에 하므로 ③을 먼저 연다
+                go_glossary()
+        elif not erase(go_next and go_glossary or None) and go_next:
+            go_glossary()  # 다시 지우는 일이 없었으면 바로 (있으면 그 작업이 끝난 뒤에 go_glossary가 불린다)
 
     @staticmethod
     def _changed_cells(files: list[dict]) -> list[dict]:
@@ -291,7 +296,7 @@ class StepActions:
                     for c in service.extracted_cells(f["dir"]) if c.get("icon_changed")]
         return out
 
-    def _erase_stale(self, dirs: list[str], cells: list[dict] | None = None):
+    def _erase_stale(self, dirs: list[str], cells: list[dict] | None = None, after=None) -> bool:
         """② 원문 확인을 닫은 뒤: 이미 글자를 지운 파일 중 원문이 바뀐 쪽이 있고 바뀐 칸이 모두 확인된(두 번 읽어 같음·
         사람이 확인) 파일을 묻지 않고 다시 지운다 (지운 결과가 예전 원문 기준이면 한글 넣기가 어긋난다). 확인이 남은
         파일은 지우지 않고 알린다. 판정은 service.stale_erase_files."""
@@ -304,10 +309,25 @@ class StepActions:
                                     f"아이콘이 바뀐 칸 중 아직 확인하지 않은 칸이 있어 파일 {len(waiting)}개는 다시 지우지 "
                                     "않았습니다.\n② 원문 확인에서 그 칸을 확정하면 ⑥ 한글 넣기가 다시 지웁니다.")
         if not stale:
-            return
+            return False
         job = worker.Job(service.erase_game_files, self.pdir, stale)
-        bg_erase.run_exclusive(self.page, f"원문이 바뀐 파일 {len(stale)}개 글자 다시 지우는 중", job,
-                               self._erase_stale_done, _fail_as(self.page, "글자를 다시 지우지 못했습니다"))
+        fail = _fail_as(self.page, "글자를 다시 지우지 못했습니다")
+
+        def done(r):
+            try:
+                self._erase_stale_done(r)
+            finally:
+                if after is not None:
+                    after()
+
+        def failed(m):
+            try:
+                fail(m)
+            finally:
+                if after is not None:
+                    after()
+        bg_erase.run_exclusive(self.page, f"원문이 바뀐 파일 {len(stale)}개 글자 다시 지우는 중", job, done, failed)
+        return True
 
     def _erase_stale_done(self, r):
         self.page.refresh()
@@ -541,7 +561,7 @@ class StepActions:
         summary = (f"서로 다른 원문 {r.cells}칸: 이번에 번역 {r.translated}, 용어집으로 바로 {r.from_glossary}, "
                    f"이미 번역됨 {r.cached}." + ("\n확인: " + ", ".join(issues) if issues else "")
                    + (f"\n{r.excel_note}" if getattr(r, "excel_note", "") else ""))
-        if not issues:  # 문제 없이 끝남: 창 대신 알림 한 줄 (조건이 맞으면 ⑤ 번역 검수도 바로 연다)
+        if not issues and not getattr(r, "excel_note", ""):  # 문제 없이 끝남: 창 대신 알림 한 줄 (조건이 맞으면 ⑤ 번역 검수도 바로 연다)
             if not self._same_project(pdir):
                 return
             line = summary.replace("\n", " ")

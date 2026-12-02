@@ -943,7 +943,7 @@ class ExcludePagesDialog(QDialog):
                 if self.list.item(i).checkState() == Qt.CheckState.Checked]
 
     def accept(self):
-        service.set_pages(self.file_dir, self.checked(), self.reason.text().strip())
+        service.set_pages(self.file_dir, self.checked(), self.reason.text().strip())  # 빈 이유는 기존 이유를 지우지 않는다
         super().accept()
 
     def _sendable(self) -> list[int]:

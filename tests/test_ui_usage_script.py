@@ -88,6 +88,19 @@ def test_since_version_option_in_main(tmp_path, capsys):
     assert "new_btn" in out and "old_btn" not in out
 
 
+def test_old_log_names_merge_with_new_names(tmp_path):
+    m = _mod()
+    p = tmp_path / "a.log"
+    p.write_text(_start("10:00:00", "1.44.3") + _ln("10:00:01", "9A", "9A-16") + _ln("10:00:02", "0F", "_top_order[9]")
+                 + _start("11:00:00", "1.44.5") + _ln("11:00:01", "9A", "folder_btn") + _ln("11:00:02", "0F", "close_btn")
+                 + _ln("11:00:03", "0B", "9A-16"), encoding="utf-8")  # 다른 창의 같은 이름은 그대로
+    ev = m.read([p])
+    assert [(e[2], e[3]) for e in ev] == [("9A", "folder_btn"), ("0F", "close_btn"), ("9A", "folder_btn"),
+                                          ("0F", "close_btn"), ("0B", "9A-16")]
+    out = m.report(ev)
+    assert "2  9A folder_btn" in out and "2  0F close_btn" in out
+
+
 def test_flow_joining_clicks_and_same_spot_other_button(tmp_path):
     m = _mod()
     p = tmp_path / "a.log"
