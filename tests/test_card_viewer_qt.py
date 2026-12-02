@@ -1170,3 +1170,109 @@ def test_typing_name_with_unsaved_box_saves_box_too(qapp, tmp_path, monkeypatch)
     assert r["icons"][0]["name"] == "lily" and r["icons"][0]["pending"]
     assert "자리도 저장함" in v.flash_label.text()
     v.close()
+
+
+# ---------------------------------------------------------------- P1-1: 상자를 그리면 상자 옆에 ‘저장 (Enter)’
+def _draw_box(v, a=(20, 20), b=(120, 120)):
+    view = v.view
+    s, ox, oy = view._geom()
+    p0 = QPointF(ox + a[0] * s, oy + a[1] * s).toPoint()
+    p1 = QPointF(ox + b[0] * s, oy + b[1] * s).toPoint()
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=p0)
+    QTest.mouseMove(view, p1)
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=p1)
+    QApplication.processEvents()
+    return p0, p1
+
+
+def test_float_save_button_appears_beside_new_box_and_enter_saves(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QRect
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="floatsave")
+    calls = []
+    monkeypatch.setattr(v, "_save_box", lambda: calls.append(1))
+    v.resize(1300, 800)
+    v.show()
+    v.activateWindow()
+    QTest.qWaitForWindowExposed(v)
+    fb = v.float_btn
+    assert fb.text() == "저장 (Enter)" and not fb.isVisible()  # 상자를 그리기 전에는 없다
+    _draw_box(v)
+    assert fb.isVisible() and v.view.new is not None
+    box = v.view._rect(v.view.new).toRect()
+    r = fb.geometry()
+    assert not r.intersects(box)  # 상자를 가리지 않는다
+    gap = max(box.left() - r.right(), r.left() - box.right(), box.top() - r.bottom(), r.top() - box.bottom())
+    assert gap <= 40, gap  # 상자 경계에서 40px 안
+    assert QRect(0, 0, v.view.width(), v.view.height()).contains(r)
+    QTest.keyClick(v, Qt.Key.Key_Return)
+    assert calls == [1]  # Enter로 _save_box
+    v.close()
+
+
+def test_float_save_button_click_saves_and_elsewhere_click_hides(qapp, tmp_path, monkeypatch):
+    info, fd, files, v = _viewer(qapp, tmp_path, name="floatsave2")
+    calls = []
+    monkeypatch.setattr(v, "_save_box", lambda: calls.append(1))
+    v.show()
+    v.activateWindow()
+    QTest.qWaitForWindowExposed(v)
+    _draw_box(v)
+    assert v.float_btn.isVisible()
+    QTest.mouseClick(v.float_btn, Qt.MouseButton.LeftButton)
+    assert calls == [1]
+    assert v.save_btn.isEnabled()  # 저장 단추는 그대로 있다 (놓는 즉시 저장하지 않는다: 그린 것만으로는 저장 안 됨)
+    _draw_box(v, (300, 30), (400, 130))
+    assert v.float_btn.isVisible()
+    QTest.mouseClick(v.fit_btn, Qt.MouseButton.LeftButton)  # 다른 곳을 누른다
+    assert not v.float_btn.isVisible()
+    assert v.view.new is not None  # 상자 자체는 그대로
+    v.close()
+
+
+def test_float_save_button_hides_when_box_cleared_and_keeps_button_codes(qapp, tmp_path):
+    from app.qt import ui_codes
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="floatsave3")
+    v.show()
+    QTest.qWaitForWindowExposed(v)
+    before = {b.text(): ui_codes.button_code(b) for b in v.findChildren(QAbstractButton) if b is not v.float_btn}
+    _draw_box(v)
+    assert v.float_btn.isVisible()
+    # 상자를 지우면(빈 곳을 짧게 누름) 단추도 사라진다
+    view = v.view
+    s, ox, oy = view._geom()
+    p = QPointF(ox + 600 * s, oy + 100 * s).toPoint()
+    QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=p)
+    assert view.new is None and not v.float_btn.isVisible()
+    after = {b.text(): ui_codes.button_code(b) for b in v.findChildren(QAbstractButton) if b is not v.float_btn}
+    assert before == after  # 떠 있는 단추가 다른 버튼 코드를 밀지 않는다
+    assert ui_codes.button_code(v.float_btn).startswith("2B-")
+    v.close()
+
+
+# ---------------------------------------------------------------- P2-5: 왼쪽 이동 단추 5개를 한 줄로
+def test_left_nav_buttons_are_one_compact_row_with_stable_codes(qapp, tmp_path):
+    from app.qt import ui_codes
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="navrow")
+    v.show()
+    QTest.qWaitForWindowExposed(v)
+    keys = ("prev", "next", "prev_card_bad", "next_card_bad", "next_card")
+    ys = {v.nav_btns[k].mapTo(v, v.nav_btns[k].rect().center()).y() for k in keys}
+    assert max(ys) - min(ys) <= 2, ys  # 한 줄
+    xs = [v.nav_btns[k].mapTo(v, v.nav_btns[k].rect().topLeft()).x() for k in keys]
+    assert xs == sorted(xs)  # ◀ ▶ ◀◀ ▶▶ 카드▶▶ 차례
+    assert all(v.nav_btns[k].width() <= 60 for k in keys)
+    assert all(v.nav_btns[k].toolTip() for k in keys)
+    # 버튼 코드는 만든 순서 그대로 (이동 단추: 목록으로 다음 18~20, 맨 뒤 이 카드 영역 고치기·문제 카드 두 개)
+    assert [ui_codes.button_code(v.nav_btns[k]) for k in ("prev_bad", "prev", "next", "next_card")] == \
+           ["2B-17", "2B-18", "2B-19", "2B-20"]
+    assert ui_codes.button_code(v.card_regions_btn) == "2B-22"
+    assert ui_codes.button_code(v.nav_btns["prev_card_bad"]) == "2B-23"
+    assert ui_codes.button_code(v.nav_btns["next_card_bad"]) == "2B-24"
+    # 단축키(Alt+←/→, Alt+Shift+←/→)는 그대로 이동한다
+    start = v.key
+    QTest.keyClick(v, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+    assert v.key != start or len(v.flat) == 1
+    v.close()

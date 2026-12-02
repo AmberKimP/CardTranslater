@@ -73,6 +73,7 @@ def owner_of(w: QWidget) -> QWidget | None:
 
 
 LATE = "ui_code_late"  # 이 속성이 참인 버튼(창이 그때그때 만드는 버튼)은 고정 버튼 뒤에 센다
+LAST = "ui_code_last"  # 이 속성이 참인 버튼(떠 있는 단추 등)은 LATE 버튼까지 다 센 맨 뒤에 센다 (다른 번호를 밀지 않게)
 
 
 def button_code(b: QAbstractButton) -> str:
@@ -83,7 +84,9 @@ def button_code(b: QAbstractButton) -> str:
     if own is None:
         return "??-00"
     buttons = [x for x in own.findChildren(QAbstractButton) if owner_of(x) is own]
-    buttons = [x for x in buttons if not x.property(LATE)] + [x for x in buttons if x.property(LATE)]
+    buttons = ([x for x in buttons if not x.property(LATE) and not x.property(LAST)]
+               + [x for x in buttons if x.property(LATE) and not x.property(LAST)]
+               + [x for x in buttons if x.property(LAST)])
     n = buttons.index(b) + 1 if b in buttons else 0
     return f"{code_of(own)}-{n:02d}"
 

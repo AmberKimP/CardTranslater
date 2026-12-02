@@ -565,3 +565,88 @@ def test_add_files_regions_not_opened_after_switching_project(qapp, tmp_path, mo
     _quiet(qapp)
     assert opened == []
     win.close()
+
+
+# ---------------------------------------------------------------- P1-2: 2A ‘닫고 ③ 용어집으로’ 콜백 (steps.py)
+@pytest.mark.parametrize("same_project", [True, False])
+def test_source_check_go_glossary_callback_opens_glossary_only_in_same_project(qapp, tmp_path, monkeypatch, same_project):
+    import app.qt.source_check as sc
+    from app.qt.steps import StepActions
+
+    win, page, _info = _open_page(tmp_path)
+    steps = page.steps
+    made = []
+
+    class FakeDialog:
+        def __init__(self, pdir, files, parent=None, engine=None, focus=None, scope=None):
+            self.project_dir, self.reading, self.on_idle, self.go_next = pdir, set(), None, None
+            made.append(self)
+
+        def exec(self):
+            return 1
+
+        def refresh(self):
+            pass
+
+    monkeypatch.setattr(sc, "SourceCheckDialog", FakeDialog)
+    monkeypatch.setattr(steps, "_changed_cells", lambda files: [])
+    monkeypatch.setattr(steps, "_erase_stale", lambda *a, **k: None)
+    opened = []
+    monkeypatch.setattr(steps, "glossary", lambda: opened.append(1))
+    steps._open_source_check([], None, None, {})
+    assert len(made) == 1 and made[0].go_next is not None
+    if not same_project:  # 닫은 뒤 다른 프로젝트를 열었다
+        monkeypatch.setattr(StepActions, "pdir", property(lambda s: Path(tmp_path) / "other"))
+    made[0].go_next()
+    assert opened == ([1] if same_project else [])
+    win.close()
+
+
+# ---------------------------------------------------------------- P2-3: 3A ‘용어 후보 다시 만들기…’는 머리, ‘번역 시작’은 맨 아래
+def _center_y(w, win):
+    return w.mapTo(win, w.rect().center()).y()
+
+
+def test_glossary_rebuild_moves_to_header_away_from_start_button(qapp, tmp_path):
+    from app.qt.glossary_review import GlossaryReviewDialog
+
+    d = GlossaryReviewDialog(tmp_path, [{"원문 용어": "Gold", "번역": "금"}])
+    d.resize(1300, 800)
+    d.show()
+    qapp.processEvents()
+    assert abs(_center_y(d.rebuild_btn, d) - _center_y(d.export_btn, d)) <= 3  # 엑셀 단추와 같은 줄 (머리)
+    assert d.rebuild_btn.mapTo(d, d.rebuild_btn.rect().topLeft()).x() > d.export_btn.mapTo(d, d.export_btn.rect().topLeft()).x()
+    assert _center_y(d.rebuild_btn, d) < _center_y(d.ok_btn, d) - 300  # 번역 시작과 다른 줄
+    d.reject()
+
+
+# ---------------------------------------------------------------- P2-1: 주 단추가 닫기/취소 왼쪽 (Windows 표준)
+def _row_left_of(primary, close, win):
+    p, c = primary.mapTo(win, primary.rect().topRight()), close.mapTo(win, close.rect().topLeft())
+    return abs(_center_y(primary, win) - _center_y(close, win)) <= 3 and p.x() <= c.x()
+
+
+def test_primary_button_is_left_of_close_in_custom_bottom_rows(qapp, tmp_path):
+    from app.qt.cut_preview import CutPreviewDialog
+    from app.qt.dialogs import PRIMARY_QSS
+    from app.qt.glossary_review import GlossaryReviewDialog
+
+    d = GlossaryReviewDialog(tmp_path, [{"원문 용어": "Gold", "번역": "금"}])
+    d.resize(1300, 800)
+    d.show()
+    qapp.processEvents()
+    from PySide6.QtWidgets import QPushButton
+
+    close = next(b for b in d.findChildren(QPushButton) if b.text().startswith("닫기"))
+    assert d.ok_btn.styleSheet() == PRIMARY_QSS and _row_left_of(d.ok_btn, close, d)  # 3A
+    assert close.mapTo(d, close.rect().topRight()).x() > d.width() - 40  # 오른쪽 정렬
+    d.reject()
+    from PIL import Image
+
+    png = tmp_path / "t.png"
+    Image.new("RGB", (200, 120), "white").save(png)
+    cut = CutPreviewDialog(png, 5, 1)  # 0L (예전부터 확인 | 취소)
+    cut.show()
+    qapp.processEvents()
+    assert cut.ok.styleSheet() == PRIMARY_QSS and _row_left_of(cut.ok, cut.cancel, cut)
+    cut.reject()

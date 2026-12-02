@@ -103,7 +103,7 @@ def test_close_buttons_bottom_right_in_review_and_region_editor(qapp, tmp_path, 
     ed.show()
     qapp.processEvents()
     r, s = _rect(ed.close_btn, ed), _rect(ed.save_btn, ed)
-    assert r.bottom() > ed.height() - 60 and r.right() <= s.left()  # 저장(주 버튼) 바로 왼쪽
+    assert r.bottom() > ed.height() - 60 and s.right() <= r.left()  # Windows 표준: 저장하고 닫기(주 버튼)가 닫기 바로 왼쪽
     from app.qt import ui_codes
 
     assert ui_codes.button_code(ed.close_btn) == "0F-05"  # 자리가 바뀌어도 코드는 그대로
@@ -200,3 +200,53 @@ def test_edge_outside_shows_resize_cursor(qapp):
     sc._update_edge_cursor(QPointF(92, 35))
     assert v.viewport().cursor().shape() == Qt.CursorShape.ArrowCursor
     v.close()
+
+
+# ---------------------------------------------------------------- P2-2: 0F 주 단추 ‘저장하고 닫기’ · Ctrl+S는 저장만
+def test_save_and_close_primary_closes_window_but_ctrl_s_only_saves(qapp, tmp_path):
+    from PySide6.QtCore import Qt
+
+    from app.qt.dialogs import PRIMARY_QSS
+
+    ed = _editor(tmp_path / "sc")
+    ed.resize(1200, 800)
+    ed.show()
+    ed.activateWindow()
+    qapp.processEvents()
+    assert ed.save_btn.text() == "저장하고 닫기" and ed.save_btn.objectName() == "save_btn"
+    assert ed.save_btn.styleSheet() == PRIMARY_QSS and ed.close_btn.objectName() == "close_btn"
+    saved = []
+    ed.saved.connect(lambda *a: saved.append(1))
+    _draw(ed, 0.1)
+    assert ed.dirty
+    QTest.keyClick(ed, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    assert saved == [1] and not ed.dirty and ed.isVisible()  # Ctrl+S: 저장만, 창은 그대로
+    _draw(ed, 0.4)
+    assert ed.dirty
+    ed.save_btn.click()  # 주 단추 한 번: 저장하고 닫힘
+    assert saved == [1, 1] and not ed.dirty and not ed.isVisible()
+
+
+def test_save_and_close_keeps_window_when_save_fails(qapp, tmp_path, monkeypatch):
+    ed = _editor(tmp_path / "sc2")
+    ed.show()
+    qapp.processEvents()
+    _draw(ed, 0.1)
+    monkeypatch.setattr(service, "save_region_template", lambda *a, **k: ["영역 겹침"])
+    ed.save_btn.click()
+    assert ed.isVisible() and ed.dirty  # 저장하지 못했으면 닫지 않는다
+    monkeypatch.undo()
+    ed.dirty = False
+    ed.close()
+
+
+def test_primary_left_of_close_in_0f(qapp, tmp_path):
+    ed = _editor(tmp_path / "ord")
+    ed.resize(1200, 800)
+    ed.show()
+    qapp.processEvents()
+    s, c = _rect(ed.save_btn, ed), _rect(ed.close_btn, ed)
+    assert abs(s.center().y() - c.center().y()) <= 3 and s.right() <= c.left()
+    assert c.right() > ed.width() - 40  # 닫기가 맨 오른쪽, 주 단추는 그 왼쪽 (오른쪽 정렬)
+    ed.dirty = False
+    ed.close()

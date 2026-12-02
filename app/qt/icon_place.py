@@ -47,7 +47,8 @@ def busy(fn):
 
 
 # ================================================================ 아이콘 자리 그림
-EDGE_PX = 7  # 상자 테두리를 잡는 너비 (화면 px)
+FLOAT_GAP = 6  # 떠 있는 저장 단추와 상자 테두리 사이 (화면 px)
+EDGE_PX = 7 # 상자 테두리를 잡는 너비 (화면 px)
 MAX_ZOOM = 12.0
 
 
@@ -161,8 +162,36 @@ class IconPlaceView(QWidget):
         s, ox, oy = self._geom()
         return QRectF(ox + b[0] * s, oy + b[1] * s, (b[2] - b[0]) * s, (b[3] - b[1]) * s)
 
+    # ------------------------------------------------------------ 떠 있는 저장 단추
+    def place_float(self) -> None:
+        """떠 있는 단추(float_btn)를 새 자리 상자 바깥 모서리 옆(상자 테두리에서 FLOAT_GAP px)에 둔다. 상자를 가리지 않게
+        오른쪽 아래 → 왼쪽 아래 → 오른쪽 위 → 왼쪽 위 순으로 그림 틀 안에 들어가는 첫 자리."""
+        btn = getattr(self, "float_btn", None)
+        if btn is None or not btn.isVisible() or not self.new:
+            return
+        from PySide6.QtCore import QPoint
+
+        r = self._rect(self.new)
+        w, h, g = btn.width(), btn.height(), FLOAT_GAP
+        bounds = QRectF(0, 0, self.width(), self.height())
+        spots = ((r.right() + g, r.bottom() + g), (r.left() - g - w, r.bottom() + g),
+                 (r.right() + g, r.top() - g - h), (r.left() - g - w, r.top() - g - h),
+                 (r.right() + g, r.top()), (r.left() - g - w, r.top()),
+                 (r.left(), r.bottom() + g), (r.left(), r.top() - g - h))
+        x, y = next(((sx, sy) for sx, sy in spots if bounds.contains(QRectF(sx, sy, w, h))),
+                    (min(max(r.right() + g, 0), self.width() - w), min(max(r.bottom() + g, 0), self.height() - h)))
+        pt = QPoint(int(x), int(y))
+        if btn.pos() != pt:
+            btn.move(pt)
+        btn.raise_()
+
+    def resizeEvent(self, e):  # noqa: N802 - Qt 이름
+        super().resizeEvent(e)
+        self.place_float()
+
     # ------------------------------------------------------------ 그리기
     def paintEvent(self, _e):
+        self.place_float()  # 확대·이동·크기 바뀜을 따라간다 (자리가 같으면 움직이지 않는다)
         p = QPainter(self)
         p.fillRect(self.rect(), QColor("#FAFAFA"))
         if self._pm.isNull():

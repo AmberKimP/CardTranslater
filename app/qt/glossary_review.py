@@ -84,11 +84,11 @@ class GlossaryReviewDialog(QDialog):
 
     # ================================================================ 화면 만들기
     # 배치 (카드 보기와 같은 틀, work_layout). 나눠 보기(기본):
-    #   머리: 제목 · 개수 칩 · 알림 · (엑셀로 내보내기 · 엑셀에서 가져오기)
+    #   머리: 제목 · 개수 칩 · 알림 · (엑셀로 내보내기 · 엑셀에서 가져오기 · 용어 후보 다시 만들기)
     #   왼쪽(무엇): 이 용어가 나온 카드 영역 그림 (◀ 1 / 2 ▶) · 그 원문
     #   가운데(어디): 찾기 · 볼 것만 · 표로 보기 · 용어 목록(원문 · 번역 · 등장 횟수) · 이동 단추 · 용어 더하기 · 고른 줄 빼기
     #   오른쪽(어떻게): 원문 용어 · 번역 · 후보 ‘이것 쓰기’ · 분류 · 변형 · 메모 · 큰 ‘확인 → 다음 볼 것’
-    #   아래: (후보 다시 만들기 · 닫기 · 번역 시작) — 다른 창처럼 확정 단추는 아래 오른쪽
+    #   아래: (번역 방식 · 번역 시작 · 닫기) — Windows 표준: 주 단추가 닫기 왼쪽, 오른쪽 정렬
     # ‘표로 보기’(처음): 모든 열이 있는 넓은 표 하나 (한꺼번에 고치기). 데이터는 늘 표에 있다.
     # 버튼 코드는 예전 순서(찾기 지우기 · 볼 것만 · 표 · 용어 더하기 · 고른 줄 빼기 · 엑셀로 내보내기 · 엑셀에서 가져오기 ·
     # 후보 다시 만들기 · 용어집 확정 · 닫기)대로 붙이고, 새 단추(이동·표로 보기·확인·나온 곳 넘기기)는 맨 뒤에 붙인다.
@@ -176,12 +176,12 @@ class GlossaryReviewDialog(QDialog):
         for c in self.chips.values():
             header.addWidget(c)
         header.addWidget(self.flash_label, 1)
-        for b in (self.export_btn, self.import_btn):
+        for b in (self.export_btn, self.import_btn, self.rebuild_btn):  # 후보 다시 만들기는 번역 시작과 다른 줄(머리)에
             header.addWidget(b)
         bottom = QHBoxLayout()
         bottom.setSpacing(10)
         bottom.addStretch(1)
-        for b in (self.rebuild_btn, close, self.mode_combo, self.ok_btn):
+        for b in (self.mode_combo, self.ok_btn, close):  # Windows 표준: 주 단추(번역 시작)가 닫기 왼쪽, 오른쪽 정렬
             bottom.addWidget(b)
         self._sync_start_text()
         self._only_row.addWidget(self.toggle_btn)

@@ -136,3 +136,78 @@ def test_result_viewer_shows_markers_follows_and_saves_breaks(qapp, tmp_path, mo
     assert info1["ko"] == ko and info1["ko_paragraph_breaks"] == [1, 2]
     assert service.mark_paragraphs(info1["ko"], info1["ko_paragraph_breaks"]).count("[====]") == 2
     v.close()
+
+
+# ---------------------------------------------------------------- P1-3: 9A 저장하고 다시 넣고 다음 문제 쪽으로
+def _problem_pages(monkeypatch, bad=(1, 2)):
+    real = service.result_pages
+    monkeypatch.setattr(service, "result_pages",
+                        lambda d: [dict(p, status=["넘침"] if p["page"] in bad else []) for p in real(d)])
+
+
+def _dirty_edit(v):
+    v.pages.setCurrentRow(0)
+    v.regions.setCurrentRow(1)
+    v.edit_text.setPlainText(v.edit_text.toPlainText() + " 고침")
+    assert v.redo_btn.isEnabled()
+
+
+def test_next_bad_button_sits_under_redo_button_and_goes_to_problem_page(qapp, tmp_path, monkeypatch):
+    from app.qt.results import ResultViewer
+
+    info, fd, cards = _r9a_project(tmp_path, monkeypatch)
+    _problem_pages(monkeypatch)
+    v = ResultViewer([("이미지", fd / "translated")])
+    v.resize(1500, 900)
+    v.show()
+    qapp.processEvents()
+    b, r = v.next_bad_btn, v.redo_btn
+    assert b.text() == "문제 쪽 ▶▶"
+    assert b.mapTo(v, b.rect().topLeft()).y() >= r.mapTo(v, r.rect().bottomLeft()).y()  # 바로 아래
+    assert v.nav.buttons["next_bad"].text() == "문제 쪽 ▶▶"  # 왼쪽 이동 단추는 그대로
+    v.pages.setCurrentRow(0)
+    b.click()
+    assert v.pages.currentRow() == 1
+    b.click()  # 더 뒤에 문제 쪽이 없으면 머문다 (알림)
+    assert v.pages.currentRow() == 1
+    v.close()
+
+
+def test_ctrl_enter_saves_recomposes_then_moves_to_next_problem_page_but_button_stays(qapp, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from app.qt import results
+    from app.qt.results import ResultViewer
+
+    info, fd, cards = _r9a_project(tmp_path, monkeypatch)
+    _problem_pages(monkeypatch)
+    v = ResultViewer([("이미지", fd / "translated")])
+    v.show()
+    v.activateWindow()
+    qapp.processEvents()
+    jobs = []
+    monkeypatch.setattr(results.bg_erase, "run_exclusive", lambda *a, **k: jobs.append(a))
+    # 단추: 저장하고 다시 넣은 뒤에도 그 쪽에 머문다
+    _dirty_edit(v)
+    v.redo_btn.click()
+    assert len(jobs) == 1
+    jobs[0][3](SimpleNamespace(state="done", error="", blocking=[]))  # 다시 넣기가 끝난 것을 흉내
+    assert v.pages.currentRow() == 0
+    # Ctrl+Enter: 끝나면 다음 문제 쪽
+    _dirty_edit(v)
+    QTest.keyClick(v, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    assert len(jobs) == 2
+    assert v.pages.currentRow() == 0  # 끝나기 전에는 그대로
+    jobs[1][3](SimpleNamespace(state="done", error="", blocking=[]))
+    assert v.pages.currentRow() == 1
+    # 다시 넣기가 실패하면 옮기지 않는다
+    v.pages.setCurrentRow(0)
+    _dirty_edit(v)
+    v.save_edit(advance=True)
+    monkeypatch.setattr(results, "show_problem", lambda *a, **k: None)
+    jobs[2][3](SimpleNamespace(state="failed", error="x", blocking=[]))
+    assert v.pages.currentRow() == 0
+    v.close()

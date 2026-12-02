@@ -109,7 +109,8 @@ def test_focus_arg_selects_card(qapp, tmp_path):
 def test_kinds_tab_stage_name_makes_regions_pending_and_confirm_all_writes(qapp, tmp_path):
     info, fd, dlg = _open(tmp_path, "kinds", pages=2)
     assert dlg.tabs.tabText(1) == "아이콘 종류 (1)" and dlg.confirm_btn.text() == "모두 확정 (0)"
-    assert not dlg.confirm_btn.isEnabled()
+    assert not dlg.confirm_btn.isEnabled()  # 확정 전 0이지만 고칠 것이 있어 ③으로 보내지 않는다
+    assert dlg.confirm_btn.toolTip() == "고칠 것 2개를 카드 보기에서 먼저 고치세요" and dlg.chips["fix"].text() == "고칠 것 2"
     assert "이름 없음" in dlg.kind_table.item(0, 5).text()
     _name_kind(dlg)
     assert dlg.confirm_btn.text() == "모두 확정 (2)" and dlg.confirm_btn.isEnabled()
@@ -122,7 +123,7 @@ def test_kinds_tab_stage_name_makes_regions_pending_and_confirm_all_writes(qapp,
     assert _source(fd, 1) == "AB[[?]]CD"  # 확정 전: 원문은 그대로
     dlg.confirm_btn.click()
     assert _source(fd, 1) == "AB[[lily]]CD" and _source(fd, 2) == "AB[[lily]]CD"
-    assert dlg.confirm_btn.text() == "모두 확정 (0)" and dlg.saved
+    assert dlg.confirm_btn.text() == "닫고 ③ 용어집으로" and dlg.saved
     assert dlg.chips["fix"].text() == "고칠 것 0"
     dlg.close()
 
@@ -465,3 +466,97 @@ def test_close_while_reading_notes_on_project_page_not_popup(qapp, tmp_path, mon
     _info2, fd2, dlg2 = _open(tmp_path, "readnote2", pages=1)  # 부모 없음: 알림 줄이 없어도 오류 없이
     dlg2.enqueue_reread([{"file_dir": fd2, "page": 1, "region": "본문"}])
     dlg2.reject()
+
+
+# ---------------------------------------------------------------- P1-2: 주 단추에 개수 · 0이면 ‘닫고 ③ 용어집으로’
+def test_primary_button_shows_count_then_goes_to_glossary(qapp, tmp_path, monkeypatch):
+    from app.qt.source_check import GO_GLOSSARY_TEXT
+
+    info, fd, dlg = _open(tmp_path, "primary", pages=2)
+    _name_kind(dlg)  # 이름을 정하면 그 모양의 영역이 확정 전이 된다
+    n = len(dlg.pending_keys())
+    assert n > 0 and dlg.confirm_btn.text() == f"모두 확정 ({n})" and dlg.confirm_btn.isEnabled()
+    hits = []
+    dlg.go_next = lambda: hits.append(1)
+    monkeypatch.setattr(dlg, "pending_keys", lambda: [])  # 확정 전이 0이 됨
+    monkeypatch.setattr(dlg, "_status", lambda r: "ok")  # 고칠 것도 0
+    dlg.reading = set()
+    dlg._update_chips()
+    assert dlg.confirm_btn.text() == GO_GLOSSARY_TEXT == "닫고 ③ 용어집으로" and dlg.confirm_btn.isEnabled()
+    dlg.show()
+    dlg.confirm_btn.click()
+    assert not dlg.isVisible() and hits == []  # 닫힌 뒤 한 박자 뒤에 부른다 (닫는 중에 새 창을 열지 않으려고)
+    qapp.processEvents()
+    assert hits == [1]  # 콜백이 한 번
+
+
+def test_primary_button_disabled_while_rereading_with_tooltip(qapp, tmp_path, monkeypatch):
+    info, fd, dlg = _open(tmp_path, "primary2", pages=1)
+    monkeypatch.setattr(dlg, "pending_keys", lambda: [])
+    monkeypatch.setattr(dlg, "_status", lambda r: "ok")
+    dlg.reading = {("x", 1, "본문")}
+    dlg._update_chips()
+    assert dlg.confirm_btn.text() == "닫고 ③ 용어집으로" and not dlg.confirm_btn.isEnabled()
+    assert dlg.confirm_btn.toolTip() == "다시 읽기가 끝나면 누를 수 있습니다"
+    dlg.reading = set()  # 다시 읽기가 끝남
+    dlg._update_chips()
+    assert dlg.confirm_btn.isEnabled() and dlg.confirm_btn.toolTip() != "다시 읽기가 끝나면 누를 수 있습니다"
+    dlg.close()
+
+
+# ---------------------------------------------------------------- P2-4: 미리 보기 칸 ‘카드 보기 열기’는 줄의 ‘카드 보기’보다 크다
+def test_preview_open_is_bigger_than_row_card_view_buttons_and_enter_opens(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QPushButton
+
+    info, fd, dlg = _open(tmp_path, "bigopen", pages=2)
+    dlg.resize(1400, 800)
+    dlg.show()
+    dlg.activateWindow()
+    qapp.processEvents()
+    opened = []
+    monkeypatch.setattr(dlg, "open_viewer", lambda key: opened.append(key))
+    head = _heads(dlg)[0]
+    dlg.tree.expandItem(head)
+    dlg.tree.setCurrentItem(head.child(0))
+    qapp.processEvents()
+    row_btns = [b for b in dlg.tree.viewport().findChildren(QPushButton) if b.text() == "카드 보기"]
+    assert row_btns
+    assert dlg.preview_open.height() > max(b.height() for b in row_btns)
+    assert dlg.preview_open.height() >= 1.5 * max(b.height() for b in row_btns)
+    dlg.tree.setFocus()
+    QTest.keyClick(dlg.tree, Qt.Key.Key_Return)  # 나무에서 Enter: 고른 영역으로 카드 보기
+    assert opened and opened[0][1] == 1
+    dlg.close()
+
+
+# ---------------------------------------------------------------- P2-1: 주 단추가 닫기 왼쪽 (Windows 표준)
+def test_primary_left_of_close_in_2a(qapp, tmp_path):
+    from app.qt import ui_codes
+
+    info, fd, dlg = _open(tmp_path, "order2a", pages=1)
+    dlg.resize(1400, 800)
+    dlg.show()
+    qapp.processEvents()
+    p, c = dlg.confirm_btn, dlg.close_btn
+    from app.qt.dialogs import PRIMARY_QSS
+
+    assert p.styleSheet() == PRIMARY_QSS  # 주 단추 모양
+    py, cy = p.mapTo(dlg, p.rect().center()).y(), c.mapTo(dlg, c.rect().center()).y()
+    assert abs(py - cy) <= 3  # 같은 줄
+    assert p.mapTo(dlg, p.rect().topRight()).x() <= c.mapTo(dlg, c.rect().topLeft()).x()
+    cc, pc = ui_codes.button_code(c), ui_codes.button_code(p)
+    assert int(cc[3:]) + 1 == int(pc[3:])  # 코드는 만든 순서 그대로: 닫기 다음이 주 단추 (줄 안 자리만 바뀜)
+    dlg.close()
+
+
+def test_primary_not_glossary_while_fix_needed_remains(qapp, tmp_path, monkeypatch):
+    info, fd, dlg = _open(tmp_path, "primary3", pages=2)
+    monkeypatch.setattr(dlg, "pending_keys", lambda: [])
+    dlg.reading = set()
+    dlg._update_chips()
+    n = int(dlg.chips["fix"].text().split()[-1])
+    assert n > 0 and dlg.confirm_btn.text() == "모두 확정 (0)" and not dlg.confirm_btn.isEnabled()
+    assert dlg.confirm_btn.toolTip() == f"고칠 것 {n}개를 카드 보기에서 먼저 고치세요"
+    dlg.close()

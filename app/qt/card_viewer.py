@@ -533,12 +533,16 @@ class CardViewer(QDialog):
         """오른쪽(글·확정): 고른 아이콘 확대 + 어느 [[…]]인지 · 원문 칸 · 큰 확정 단추 · ◀◀ 확정 → 이전 문제 · 단축키 안내.
         왼쪽 칸 아래에 이전·다음 영역·다음 카드 단추와 안내도 붙인다."""
         # 왼쪽 칸 아래: ◀ 이전 영역 | 다음 영역 ▶, 다음 카드 ▶▶, 안내
+        # 자주 쓰지 않는 이동 단추 5개는 작은 한 줄에: ◀ ▶ (영역) · ◀◀ ▶▶ (문제 카드, 맨 나중에 만들어 가운데에 끼운다) · 카드▶ (다음 카드)
         pn = QHBoxLayout()
-        pn.setSpacing(4)
+        pn.setSpacing(3)
         pn.addWidget(self.nav_btns["prev"])
         pn.addWidget(self.nav_btns["next"])
+        pn.addWidget(self.nav_btns["next_card"])
+        self._nav_row = pn
+        for k, text in (("prev", "◀"), ("next", "▶"), ("next_card", "카드▶")):
+            self._compact_nav(self.nav_btns[k], text)
         self._left.addLayout(pn)
-        self._left.addWidget(self.nav_btns["next_card"])
         nav_hint = QLabel(NAV_HINT)
         nav_hint.setWordWrap(True)
         nav_hint.setStyleSheet("color: #8E8E93;")
@@ -607,6 +611,83 @@ class CardViewer(QDialog):
         for b in (*self.nav_btns.values(), self.confirm_btn, self.close_btn, self.reread_btn, self.keep_btn):
             b.setMinimumWidth(b.sizeHint().width())
 
+    @staticmethod
+    def _compact_nav(b: QPushButton, text: str) -> None:
+        """왼쪽 칸의 작은 이동 단추: 짧은 글·작은 글씨, 칸 폭(LEFT_W)을 넓히지 않게 폭은 나눠 쓴다 (전체 이름은 말풍선)."""
+        b.setText(text)
+        f = b.font()
+        f.setPointSizeF(max(8.0, f.pointSizeF() - 1.5))
+        b.setFont(f)
+        b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        b.setMinimumWidth(0)
+        b.setStyleSheet("padding: 3px 2px;")
+
+    def _build_float_save(self) -> None:
+        """상자를 그리면 상자 바깥 모서리에 뜨는 작은 ‘저장 (Enter)’ 단추 (그림 틀의 자식). 코드는 맨 뒤 (다른 번호를 밀지 않는다)."""
+        b = QPushButton("저장 (Enter)", self.view)
+        b.setObjectName("float_save_btn")
+        b.setProperty(ui_codes.LATE, True)  # 그때그때 뜨는 단추: 고정 버튼 목록(시험·코드 표)에서 빠지고
+        b.setProperty(ui_codes.LAST, True)  # 코드는 읽은 결과 단추들(LATE)보다도 뒤
+        b.setAutoDefault(False)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setStyleSheet(PRIMARY_QSS.replace("padding: 6px 18px; min-height: 22px;", "padding: 2px 10px; min-height: 16px;")
+                        .replace("border-radius: 8px", "border-radius: 6px"))  # 그림을 덜 가리게 작게
+        b.setToolTip("방금 그린 자리를 저장합니다 (Enter 또는 Ctrl+S). 다른 곳을 누르면 사라집니다")
+        b.adjustSize()
+        b.hide()
+        b.clicked.connect(self._save_box)
+        self.float_btn = b
+        self.view.float_btn = b
+
+    def _sync_float(self) -> None:
+        """새 자리 상자를 다 그렸고 저장할 수 있으면 떠 있는 단추를 보이고, 아니면 숨긴다."""
+        b = getattr(self, "float_btn", None)
+        if b is None:
+            return
+        v = self.view
+        want = v.new is not None and not v.drawing() and self.save_btn.isEnabled() and not self._pm_null()
+        if want and not b.isVisible():
+            b.show()
+            app = QApplication.instance()
+            if app is not None:
+                app.installEventFilter(self)
+        elif not want and b.isVisible():
+            b.hide()
+            app = QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+        if want:
+            v.place_float()
+
+    def _pm_null(self) -> bool:
+        return self.view._pm.isNull()
+
+    def _float_event(self, obj, ev) -> bool:
+        """떠 있는 단추가 보이는 동안: Enter(글 입력 칸이 아닐 때)로 저장, 다른 곳을 누르면 숨김. 처리했으면 True."""
+        b = getattr(self, "float_btn", None)
+        if b is None or not b.isVisible():
+            return False
+        t = ev.type()
+        if t == QEvent.Type.KeyPress and ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) \
+                and ev.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
+            fw = QApplication.focusWidget()
+            if isinstance(fw, (QPlainTextEdit, QLineEdit)) or isinstance(obj, (QPlainTextEdit, QLineEdit)):
+                return False
+            if not (isinstance(obj, QWidget) and obj.window() is self.window()):
+                return False
+            self._save_box()
+            return True
+        if t == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget) and obj.window() is self.window():
+            if obj is b or b.isAncestorOf(obj):
+                return False
+            if obj is self.view:
+                return False  # 그림 위: 그리기·크기 바꾸기가 끝나면 _drawn이 다시 정한다
+            b.hide()
+            app = QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+        return False
+
     def _build_late_widgets(self, header: QHBoxLayout) -> None:
         """맨 나중에 만드는 단추(버튼 코드가 밀리지 않게)·기본 단추 해제·단축키."""
         # 카드 단위로 영역 고치기 (영역 지정 창을 이 카드로 연다). 버튼 코드가 밀리지 않게 맨 나중에 만든다
@@ -618,24 +699,22 @@ class CardViewer(QDialog):
         self.card_regions_btn.clicked.connect(self._edit_card_regions)
         header.addWidget(self.card_regions_btn)
         # 이전·다음 문제 카드 (고칠 것·볼 것 영역이 있는 카드의 첫 문제 영역). 버튼 코드가 밀리지 않게 맨 뒤(2B-23·24)
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        for kind, text, tip in (("prev_card_bad", "◀◀ 문제 카드", "이전 문제 카드: 앞쪽에서 고칠 것·볼 것 영역이 있는 "
-                                                              "가장 가까운 카드의 첫 문제 영역으로 (Alt+Shift+←)"),
-                                ("next_card_bad", "문제 카드 ▶▶", "다음 문제 카드: 뒤쪽에서 고칠 것·볼 것 영역이 있는 "
-                                                              "가장 가까운 카드의 첫 문제 영역으로 (Alt+Shift+→)")):
+        for at, (kind, text, tip) in enumerate((("prev_card_bad", "◀◀", "이전 문제 카드: 앞쪽에서 고칠 것·볼 것 영역이 있는 "
+                                                                         "가장 가까운 카드의 첫 문제 영역으로 (Alt+Shift+←)"),
+                                                ("next_card_bad", "▶▶", "다음 문제 카드: 뒤쪽에서 고칠 것·볼 것 영역이 있는 "
+                                                                         "가장 가까운 카드의 첫 문제 영역으로 (Alt+Shift+→)")), 2):
             b = QPushButton(text)
             b.setToolTip(tip)
             b.setAutoDefault(False)
-            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)  # 왼쪽 칸(LEFT_W)을 넓히지 않게
-            b.setMinimumWidth(0)
+            self._compact_nav(b, text)
             b.clicked.connect(lambda _c=False, k=kind: self._go(k))
             self.nav_btns[kind] = b
-            row.addWidget(b)
-        self._left.insertLayout(self._left.indexOf(self.nav_btns["next_card"]), row)
+            self._nav_row.insertWidget(at, b)  # 단추 코드는 만든 순서 그대로 (줄 안 자리만 가운데)
         for b in (self.save_btn, self.add_btn, self.del_btn, self.merge_btn, self.restore_btn, self.sentence_btn,
                   self.absorb_btn, self.overlap_btn, self.zoom_in_btn, self.zoom_out_btn, self.fit_btn):
             b.setAutoDefault(False)
+        self._build_float_save()
+        self.view.box_moved.connect(self._sync_float)
         for keys, fn in (("Ctrl+Return", self._confirm_next), ("Ctrl+Enter", self._confirm_next),
                          ("Ctrl+S", self._save_shortcut),
                          ("Alt+Down", lambda: self._go("next")), ("Alt+Up", lambda: self._go("prev")),
@@ -649,7 +728,17 @@ class CardViewer(QDialog):
         if hasattr(self, "icon_list"):
             self._fit_icon_strip()
 
+    def hideEvent(self, e):  # noqa: N802 - Qt 이름
+        if getattr(self, "float_btn", None) is not None and self.float_btn.isVisible():
+            self.float_btn.hide()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)  # 떠 있는 단추를 위해 건 앱 필터 (창이 숨으면 뗀다)
+        super().hideEvent(e)
+
     def eventFilter(self, obj, ev):  # noqa: N802 - Qt 이름
+        if obj is not getattr(self, "icon_list", None) and self._float_event(obj, ev):
+            return True
         if obj is getattr(self, "icon_list", None) and ev.type() == QEvent.Type.Resize                 and ev.size().width() != ev.oldSize().width():
             QTimer.singleShot(0, self, self._fit_icon_strip)  # 크기를 바꾸는 신호 안에서 다시 크기를 바꾸지 않게
         return super().eventFilter(obj, ev)
@@ -1157,6 +1246,7 @@ class CardViewer(QDialog):
         if self.view.new is not None and self.save_btn.isEnabled():
             self._flash("새 자리를 잡았습니다. ‘이 자리로 저장’(Ctrl+S)을 누르면 저장됩니다"
                         + (" (원문에 빠진 아이콘이면 ‘아이콘 추가’)" if self.add_btn.isEnabled() else ""))
+        self._sync_float()
 
     def _pick_icon(self, occ: str) -> None:
         """그림에서 다른 아이콘 상자를 눌렀다: 목록에서 그 아이콘을 고른다 (그 상자의 테두리를 끌어 크기를 바꿀 수 있게)."""

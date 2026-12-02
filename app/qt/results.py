@@ -258,7 +258,7 @@ class ResultViewer(QDialog):
         self.reset_btn.clicked.connect(self.reset_edit)
         self.redo_btn = QPushButton("저장하고 다시 넣기")
         make_big_primary(self.redo_btn)
-        self.redo_btn.setToolTip("고친 번역·글꼴·크기·정렬·위치·지우기 방식을 저장하고 이 파일에 한글을 다시 넣습니다 (Ctrl+Enter)")
+        self.redo_btn.setToolTip("고친 번역·글꼴·크기·정렬·위치·지우기 방식을 저장하고 이 파일에 한글을 다시 넣습니다 (Ctrl+Enter는 넣은 뒤 다음 문제 쪽으로도 갑니다)")
         self.redo_btn.clicked.connect(self.save_edit)
         self.keep_btn = QPushButton(KEEP_LABEL)
         self.keep_btn.setToolTip("이 칸은 글자 없이 아이콘만 있다: 번역하지 않고 글자 지우기·한글 넣기도 하지 않아 원본 그대로 둡니다.\n"
@@ -329,7 +329,7 @@ class ResultViewer(QDialog):
         right.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         right.setWidget(self.erase_box)
         right.setFixedWidth(RIGHT_W)
-        self.redo_hint = shortcut_hint("Ctrl+Enter 저장하고 다시 넣기 · " + NAV_HINT)
+        self.redo_hint = shortcut_hint("Ctrl+Enter 저장하고 다음 문제 쪽 · " + NAV_HINT)
         pages_title, regions_title = QLabel("<b>쪽</b>"), QLabel("<b>이 쪽 영역</b>")
         body = QWidget()
         adopt(body, (self.run, self.info, *header_btns, self.region_head, self.scroll, self.footer, right, self.redo_btn,
@@ -338,7 +338,13 @@ class ResultViewer(QDialog):
         self.nav = NavBox(self, NAV_SPEC, self._nav_go, self.flash_label, NO_TARGET)
         nav_w = QWidget()
         nav_w.setLayout(self.nav.grid)
-        adopt(body, (nav_w,))
+        # 큰 ‘저장하고 다시 넣기’ 밑의 ‘문제 쪽 ▶▶’ (왼쪽 이동 단추와 같은 동작). 버튼 코드는 맨 뒤
+        self.next_bad_btn = QPushButton("문제 쪽 ▶▶")
+        self.next_bad_btn.setObjectName("next_bad_btn")
+        self.next_bad_btn.setAutoDefault(False)
+        self.next_bad_btn.setToolTip("뒤쪽에서 문제 있는 쪽으로 (Alt+Shift+→). 저장은 하지 않습니다")
+        self.next_bad_btn.clicked.connect(lambda _c=False: self.nav.go("next_bad"))
+        adopt(body, (nav_w, self.next_bad_btn))
         header = QHBoxLayout()
         header.setSpacing(10)
         header.addWidget(self.title)
@@ -367,6 +373,7 @@ class ResultViewer(QDialog):
         rl.setSpacing(6)
         rl.addWidget(right, 1)
         rl.addWidget(self.redo_btn)
+        rl.addWidget(self.next_bad_btn)
         rl.addWidget(self.redo_hint)
         rl.addWidget(close, alignment=Qt.AlignmentFlag.AlignRight)  # 닫기는 모든 창에서 오른쪽 아래
         main = QHBoxLayout()
@@ -383,7 +390,7 @@ class ResultViewer(QDialog):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(body)
         for keys in ("Ctrl+Return", "Ctrl+Enter"):
-            QShortcut(QKeySequence(keys), self, activated=self.save_edit)
+            QShortcut(QKeySequence(keys), self, activated=lambda: self.save_edit(advance=True))
 
     def _build_footer(self) -> None:
         """그림 밑 안내 글 (self.footer)."""
@@ -863,8 +870,18 @@ class ResultViewer(QDialog):
         self._set_pixmap(pm)
         self.edit_note.setText("위 그림은 저장 전 미리 보기입니다 (지우기 방식을 바꾼 것은 저장해야 보입니다)")
 
-    def save_edit(self):
-        """고친 번역·글꼴·지우기 방식을 저장하고 이 파일에 다시 넣는다 (지우기 방식을 바꿨을 때만 다시 지운다)."""
+    def _advance_to_next_problem(self, page: int) -> None:
+        """다시 넣은 뒤: page 뒤쪽에서 문제 있는 첫 쪽으로 (없으면 알린다). ‘문제 쪽만’ 보기에서 고친 쪽이 빠져도 맞게 센다."""
+        j = next((k for k, it in enumerate(self.items) if it["page"] > page and self.problems(it["status"])), None)
+        if j is None:
+            self.flash_label.flash(NO_TARGET["next_bad"], "warn")
+            return
+        self.pages.setCurrentRow(j)
+
+    def save_edit(self, advance: bool = False):
+        """고친 번역·글꼴·지우기 방식을 저장하고 이 파일에 다시 넣는다 (지우기 방식을 바꿨을 때만 다시 지운다).
+        advance(Ctrl+Enter): 다시 넣기가 끝나면 다음 문제 쪽으로 간다 (단추 ‘저장하고 다시 넣기’는 그 쪽에 머문다)."""
+        advance = advance is True  # 단추의 clicked(checked) 값이 들어와도 머문다
         e, fd = self._edit, self.file_dir()
         if not (e and fd and self._dirty()):
             return
@@ -905,6 +922,8 @@ class ResultViewer(QDialog):
             names = [x["name"] for x in (self.current() or {}).get("regions", [])]
             if region in names:
                 self.regions.setCurrentRow(names.index(region) + 1)
+            if advance and res.state == "done":
+                self._advance_to_next_problem(page)
 
         job = worker.Job(service.redo_file if erase_changed else service.recompose_file, fd)
         bg_erase.run_exclusive(self, "다시 지우고 한글 넣기" if erase_changed else "한글 다시 넣기", job, done,

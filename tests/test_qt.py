@@ -1755,7 +1755,7 @@ def test_region_editor_guide_form_hint_and_save_button(qapp, tmp_path):
     qapp.processEvents()
     assert "+ 글자 영역" in ed.guide.text() and ed.guide.property("hint_kind") == "todo"
     assert ed.cards_bar.isHidden() and ed.form_box.isHidden() and not ed.form_hint.isHidden()
-    assert ed.reset_btn.text() == "초기화…" and ed.save_btn.styleSheet() == ""
+    assert ed.reset_btn.text() == "초기화…" and ed.save_btn.styleSheet() == PRIMARY_QSS  # 저장하고 닫기는 늘 주 단추
     ed._set_add_kind("text")
     vp = ed.view.viewport()
     c0 = ed.view.mapFromScene(QPointF(100, 100))
@@ -1773,7 +1773,7 @@ def test_region_editor_guide_form_hint_and_save_button(qapp, tmp_path):
     ed.f_kind.setCurrentIndex(ed.f_kind.findData("text"))
     assert not ed.g_style.isHidden() and ed.f_ocr_exclude.isHidden()
     assert ed.save() is True
-    assert "① 글자 추출" in ed.guide.text() and ed.save_btn.styleSheet() == ""
+    assert "① 글자 추출" in ed.guide.text() and ed.save_btn.styleSheet() == PRIMARY_QSS
     ed.per_card.blockSignals(True)
     ed.per_card.setChecked(True)
     ed.per_card.blockSignals(False)
@@ -3256,7 +3256,9 @@ def test_region_editor_save_button_bottom_right_keeps_code(qapp, tmp_path):
     ed.show()
     qapp.processEvents()
     pos = ed.save_btn.mapTo(ed, ed.save_btn.rect().bottomRight())
-    assert pos.y() > ed.height() - 60 and pos.x() > ed.width() - 60
+    cpos = ed.close_btn.mapTo(ed, ed.close_btn.rect().bottomRight())
+    # Windows 표준: 주 단추(저장하고 닫기)가 닫기 왼쪽, 닫기가 맨 오른쪽 아래
+    assert pos.y() > ed.height() - 60 and cpos.x() > ed.width() - 60 and pos.x() < cpos.x()
     assert ui_codes.button_code(ed.save_btn) == "0F-04"
     ed.dirty = False
     ed.close()

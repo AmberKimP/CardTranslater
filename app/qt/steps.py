@@ -252,6 +252,16 @@ class StepActions:
             dlg = SourceCheckDialog(self.pdir, files, self.page, engine=engine, focus=focus, scope=scope)
         self._sc_dlg = dlg
         dlg.on_idle = None
+        sc_pdir = Path(self.pdir)
+
+        def go_glossary():
+            """2A의 ‘닫고 ③ 용어집으로’: 닫힌 뒤 한 박자 뒤에 불린다 (그사이 다른 프로젝트를 열었으면 열지 않는다)."""
+            try:
+                if self._same_project(sc_pdir):
+                    self.glossary()
+            except RuntimeError:  # 지워진 화면
+                return
+        dlg.go_next = go_glossary
         dlg.exec()
         self.page.refresh()
         # 원문이 바뀐 파일 중 이미 글자를 지운 파일은 다시 지운다 (이 프로젝트 파일만, 아직 확인하지 않은 칸이 있는

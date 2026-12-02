@@ -231,9 +231,11 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         fit = QPushButton("화면에 맞춤 (F)")
         fit.clicked.connect(self.view.fit_again)
         top.addWidget(fit)
-        self.save_btn = QPushButton("저장 (Ctrl+S)")  # 저장 안 한 변경이 있을 때만 파랗게 (_update_title)
+        self.save_btn = QPushButton("저장하고 닫기")  # 주 단추 (늘 파랗게). Ctrl+S는 저장만 하고 창은 그대로
         self.save_btn.setObjectName("save_btn")  # 클릭 기록 이름 고정
-        self.save_btn.clicked.connect(self.save)
+        self.save_btn.setStyleSheet(PRIMARY_QSS)
+        self.save_btn.setToolTip("저장하고 이 창을 닫습니다 (저장만 하려면 Ctrl+S)")
+        self.save_btn.clicked.connect(self.save_and_close)
         # 주 버튼 자리(창 오른쪽 아래, 카드 보기와 같은 배치)에 크게 둔다: _build_status_row가 아래 줄 끝에 붙인다
         self.save_btn.setMinimumHeight(36)
         self.save_btn.setMinimumWidth(150)
@@ -487,8 +489,8 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         srow.addWidget(self.card_info)
         srow.addWidget(self.guide, 1)
         srow.addWidget(self.status)
+        srow.addWidget(self.save_btn)  # Windows 표준: 주 단추(저장하고 닫기)가 닫기 왼쪽, 오른쪽 정렬
         srow.addWidget(self.close_btn)
-        srow.addWidget(self.save_btn)  # 오른쪽 아래 = 주 버튼 자리
         lay.addLayout(srow)
 
     def _finish_build(self) -> None:
@@ -1237,6 +1239,13 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         self.saved.emit()
         return True
 
+    def save_and_close(self) -> bool:
+        """주 단추 ‘저장하고 닫기’: 저장이 되면 닫는다 (저장하지 못했으면 창을 둔다). Ctrl+S는 save()만."""
+        if not self.save():
+            return False
+        self.close()
+        return True
+
     def _mark_dirty(self):
         self.dirty = True
         self._update_title()
@@ -1247,8 +1256,6 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
 
     def _update_title(self):
         self.setWindowTitle(f"영역 지정 — {self.group_dir.name}{' *' if self.dirty else ''}")
-        if hasattr(self, "save_btn"):
-            self.save_btn.setStyleSheet(PRIMARY_QSS if self.dirty else "")
 
     def closeEvent(self, ev):
         if not self._confirm_leave():

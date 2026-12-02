@@ -25,7 +25,7 @@ from app.qt.dialogs import (
 )
 from app.qt.icon_review import IconDictionaryPanel, NoWheelSpinBox
 from app.qt.step_common import notify_page, source_font
-from app.qt.work_layout import CardMap, FlashLabel, load_card_map, panel
+from app.qt.work_layout import CardMap, FlashLabel, load_card_map, make_big_primary, panel
 
 log = logging.getLogger("cardtranslater.source_check")
 
@@ -40,7 +40,8 @@ PROBLEM = ("fix", "check", "reading")
 KIND_STATE = {"lost": "위치 못 찾음", "unnamed": "이름 없음", "no_ko": "한국어 이름 없음", "pending": "확정 전",
               "ok": "확정됨"}
 
-PROBLEM_MODE_TEXT, NO_PROBLEM_TEXT = "문제 있는 카드만", "문제 없음"
+GO_GLOSSARY_TEXT = "닫고 ③ 용어집으로"
+PROBLEM_MODE_TEXT, NO_PROBLEM_TEXT ="문제 있는 카드만", "문제 없음"
 ROLE_ITEM = Qt.ItemDataRole.UserRole  # ("card", key) | ("region", key)
 ROLE_BAR = Qt.ItemDataRole.UserRole + 1  # 빨강 표시줄을 그릴 줄
 
@@ -95,6 +96,7 @@ class SourceCheckDialog(QDialog):
         self._closed = False
         # 다시 읽기 줄이 모두 끝났을 때 부를 함수 (창을 닫은 뒤에도: 프로젝트 화면이 지웠던 파일을 다시 지운다)
         self.on_idle = None
+        self.go_next = None  # ‘닫고 ③ 용어집으로’를 누르면 닫은 뒤 한 박자 뒤에 부를 함수 (steps.py가 같은 프로젝트인지 보고 연다)
         self._cards: list[dict] = []
         self._kinds: list[dict] = []
         self._visible: list[dict] = []  # 지금 목록에 보이는 카드 (카드 보기가 이 순서를 따른다)
@@ -297,7 +299,7 @@ class SourceCheckDialog(QDialog):
         self.close_btn.clicked.connect(self.reject)
         self.confirm_btn = QPushButton("모두 확정")
         self.confirm_btn.setStyleSheet(PRIMARY_QSS)
-        self.confirm_btn.clicked.connect(self.confirm_all)
+        self.confirm_btn.clicked.connect(self._primary_clicked)
         bottom = QHBoxLayout()
         bottom.setSpacing(10)
         bottom.addWidget(self.note, 1)
@@ -311,6 +313,9 @@ class SourceCheckDialog(QDialog):
         lay.addLayout(top)
         lay.addWidget(self.tabs, 1)
         lay.addLayout(bottom)
+        # Windows 표준: 주 단추가 닫기 왼쪽 (오른쪽 정렬). 부모가 정해진 뒤에 자리만 바꾼다: 버튼 코드(자식 순서)는 그대로
+        bottom.removeWidget(self.close_btn)
+        bottom.addWidget(self.close_btn)
 
     # ================================================================ 미리 보기 칸 (카드 보기 배치의 일부: 고른 카드·영역을 오른쪽에)
     PREVIEW_W = 320
@@ -331,7 +336,7 @@ class SourceCheckDialog(QDialog):
         self.preview_src.setMaximumHeight(150)
         self.preview_open = QPushButton("카드 보기 열기 (Enter)")
         self.preview_open.setProperty(ui_codes.LATE, True)  # 버튼 코드가 밀리지 않게 맨 뒤에 센다
-        self.preview_open.setAutoDefault(False)
+        make_big_primary(self.preview_open)  # 줄마다 있는 작은 ‘카드 보기’보다 눈에 띄게 크게 (같은 큰 주 단추 모양)
         self.preview_open.setToolTip("고른 영역(카드면 첫 문제 영역)으로 카드 보기를 엽니다 (Enter · 더블클릭)")
         self.preview_open.clicked.connect(self._open_current)
         QShortcut(QKeySequence(Qt.Key.Key_Return), self.tree, activated=self._open_current,
@@ -520,6 +525,39 @@ class SourceCheckDialog(QDialog):
         """지금 목록의 카드 (보이는 순서·거른 영역만). 카드 보기의 rows_fn."""
         return self._visible
 
+    def _sync_primary(self, n: int, fix: int = 0) -> None:
+        """주 단추: 확정 전이 남았으면 ‘모두 확정 (n)’, 0이면 ‘닫고 ③ 용어집으로’ (뒤에서 다시 읽는 중이면 끄고 이유를 말풍선으로)."""
+        b = self.confirm_btn
+        if n > 0:
+            b.setText(f"모두 확정 ({n})")
+            b.setEnabled(True)
+            b.setToolTip("")
+            return
+        if fix > 0:  # 고칠 것(칩과 같은 수)이 남았으면 ③으로 보내지 않는다
+            b.setText("모두 확정 (0)")
+            b.setEnabled(False)
+            b.setToolTip(f"고칠 것 {fix}개를 카드 보기에서 먼저 고치세요")
+            return
+        b.setText(GO_GLOSSARY_TEXT)
+        if self.reading:
+            b.setEnabled(False)
+            b.setToolTip("다시 읽기가 끝나면 누를 수 있습니다")
+        else:
+            b.setEnabled(True)
+            b.setToolTip("이 창을 닫고 ③ 용어집을 엽니다")
+
+    def _primary_clicked(self) -> None:
+        """주 단추: 확정 전이 남았으면 모두 확정, 0이면 닫고 ③ 용어집으로 (넘겨받은 함수를 한 박자 뒤에 부른다)."""
+        if self.pending_keys():
+            self.confirm_all()
+            return
+        if self.reading or not self.confirm_btn.isEnabled():
+            return
+        cb = self.go_next
+        self.accept()
+        if cb is not None:
+            QTimer.singleShot(0, cb)  # 창이 닫히고 부른 쪽이 화면을 새로 고친 뒤 (닫는 중에 새 창을 열지 않으려고)
+
     def _update_chips(self):
         counts = {s: 0 for s in self.chips}
         for r in self._regions():
@@ -530,8 +568,7 @@ class SourceCheckDialog(QDialog):
         n = len(self.pending_keys())
         self.pending_label.setText(f"확정 전 {n}개 영역")
         self.pending_label.setVisible(n > 0)
-        self.confirm_btn.setText(f"모두 확정 ({n})")
-        self.confirm_btn.setEnabled(n > 0)
+        self._sync_primary(n, counts.get("fix", 0))
         total = sum(1 for _ in self._regions())
         self.tabs.setTabText(0, f"카드·영역 ({total})")
         if self.reading:
