@@ -407,3 +407,21 @@ def test_card_viewer_icon_panel_layout_keeps_button_codes(qapp, tmp_path):
     assert v.sentence_btn.geometry().right() > v.icon_panel.width() * 0.6  # 오른쪽 끝에 붙어 있다
     v.close()
     dlg.close()
+
+
+def test_source_check_all_done_needs_every_region_confirmed_without_problems(qapp, tmp_path):
+    _info, _fd, dlg = _open(tmp_path, "alldone")
+    regions = list(dlg._regions())
+    assert regions
+    for r in regions:
+        r["pending"], r["status"] = False, "ok"
+    dlg.reading = set()
+    assert dlg.all_done()
+    regions[0]["pending"] = True  # 확정 전 영역이 남음
+    assert not dlg.all_done()
+    regions[0]["pending"], regions[0]["status"] = False, "check"  # 볼 것이 남음
+    assert not dlg.all_done()
+    regions[0]["status"] = "ok"
+    dlg.reading = {regions[0]["key"]}  # 다시 읽는 중
+    assert not dlg.all_done()
+    dlg.close()

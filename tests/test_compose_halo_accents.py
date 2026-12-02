@@ -113,3 +113,63 @@ def test_join_two_rejected_when_joined_sentence_wraps_again():
     assert rec["line_modes"] == ["slot", "slot"]
     assert rec["lines"] == ["민심 보드에 있는 자신의 나무 큐브의", "두 배만큼 구슬을 얻는다."]
     assert not rec["warnings"]
+
+
+def test_swap_line_accents_only_when_clear():
+    from app.typeset_compose import swap_line_accents
+
+    src = "加える.<c1>(以降手札は1枚増加する)</c1>"
+    line = {"color": "#888888", "bbox_pt": [0.0, 0.0, 100.0, 10.0]}
+    small = {**line, "accents": [{"color": "#E03030", "x_pt": [(0.0, 5.0)]}]}  # 태그 밖 앞부분만 조금
+    assert swap_line_accents([small], [src])[0]["color"] == "#888888"
+    full = {**line, "color": "#E03030", "accents": [{"color": "#888888", "x_pt": [(0.0, 22.0)]}]}
+    assert swap_line_accents([full], [src])[0]["color"] == "#888888"  # 회색이 태그 밖 글을 다 덮음: 바꾼다
+    two = "<c1>A</c1>加える<c2>B</c2>"
+    assert swap_line_accents([full], [two])[0]["color"] == "#E03030"  # 태그가 여러 가지면 그대로
+
+
+# ---------------------------------------------------------------- 6·9. 외곽선: 줄마다 스트림 하나, q/Q는 감싸지 않는다
+def test_halo_is_one_stream_and_does_not_wrap_page_q(tmp_path):
+    from app.typeset import TextStyle, typeset_region
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=200, height=60)
+    page.insert_text((5, 55), "orig", fontsize=6)  # 감싸지 않은 원래 내용
+    doc.save(tmp_path / "a.pdf")
+    doc = pymupdf.open(tmp_path / "a.pdf")
+    page = doc[0]
+    n0 = len(page.get_contents())
+    st = TextStyle(font_file=FONT, size_pt=8, color="#545358", stroke_color="#f6eff3", stroke_width=0.3)
+    res = typeset_region(page, pymupdf.Rect(10, 10, 190, 40), "민심 보드에 있는", st)
+    assert not res.overflow_text
+    streams = [doc.xref_stream(x) for x in page.get_contents()]
+    halo = [s for s in streams if b"ActualText ()" in s]
+    assert len(halo) == 1  # 줄 하나 = 외곽선 스트림 하나 (예전: 글자마다)
+    for s in streams:  # q/Q만 있는 감싸기 스트림을 BDC로 감싸지 않는다
+        if s.strip() in (b"q", b"Q"):
+            assert b"BDC" not in s
+    assert len(streams) <= n0 + 4  # 감싸기 q·Q + 외곽선 1 + 채움 1 (예전: 글자마다 두 개씩)
+    text = "".join(page.get_text().split())
+    assert "orig" in text and text.count("민심보드에있는") == 1
+
+
+# ---------------------------------------------------------------- 8. 외곽선 줄: 아이콘 왼쪽 글자는 아이콘보다 먼저 그린다
+def test_stroked_fill_before_inline_icon(tmp_path):
+    from app.typeset import TextStyle, typeset_region
+
+    icdir = tmp_path / "icons"
+    icdir.mkdir()
+    pm = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 16, 16), False)
+    pm.set_rect(pm.irect, (200, 30, 30))
+    pm.save(icdir / "coin.png")
+    doc = pymupdf.open()
+    page = doc.new_page(width=300, height=60)
+    st = TextStyle(font_file=FONT, size_pt=10, color="#545358", stroke_color="#f6eff3", stroke_width=0.3,
+                   icons_dir=str(icdir))
+    res = typeset_region(page, pymupdf.Rect(10, 10, 290, 50), "가나 [[coin]] 다라", st)
+    assert not res.overflow_text
+    streams = [doc.xref_stream(x) for x in page.get_contents()]
+    fills = [i for i, s in enumerate(streams) if b"BT" in s and b"ActualText ()" not in s]
+    imgs = [i for i, s in enumerate(streams) if b" Do" in s]
+    assert fills and imgs
+    assert fills[0] < imgs[0] < fills[-1]  # 왼쪽 글자 채움 → 아이콘 → 오른쪽 글자 채움 (읽는 순서)

@@ -1,5 +1,10 @@
-"""1.39 화면 손질: 번역 검수 ‘확인 → 다음 칸’의 이슈 순서·닫고 ⑥ 한글 넣기, 한글 넣기 뒤 바로 결과 보기,
-카드 보기 아이콘 칸 배치."""
+"""번역 검수 창: 확정 뒤 다음 문제로 가기·닫기, 범위 바꾸기, 번역 뒤 곧장 결과로.
+
+옛 버전 번호 파일에서 옮겨 왔다 (각 테스트의 ‘(1.xx.x)’ 표시는 그대로):
+- test_batch_1180.py: 1.18.0 묶음: 아이콘 정의 뒤 ‘나중에’ 고른 칸 다시 읽기, 용어집 만들기 멈춤, 이름 겹침, 사전 값 지키기, ‘아이콘만 있음 · 원본 그대로’, 아이콘 정의 창의 사전 탭.
+- test_batch_1410.py: 1.41 화면 손질: 모두 확정하면 카드 보기·번역 검수가 스스로 닫힘, 영역 기본 이름(제목·본문·본문2), 닫기는 오른쪽 아래, 카드 보기 아이콘 2칸씩, 어두운 바탕 카드의 상자 속 숫자.
+- test_ui_1390.py: 1.39 화면 손질: 번역 검수 ‘확인 → 다음 칸’의 이슈 순서·닫고 ⑥ 한글 넣기, 한글 넣기 뒤 바로 결과 보기, 카드 보기 아이콘 칸 배치.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +15,46 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from tests.test_qt import (_answers, _no_modal_boxes, _review, qapp)  # noqa: E401,F401
+from app import service  # noqa: E402
+
+from tests.test_qt import _answers, _no_modal_boxes, _review  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def _no_claude(monkeypatch):
+    monkeypatch.setattr(service, "engine_status", lambda: {"message": "시험: 연결 안 함"})
+
+
+# ---------------------------------------------------------------- 5A-06 → 5A-13
+def test_review_closes_when_last_unchecked_row_is_confirmed(qapp, tmp_path, monkeypatch):
+    _info, _fd, dlg = _review(tmp_path, monkeypatch)
+    _answers(monkeypatch)
+    assert not dlg._saw_issues
+    clicked = []
+    dlg.close_btn.clicked.connect(lambda: clicked.append(1))
+    dlg.confirm_next()  # 1쪽 확인 → 다음 칸 (2쪽이 남음)
+    assert clicked == [] and dlg.current_row()["page"] == 2
+    dlg.confirm_next()  # 마지막 남은 칸까지 확인: 닫기를 누른 것처럼 (닫기만: ⑥ 한글 넣기로 이어 가지 않음)
+    assert clicked == [1] and dlg._closed and not dlg.resolved_all
+
+
+def test_review_reopened_fully_checked_scope_does_not_close(qapp, tmp_path, monkeypatch):
+    _info, _fd, dlg = _review(tmp_path, monkeypatch)
+    _answers(monkeypatch)
+    for r in dlg.rows:
+        r["checked"] = True
+    dlg._fill_table()
+    dlg._select_id(dlg.view_ids[0])
+    dlg.confirm_next()
+    assert not dlg._closed
+    dlg.done(0)
 
 
 def _issues(dlg, *levels):

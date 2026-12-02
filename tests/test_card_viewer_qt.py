@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 
 import pytest
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QSize, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QAbstractButton, QApplication, QMessageBox
 
 from app import service
 from tests.test_icons import _project, _source
@@ -747,4 +747,403 @@ def test_second_confirm_button_hidden_when_same_text(qapp, tmp_path):
     v.confirm_btn.click()  # 1쪽 확정 → 2쪽 (다른 문제 영역 없음)
     assert v.key[1] == 2 and v.confirm_btn.text() == CONFIRM_ONLY_TEXT
     assert pb.isHidden() == (pb.text() == v.confirm_btn.text())
+    v.close()
+
+
+def _rect(w, top):
+    return w.rect().translated(w.mapTo(top, w.rect().topLeft()))
+
+
+# ---------------------------------------------------------------- 2B-21 → 2B-16
+def _viewer_of(qapp, tmp_path, name, **kw):
+    return _viewer(qapp, tmp_path, name=name, **kw)[3]
+
+
+def test_card_viewer_closes_after_last_confirm_when_all_done(qapp, tmp_path, monkeypatch):
+    v = _viewer_of(qapp, tmp_path, "done", all_done_fn=lambda: True)
+    v.show()
+    clicked = []
+    v.close_btn.clicked.connect(lambda: clicked.append(1))
+    monkeypatch.setattr(v, "_confirm", lambda: {"state": "confirmed"})
+    v.confirm_btn.setEnabled(True)
+    v._confirm_next()
+    assert clicked == [1] and not v.isVisible()
+
+
+def test_card_viewer_moves_on_when_something_is_left(qapp, tmp_path, monkeypatch):
+    v = _viewer_of(qapp, tmp_path, "left", all_done_fn=lambda: False)
+    v.show()
+    clicked = []
+    v.close_btn.clicked.connect(lambda: clicked.append(1))
+    monkeypatch.setattr(v, "_confirm", lambda: {"state": "confirmed"})
+    v.confirm_btn.setEnabled(True)
+    v._confirm_next()
+    assert clicked == [] and v.isVisible()
+    v.close()
+
+
+def test_card_viewer_auto_close_after_edited_confirm_does_not_ask_again(qapp, tmp_path, monkeypatch):
+    """고친 원문을 확정하며 닫을 때 ‘고친 원문이 있습니다’를 다시 묻지 않고, 확정은 한 번만."""
+    from app.qt import card_viewer
+
+    v = _viewer_of(qapp, tmp_path, "edited", all_done_fn=lambda: True)
+    v.show()
+    calls, asked = [], []
+    monkeypatch.setattr(service, "confirm_regions",
+                        lambda *a, **k: calls.append(a) or {"state": "confirmed", "reread": [], "still": [], "blocking": []})
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: asked.append(a) or 0)
+    v.edit.setPlainText(v.edit.toPlainText() + " 고침")
+    assert v._dirty()
+    v.confirm_btn.setEnabled(True)
+    v._confirm_next()
+    assert len(calls) == 1 and asked == [] and not v.isVisible()
+
+
+# ---------------------------------------------------------------- 2B 아이콘 2칸씩
+def test_card_viewer_icon_buttons_one_column_and_two_icons_per_row(qapp, tmp_path):
+    v = _viewer_of(qapp, tmp_path, "strip2")
+    for size in ((1400, 880), (1300, 800)):
+        v.resize(*size)
+        v.show()
+        QTest.qWait(30)
+        v._fit_icon_strip()
+        cw = v._icon_card_w()
+        assert (v.icon_list.viewport().width() - 4) // (cw + 4) >= 2, size
+        assert v.icon_list.item(0).sizeHint().width() == cw
+    xs = {_rect(b, v).left() for b in (v.same_shape, v.save_btn, v.add_btn, v.del_btn)}
+    ys = [_rect(b, v).top() for b in (v.same_shape, v.save_btn, v.add_btn, v.del_btn)]
+    assert len(xs) == 1 and ys == sorted(ys)  # 한 열, 01~04 차례
+    v.close()
+
+
+# ---------------------------------------------------------------- 확대 칸: 보이는 자리는 고정
+def test_magnifier_area_stays_fixed_while_resizing(qapp):
+    from PySide6.QtCore import QSize
+
+    from app.qt.icon_place import IconPlaceView
+
+    view = IconPlaceView()
+    pm = QPixmap(400, 400)
+    pm.fill()
+    view.set_data(pm, (100, 100, 140, 140), None, [])
+    size = QSize(192, 192)
+    base = view.focus_crop(size).size()
+    for new in ((100, 100, 150, 120), (110, 105, 130, 145), (95, 98, 145, 142)):  # 지금 자리 둘레 안의 새 상자
+        view.new = new
+        assert view.focus_crop(size).size() == base  # 배율이 바뀌지 않는다 (예전: 새 상자 모양을 따라 바뀜)
+    view.new = (20, 100, 160, 140)  # 둘레를 벗어나면 넓힌다
+    wide = view.focus_crop(size).size()
+    assert wide != base and wide.width() == 192
+    view.new = None  # 새 상자를 지우면 지금 자리 기준으로 되돌린다
+    assert view.focus_crop(size).size() == base
+    view.set_data(pm, (200, 200, 220, 260), None, [])  # 다른 아이콘: 새로 정한다
+    assert view.focus_crop(size).height() == 192
+    # 지금 자리가 없는 아이콘(위치 못 찾음): 끌기 시작한 1~2px 상자 둘레가 아니라 넉넉한 자리로 시작해 배율이 그대로
+    view.set_data(pm, None, None, [])
+    view.new = (100, 100, 102, 102)
+    first = view.focus_crop(size).size()
+    view.new = (100, 100, 130, 125)
+    assert view.focus_crop(size).size() == first
+    view.close()
+
+
+# ---------------------------------------------------------------- 카드 단위 영역 고치기
+def test_edit_card_regions_opens_editor_on_card_and_rescans_changed_card(qapp, tmp_path, monkeypatch):
+    from tests.test_card_viewer_qt import _viewer
+
+    from app.qt import region_editor
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="cr", pages=2, start_page=2)
+    assert v.card_regions_btn.isEnabled()
+    calls = {}
+
+    def fake_exec(ed):
+        calls["at"] = (str(ed.current_file()), ed.page_spin.value())
+        return 0
+
+    rects = iter([{(str(fd), 1): {"본문": (0, 0, 1, 1)}, (str(fd), 2): {"본문": (0, 0, 1, 1)}},
+                  {(str(fd), 1): {"본문": (0, 0, 1, 1)}, (str(fd), 2): {"본문": (0, 0.1, 1, 0.9)}}])
+    monkeypatch.setattr(region_editor.RegionEditor, "exec", fake_exec)
+    monkeypatch.setattr(service, "card_region_rects",
+                        lambda f, pages, _it=rects: (lambda d: {p: d[(str(f), p)] for p in pages})(next(_it)))
+    monkeypatch.setattr(service, "rescan_card_icons", lambda pd, cards: calls.setdefault("rescan", cards) and 1)
+    v._edit_card_regions()
+    assert calls["at"] == (str(fd), 2)  # 영역 지정 창이 이 카드로 열린다
+    assert calls["rescan"] == [(str(fd), 2)]  # 상자가 바뀐 카드만 아이콘을 다시 찾는다
+    assert "다시 찾았습니다" in v.flash_label.text()
+    assert v.key[1] == 2
+    v.close()
+
+
+def test_show_error_accepts_exception(qapp, monkeypatch):
+    """show_error(…, ex): QMessageBox.setText는 str만 받아 예외를 넘기면 오류 창 대신 TypeError가 났다."""
+    from app.qt import dialogs
+
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
+    box = dialogs.show_error(None, "제목", RuntimeError("까닭"))
+    assert box.text() == "까닭"
+
+
+def test_save_box_asks_when_box_is_in_another_icons_guess(qapp, tmp_path, monkeypatch):
+    from tests.test_card_viewer_qt import _viewer
+
+    from app.qt import card_viewer as cvm
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="own")
+    e = v._entries[0]
+    other = {**e, "occ": "oX", "state": "lost", "line": 2, "ti": 1}
+    v._entries = [e, other]
+    v._place = {"guess": (0, 0, 10, 10), "box": None,
+                "marks": [{"box": [50, 50, 90, 90], "occ": "oX", "guess": True}]}
+    assert v._box_owner(e, (55, 55, 80, 80))["occ"] == "oX"  # 다른 아이콘의 예상 자리 안
+    assert v._box_owner(e, (1, 1, 9, 9)) is None  # 제 예상 자리 안
+    v._place["marks"][0]["guess"] = False
+    assert v._box_owner(e, (55, 55, 80, 80)) is None  # 자리가 있는 아이콘이면 묻지 않는다
+    v.close()
+
+
+def test_icon_rows_show_which_line_and_token(qapp, tmp_path):
+    from tests.test_card_viewer_qt import _viewer
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="where")
+    row = v.icon_list.itemWidget(v.icon_list.item(0))
+    # 상태·줄 번호 한 줄, 그 줄의 모양은 다음 줄 (원문 ‘AB[[?]]CD’의 그 아이콘)
+    assert row.tag.text().endswith("(1번 줄)") and row.where.text() == "AB■CD"
+    assert v._where(v._entries[0]) == "1번 줄 · AB■CD"  # 확대 칸·묻는 창의 한 줄 표시
+    v.close()
+
+
+def test_zoomed_view_centers_on_selected_icon(qapp):
+    """확대해 둔 채 다른 아이콘을 고르면 그 아이콘 자리(없으면 예상 위치)가 화면 가운데로 온다. 보이는 상자면 그대로."""
+    from app.qt.icon_place import IconPlaceView
+
+    view = IconPlaceView()
+    view.resize(400, 300)
+    pm = QPixmap(800, 600)
+    pm.fill()
+    view.set_data(pm, (10, 10, 50, 50), None, [])
+    assert not view.center_on((700, 500, 760, 560))  # 확대하지 않았으면 옮기지 않는다
+    view.zoom_by(4.0)
+    assert view.center_on((700, 500, 760, 560))  # 화면 밖 상자 -> 가운데로
+    r = view._rect((700, 500, 760, 560))
+    assert abs(r.center().x() - 200) < 1 and abs(r.center().y() - 150) < 1
+    pan = list(view._pan)
+    assert not view.center_on((720, 520, 740, 540))  # 이미 다 보이는 상자: 그대로
+    assert view._pan == pan
+    view.close()
+
+
+def test_failed_list_read_keeps_regions_instead_of_showing_nothing(qapp, tmp_path, monkeypatch):
+    """뒤에서 다시 읽는 순간 목록 읽기가 잠깐 실패해도 ‘보여 줄 영역이 없습니다’가 되지 않는다 (8쪽): 예전 목록을 두고 다시 읽는다."""
+    from PySide6.QtCore import QTimer
+
+    from tests.test_card_viewer_qt import _viewer
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="keep")
+    key = v.key
+    good = v.rows_fn
+    retries = []
+    monkeypatch.setattr(QTimer, "singleShot", staticmethod(lambda ms, *a: retries.append(ms)))
+
+    def boom():
+        raise OSError("파일을 쓰는 중")
+    v.rows_fn = boom
+    v._fetch()
+    v._show_region(key)
+    assert v.key == key and "보여 줄 영역이 없습니다" not in v.region_title.text()
+    assert v.flat and retries  # 예전 목록 그대로 + 조금 뒤 다시 읽기
+    v.rows_fn = good
+    v.close()
+
+
+def test_confirm_next_goes_to_next_problem_even_when_card_leaves_problem_only_list(qapp, tmp_path):
+    """목록 창이 ‘문제만’일 때 카드의 마지막 문제를 확정하면 그 카드가 목록에서 빠진다: 예전에는 지금 영역을 못 찾아
+    첫 카드의 첫 영역(3쪽 본문, 문제 없음)으로 갔다. 확정 전 순서로 다음 문제(3쪽 본문2)를 찾는다."""
+    from tests.test_card_viewer_qt import _viewer
+
+    from app.qt.card_viewer import _nk
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="po")
+
+    def card(page, regs):
+        rows = [{"key": (str(fd), page, name), "region": name, "status": st, "pending": False} for name, st in regs]
+        return {"key": (str(fd), page), "regions": rows}
+
+    before = [card(2, [("본문", "fix")]), card(3, [("본문", "todo"), ("본문2", "fix")])]
+    order = [r["key"] for c in before for r in c["regions"]]
+    after = [before[1]]  # 2쪽은 문제를 다 고쳐 ‘문제만’ 목록에서 빠짐
+    v.flat = [(c, r) for c in after for r in c["regions"]]
+    v._by_key = {_nk(r["key"]): (c, r) for c, r in v.flat}
+    assert v._after_confirm((str(fd), 2, "본문"), order, +1, wrap=True) == (str(fd), 3, "본문2")
+    # 남은 문제가 없으면 순서상 가까운 영역 (첫 카드 첫 영역으로 튀지 않게)
+    after[0]["regions"][1]["status"] = "ok"
+    assert v._after_confirm((str(fd), 2, "본문"), order, +1, wrap=True) == (str(fd), 3, "본문")
+    v.close()
+
+
+# ---------------------------------------------------------------- Ctrl+S = ‘이 자리로 저장’
+def test_ctrl_s_saves_box_only_when_save_button_is_enabled(qapp, tmp_path, monkeypatch):
+    info, fd, files, v = _viewer(qapp, tmp_path)
+    calls = []
+    monkeypatch.setattr(v, "_save_box", lambda: calls.append(1))
+    v.show()
+    v.activateWindow()
+    QApplication.processEvents()
+    assert not v.save_btn.isEnabled()  # 새 자리를 그리지 않음
+    QTest.keyClick(v, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    assert calls == []
+    v.view.new = (2, 2, 20, 20)
+    v._icon_tools()
+    assert v.save_btn.isEnabled()
+    QTest.keyClick(v, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    assert calls == [1]
+    assert "Ctrl+S" in v.save_btn.toolTip()
+    v.close()
+
+
+# ---------------------------------------------------------------- 아이콘 아님 줄은 회색
+def _entry(state, pending=False):
+    return {"occ": "o1", "group": "g1", "state": state, "name": "", "pending": pending, "image": ""}
+
+
+def test_not_icon_rows_get_gray_background(qapp):
+    from app.qt.card_viewer import GRAY_BG, PINK_BG, STAGED_BG, IconRow
+
+    assert IconRow(_entry("not_icon"), [])._bg == GRAY_BG
+    assert IconRow(_entry("not_icon", pending=True), [])._bg == GRAY_BG  # 확정 전이어도 (글에 ‘· 확정 전’)
+    assert IconRow(_entry("absorbed", pending=True), [])._bg == GRAY_BG  # 그림의 회색 상자(아이콘 아님·포함)와 같게
+    assert IconRow(_entry("unnamed"), [])._bg == PINK_BG
+    assert IconRow(_entry("named", pending=True), [])._bg == STAGED_BG
+    assert IconRow(_entry("ok"), [])._bg == "white"
+
+
+def test_deleting_icon_turns_its_row_gray(qapp, tmp_path):
+    from app.qt.card_viewer import GRAY_BG
+
+    info, fd, files, v = _viewer(qapp, tmp_path)
+    v.icon_list.item(0).setSelected(True)
+    v.del_btn.click()
+    assert v.icon_list.itemWidget(v.icon_list.item(0))._bg == GRAY_BG
+    v.close()
+
+
+# ---------------------------------------------------------------- 확대 칸: 위치 못 찾음이면 예상 위치
+def test_magnifier_shows_guess_for_icon_without_box(qapp):
+    from app.qt.icon_place import IconPlaceView
+
+    view = IconPlaceView()
+    pm = QPixmap(400, 400)
+    pm.fill()
+    size = QSize(192, 192)
+    view.set_data(pm, None, None, [])
+    assert view.focus_crop(size).isNull()  # 자리도 예상 위치도 없음
+    view.set_data(pm, None, (100, 100, 180, 160), [])
+    first = view.focus_crop(size)
+    assert not first.isNull()  # 예전: 새 자리를 그리기 전에는 빈 칸
+    view.new = (120, 110, 150, 140)  # 예상 위치 안에 그리면 배율은 그대로
+    assert view.focus_crop(size).size() == first.size()
+    view.close()
+
+
+def test_box_owner_tolerates_box_slightly_outside_narrow_guess(qapp, tmp_path):
+    """예상 자리가 좁아져(1.33.0) 진짜 자리가 조금 벗어나도 옆 [[?]]의 것으로 묻지 않는다. 멀리(다른 줄) 잡으면 묻는다."""
+    info, fd, files, v = _viewer(qapp, tmp_path)
+    v._entries = [{"occ": "o1", "state": "lost"}, {"occ": "o2", "state": "lost"}]
+    v._place = {"guess": (100, 100, 200, 200),
+                "marks": [{"guess": True, "occ": "o2", "box": (150, 0, 600, 400)}]}
+    e = v._entries[0]
+    assert v._box_owner(e, (205, 140, 235, 160)) is None  # 가운데 220: 예상 자리(~200) 밖, 1.5배(~225) 안
+    assert v._box_owner(e, (400, 300, 440, 340))["occ"] == "o2"
+    v.close()
+
+
+def test_magnifier_starts_from_new_box_when_drawn_away_from_guess(qapp):
+    from app.qt.icon_place import IconPlaceView
+
+    view = IconPlaceView()
+    pm = QPixmap(1200, 400)
+    pm.fill()
+    size = QSize(192, 192)
+    view.set_data(pm, None, (100, 100, 180, 160), [])
+    view.new = (900, 100, 902, 102)  # 예상 위치 밖에서 끌기 시작
+    near = view.focus_crop(size).size()
+    view.set_data(pm, None, None, [])  # 예상 위치가 없을 때와 같은 배율 (둘을 다 담느라 줄지 않음)
+    view.new = (900, 100, 902, 102)
+    assert view.focus_crop(size).size() == near
+    view.close()
+
+
+# ---------------------------------------------------------------- 아이콘 칸: 상태·줄 번호 / 그 줄 모양 두 줄, 띠는 4칸 높이
+def test_icon_strip_height_fits_four_cards_regardless_of_count(qapp, tmp_path):
+    from app.qt.card_viewer import ICON_STRIP_CARDS
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="strip")
+    v.resize(1400, 900)
+    v.show()
+    qapp.processEvents()
+    per = max(1, (v.icon_list.viewport().width() - 4) // (v._icon_card_w() + 4))
+    rows = min(-(-ICON_STRIP_CARDS // per), 2)
+    row_h = v.icon_list.item(0).sizeHint().height()
+    assert v.icon_list.count() == 1
+    assert v.icon_list.height() >= rows * row_h  # 아이콘이 하나여도 4칸 높이 (빈칸)
+    row = v.icon_list.itemWidget(v.icon_list.item(0))
+    assert row.where.isVisible() and row.where.text() == "AB■CD"
+    assert row.where.geometry().top() >= row.tag.geometry().bottom()  # 모양은 상태 아래 줄
+    v.close()
+
+
+# ---------------------------------------------------------------- 영역 지정 창을 띄운 동안 뒤 창 버튼 흐리기
+def test_edit_card_regions_disables_background_buttons_while_open(qapp, tmp_path, monkeypatch):
+    from app.qt import region_editor
+
+    info, fd, files, v = _viewer(qapp, tmp_path, name="freeze")
+    seen = {}
+
+    class FakeEditor:
+        def __init__(self, *a, **k):
+            pass
+
+        def go_to(self, *a):
+            pass
+
+        def windowState(self):
+            from PySide6.QtCore import Qt
+            return Qt.WindowState.WindowNoState
+
+        def setWindowState(self, *_a):
+            pass
+
+        def exec(self):
+            btns = [b for b in v.findChildren(QAbstractButton) if b.window() is v]
+            seen["enabled"] = [b.text() for b in btns if b.isEnabled()]
+            seen["n"] = len(btns)
+
+        def deleteLater(self):
+            pass
+
+    monkeypatch.setattr(region_editor, "RegionEditor", FakeEditor)
+    monkeypatch.setattr(service, "list_groups", lambda *_a, **_k: [])
+    before = v.nav_btns["next"].isEnabled()
+    v._edit_card_regions()
+    assert seen["n"] > 10 and seen["enabled"] == []  # 띄운 동안 모두 흐림
+    assert v.nav_btns["next"].isEnabled() == before and v.card_regions_btn.isEnabled()  # 닫으면 원래대로
+    v.close()
+
+
+# ---------------------------------------------------------------- 상자를 잡은 채 이름 적기: 자리도 함께 저장
+def test_typing_name_with_unsaved_box_saves_box_too(qapp, tmp_path, monkeypatch):
+    info, fd, files, v = _viewer(qapp, tmp_path, name="boxname")
+    v.same_shape.setChecked(False)
+    occ = v._entries[0]["occ"]
+    v.view.new = (2, 2, 14, 14)
+    calls = []
+    real = service.set_icon_box
+    monkeypatch.setattr(service, "set_icon_box", lambda pd, o, box: calls.append((o, tuple(box))) or real(pd, o, box))
+    monkeypatch.setattr(service, "icon_box_problem", lambda *_a: "")
+    _type_name(qapp, v, "lily")
+    assert calls == [(occ, (2, 2, 14, 14))]  # 이름보다 먼저 자리를 저장
+    qapp.processEvents()
+    r = _region(info, files, 1)
+    assert r["icons"][0]["name"] == "lily" and r["icons"][0]["pending"]
+    assert "자리도 저장함" in v.flash_label.text()
     v.close()

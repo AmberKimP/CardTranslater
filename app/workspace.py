@@ -353,8 +353,19 @@ def add_files(info: ProjectInfo, files: list[Path | str], group: str, *, new_gro
         if dest.exists():
             skipped.append(f"{f.name}: 이미 들어 있음")
             continue
+        if not f.is_file():  # 없는 파일: 빈 파일 폴더를 만들지 않는다 (그룹 목록에 파일로 보였다)
+            skipped.append(f"{f.name}: 파일이 없습니다")
+            continue
+        new_dir = not dest.parent.parent.exists()
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(f, dest)  # 원본은 읽기만 한다 (사본으로 작업)
+        try:
+            shutil.copyfile(f, dest)  # 원본은 읽기만 한다 (사본으로 작업)
+        except OSError:
+            if new_dir:
+                shutil.rmtree(dest.parent.parent, ignore_errors=True)
+            else:  # 반쯤 쓴 사본을 남기면 다음에 넣을 때 ‘이미 들어 있음’으로 건너뛴다
+                dest.unlink(missing_ok=True)
+            raise
         added.append(dest.parent.parent)
     return {"group": group, "added": added, "skipped": skipped, "has_regions": (gdir / "regions.json").exists()}
 

@@ -167,3 +167,34 @@ def test_late_buttons_are_numbered_after_fixed_buttons():
     lay.addWidget(b)
     assert [ui_codes.button_code(x) for x in (a, b, late)] == ["2B-01", "2B-02", "2B-03"]
     dlg.deleteLater()
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+# ---------------------------------------------------------------- 디버그 모드: 버튼 크기 유지
+def test_debug_mode_keeps_button_width(qapp):
+    from PySide6.QtWidgets import QHBoxLayout, QPushButton, QWidget
+
+    from app.qt.ui_codes import UiCodes
+
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    b = QPushButton("아주 긴 버튼 글자입니다 정말로")
+    lay.addWidget(b)
+    lay.addStretch(1)
+    w.show()
+    qapp.processEvents()
+    width = b.width()
+    ui = UiCodes.__new__(UiCodes)
+    ui.debug = True
+    ui._label(b)
+    qapp.processEvents()
+    assert b.text() != "아주 긴 버튼 글자입니다 정말로" and b.width() >= width
+    ui._unlabel(b)
+    assert b.text() == "아주 긴 버튼 글자입니다 정말로"
+    w.close()

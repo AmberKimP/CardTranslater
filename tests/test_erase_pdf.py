@@ -127,3 +127,20 @@ def test_patch_rect_on_pixel_grid():
     assert (r[1] - bg.bbox[1]) * 742 / 178.08 == pytest.approx(458)
     assert (r[2] - bg.bbox[0]) * s == pytest.approx(422)
     assert (r[3] - bg.bbox[1]) * 742 / 178.08 == pytest.approx(515)
+
+
+# ---------------------------------------------------------------- 형 검사(pyright)로 찾은 실제 오류
+def test_erase_page_with_extra_small_image_does_not_crash():
+    """배경 말고 작은 그림이 더 있는 쪽: erase_page 안의 지역 이름 area(라벨 띠 계산)가 위쪽 area 호출을
+    UnboundLocalError로 만들었다 (pyright reportUnboundVariable)."""
+    import numpy as np
+    import pymupdf
+
+    from app.erase import erase_page
+
+    doc = pymupdf.open(stream=make_card_pdf(), filetype="pdf")
+    page = doc[0]
+    small = np.full((10, 10, 3), 40, np.uint8)
+    page.insert_image(pymupdf.Rect(200, 20, 210, 30), pixmap=pymupdf.Pixmap(pymupdf.csRGB, 10, 10, small.tobytes(), 0))
+    r = erase_page(page, template(), seed=0)
+    assert r.meta["patches"] is not None

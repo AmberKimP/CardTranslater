@@ -1,26 +1,16 @@
-"""1.24 ② 원문 확인: 위아래 아이콘 자동 합치기 금지(A1), 아이콘 아님 줄은 문제 아님(A3), 분홍은 문제 줄만(A4),
-카드 칸 합치기·버튼 하나(A5), 문장만 원본 그대로(A6·A8), 자동으로 닫지 않음(A10), 칸 옮기기(A11), 뜻 열 없음(A13),
-표시 크기 휠 무시(A14), 확정 실패 알림의 줄 번호가 먼저 + 그 줄로(A15)."""
+"""이웃 아이콘 처리: 다른 줄을 건드리는 상자, 한 상자를 나눠 쓰는 이름, 세로 이웃 합치기·겹침 흡수.
+
+옛 버전 번호 파일에서 옮겨 왔다 (각 테스트의 ‘(1.xx.x)’ 표시는 그대로):
+- test_icons_1240.py: 1.24 ② 원문 확인: 위아래 아이콘 자동 합치기 금지(A1), 아이콘 아님 줄은 문제 아님(A3), 분홍은 문제 줄만(A4), 카드 칸 합치기·버튼 하나(A5), 문장만 원본 그대로(A6·A8), 자동으로 닫지 않음(A10), 칸 옮기기(A11), 뜻 열 없음(A13), 표시 크기 휠 무시(A14), 확정 실패 알림의 줄 번호가 먼저 + 그 줄로(A15).
+"""
 
 from __future__ import annotations
 
 import json
-import os
-
-import pytest
 
 from app import icons, service
-from tests.test_icons import _add_run_partner, _project, _source
-from tests.test_keep_paragraphs import _cell, _set_src, sentence_mode  # noqa: F401 - fixture
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
-
-@pytest.fixture
-def qapp():
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
+from tests.test_icons import _add_run_partner, _project
 
 
 def _scan_path(info):
@@ -111,78 +101,8 @@ def test_vertical_neighbour_is_never_suggested_or_merged_by_found_path(tmp_path)
     assert not next(g for g in rev["groups"] if g["occ"] == extra)["not_icon"]
 
 
-# ---------------------------------------------------------------- A6·A8: 문장만 원본 그대로
-SRC3 = "Aを得る。\n[[?]]を払う。\n[[?]]Bを得る。"
-
-
-def _three_sentences(tmp_path, name):
-    info, fd = _project(tmp_path, name, pages=1)
-    host, extra = _add_run_partner(info, fd)
-    _set_src(fd, SRC3)
-    # 1.24: 문장 끝으로는 문단을 나누지 않는다 — 사람이 ②에서 문장마다 [====]로 나눈 칸 (paragraph_breaks)
-    for p in (fd / "extract").glob("**/page-001.json"):
-        d = json.loads(p.read_text(encoding="utf-8"))
-        d["regions"]["본문"]["paragraph_breaks"] = [1, 2]
-        p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
-    return info, fd, host, extra
-
-
-def test_old_icon_paragraph_keep_became_whole_when_every_sentence_has_icon(tmp_path, sentence_mode):  # noqa: F811
-    """A6 원인: 예전 ‘이 칸 원본 그대로’는 문단마다 다른 글꼴 영역에서 아이콘이 든 문단을 모두 남겼다 — 아이콘이 든
-    문장이 여럿이면 거의 칸 전체가 남는다. 카드 보기는 이제 ‘칸 전체’(whole=True)와 ‘이 문장만’을 따로 쓴다."""
-    info, fd, host, extra = _three_sentences(tmp_path, "a6")
-    r = service.keep_cell_original(info.dir, host, True)
-    assert r["mode"] == "partial" and _cell(fd)["keep_paragraphs"]["lines"] == [1, 2]  # 아이콘 문장 둘 다
-    service.keep_cell_original(info.dir, host, False)
-    r = service.keep_cell_original(info.dir, host, True, whole=True)
-    assert r["mode"] == "whole" and _cell(fd)["keep_original"]
-
-
-def test_keep_sentence_keeps_only_that_sentence_and_toggles_back(tmp_path, sentence_mode):  # noqa: F811
-    info, fd, host, extra = _three_sentences(tmp_path, "a8")
-    r = service.keep_sentence_original(info.dir, host, [0], True)  # host = 2줄의 [[?]] (토큰 0)
-    assert r["mode"] == "partial" and r["lines"] == [1] and r["changed"] == [1] and r["not_icon"] == [host]
-    cell = _cell(fd)
-    assert cell["keep_paragraphs"]["lines"] == [1] and not cell.get("keep_original")
-    boxes1 = cell["keep_paragraphs"].get("boxes_pt")
-    assert boxes1 and len(boxes1) == 1  # 1문장(host)의 아이콘 자리: 글자 지우기가 남길 줄을 찾고 아이콘을 지킨다
-    assert service.sentence_kept(info.dir, host, [0]) and not service.sentence_kept(info.dir, host, [1])
-    states = {it["occ"]: it["state"] for it in service.icon_place(info.dir, extra)["items"]}
-    assert states[host] == "not_icon" and states[extra] != "not_icon"  # 다른 문장의 아이콘은 그대로
-    # 다른 문장도 더한다: 앞 문장(이미 아이콘 아님이 된 host)의 자리를 잃지 않는다
-    r = service.keep_sentence_original(info.dir, extra, [1], True)
-    assert r["lines"] == [1, 2]
-    assert _cell(fd)["keep_paragraphs"].get("boxes_pt") == boxes1  # extra는 위치 못 찾음이라 상자 없음
-    # 하나씩 되돌린다 (남은 문장이 없으면 칸의 원본 그대로가 꺼진다)
-    r = service.keep_sentence_original(info.dir, extra, [1], False)
-    assert r["lines"] == [1] and r["restored"] == [extra]
-    assert _cell(fd)["keep_paragraphs"].get("boxes_pt") == boxes1
-    r = service.keep_sentence_original(info.dir, host, [0], False)
-    assert r["mode"] == "" and r["restored"] == [host]
-    cell = _cell(fd)
-    assert "keep_paragraphs" not in cell and not cell.get("keep_original")
-    assert _source(fd, 1) == SRC3  # 원문은 그대로
-
-
-def test_one_sentence_keep_still_rereads_changed_icons_in_other_sentences(tmp_path, sentence_mode):  # noqa: F811
-    """문장 하나만 원본 그대로여도 나머지 문장(번역함)에 바뀐 아이콘이 있으면 ‘다시 읽기’ 표시가 남는다.
-    아이콘 줄을 모두 남기면 표시를 지운다. 칸 전체 원본 그대로는 다시 읽지 않는다."""
-    info, fd, host, extra = _three_sentences(tmp_path, "rr")
-    p = fd / "extract" / "pages" / "page-001.json"
-    d = json.loads(p.read_text(encoding="utf-8"))
-    d["regions"]["본문"].update(icon_changed=["추가"], icon_reread=True)
-    p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
-    service.keep_sentence_original(info.dir, host, [0], True)
-    assert _cell(fd).get("icon_changed") and service.icon_reread_pending([fd])
-    service.keep_sentence_original(info.dir, extra, [1], True)  # 아이콘 줄을 모두 남김
-    assert not _cell(fd).get("icon_changed") and service.icon_reread_pending([fd]) == []
-
-
 # ---------------------------------------------------------------- 2A 표
 def test_overlap_absorb_skips_other_line_slots():
     marks = [{"box": [0, 0, 10, 10], "occ": "o2", "row": 0}, {"box": [1, 1, 11, 11], "occ": "o3", "row": 1}]
     assert icons.overlapping_occ(marks, [0, 0, 10, 10], exclude="o1", row=0) == ["o2"]
     assert icons.overlapping_occ(marks, [0, 0, 10, 10], exclude="o1") == ["o2", "o3"]  # 줄을 모르면 예전처럼
-
-
-# ---------------------------------------------------------------- 2B: 닫지 않음·칸 옮기기

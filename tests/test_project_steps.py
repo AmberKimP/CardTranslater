@@ -293,3 +293,19 @@ def test_keep_original_cell_left_out_of_sources(tmp_path):
     assert len(glossary.collect_sources(info)) == 2
     service.set_keep_original(fd, 1, "이름", True)
     assert [s.key for s in glossary.collect_sources(info)] == ["카드/cards#p2#이름"]
+
+
+# ---------------------------------------------------------------- B1
+# ---------------------------------------------------------------- B2·B3: ②을 열 때 모아서 다시 읽고, 끝나면 지웠던 파일 다시 지우기
+def test_stale_erase_files_only_erased_and_stale(tmp_path, monkeypatch):
+    from app.service import _translate_erase
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d in (a, b):
+        d.mkdir()
+    (a / "cleared").mkdir()
+    (a / "cleared" / "cleared.pdf").write_bytes(b"%PDF")
+    monkeypatch.setattr(_translate_erase, "stale_erased_pages", lambda fd: [1])
+    assert service.stale_erase_files([a, b]) == [a]  # 아직 안 지운 파일은 넣지 않는다
+    monkeypatch.setattr(_translate_erase, "stale_erased_pages", lambda fd: [])
+    assert service.stale_erase_files([a, b]) == []

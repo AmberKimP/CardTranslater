@@ -6,6 +6,7 @@ import json
 
 from app import icons, icons_stage, service
 from tests.test_icons import _project, _source
+from tests.test_reread_settle import _r
 
 
 def _work(info):
@@ -233,3 +234,31 @@ def test_new_occurrence_id_skips_dropped_manual_crops(tmp_path):
     work = _work(info)
     (work / "crops" / "o045_m1.png").write_bytes(b"x")  # 예전에 손으로 잡았다가 빠진 자리의 그림
     assert icons.next_occ_id(icons.load_scan(work), work) == "o046"
+
+
+# ---------------------------------------------------------------- 두 번 읽기: 아이콘 그림 속 숫자만 다름
+def test_readings_differing_only_by_icon_number_are_not_a_disagreement():
+    icons_ = [{"state": "named", "name": "coin", "ti": 0, "num_image": {"text": "4", "side": "before"}}]
+    cell = {"source": "効果\n[[?]] を得る", "label": "결론 못 냄",
+            "readings": [{"source": "効果\n[[?]]を得る"}, {"source": "効果\n4[[?]] を得る"}]}
+    status, reasons = service.region_status(cell, icons_)
+    assert status != "fix" and "두 번 읽기 다름" not in reasons
+    # 확정한 아이콘(줄의 strip 없음)도 그림 속 숫자로 견준다 (3·4쪽)
+    status, _r = service.region_status({**cell, "source": "効果\n[[coin]] を得る"},
+                                       [{**icons_[0], "state": "ok", "name": "coin"}])
+    assert status != "fix"
+    # 확정한 원문에 그림 속 숫자가 남아 있으면(4[[coin]]) 두 번 인쇄된다: 그대로 ‘두 번 읽기 다름’
+    status, _r = service.region_status({**cell, "source": "効果\n4[[coin]] を得る"},
+                                       [{**icons_[0], "state": "ok", "name": "coin"}])
+    assert status == "fix"
+
+
+def test_readings_with_real_difference_stay_fix():
+    icons_ = [{"state": "unnamed", "ti": 0, "num_image": {"text": "4", "side": "before"}}]
+    cell = {"source": "[[?]] を得る", "label": "결론 못 냄",
+            "readings": [{"source": "効果\n[[?]]を得る"}, {"source": "4[[?]] を得る"}]}
+    status, reasons = service.region_status(cell, icons_)
+    assert status == "fix" and "두 번 읽기 다름" in reasons
+    # 그림에 숫자가 없는 아이콘이면 숫자 차이는 진짜 차이다
+    cell2 = {**cell, "readings": [{"source": "[[?]] を得る"}, {"source": "4[[?]] を得る"}]}
+    assert service.region_status(cell2, [{"state": "unnamed", "ti": 0}])[0] == "fix"

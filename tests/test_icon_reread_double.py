@@ -12,7 +12,7 @@ import pytest
 from app import glossary, service
 from app.extract import ICON_REVIEW_LABEL, MODELS, Paused
 from app.extract_cc import CardError
-from tests.test_batch_1180 import _changed_project
+from tests.test_icon_review import _changed_project
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 

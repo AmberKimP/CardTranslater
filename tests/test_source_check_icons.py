@@ -1,23 +1,21 @@
-"""1.31.0 카드 보기 묶음: 그림 속 숫자 보이기, 다시 찾은 줄 이름 제안, 확대 칸 고정 자리, 카드 단위 영역 고치기.
-실제 Claude는 부르지 않는다."""
+"""원문 확인(source check)의 아이콘 계산: 그림 속 숫자, 변형 이름, 줄 맞춤, 아이콘 줄 합치기.
+
+옛 버전 번호 파일에서 옮겨 왔다 (각 테스트의 ‘(1.xx.x)’ 표시는 그대로):
+- test_card_viewer_1310.py: 1.31.0 카드 보기 묶음: 그림 속 숫자 보이기, 다시 찾은 줄 이름 제안, 확대 칸 고정 자리, 카드 단위 영역 고치기. 실제 Claude는 부르지 않는다.
+"""
 
 from __future__ import annotations
 
 import os
 
 import pytest
-from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QApplication, QMessageBox
-
-from app import service
-from app.service import _extract, _source_check as sc
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtWidgets import QMessageBox  # noqa: E402
 
-@pytest.fixture(scope="module")
-def qapp():
-    return QApplication.instance() or QApplication([])
+from app import service  # noqa: E402
+from app.service import _extract, _source_check as sc  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -201,65 +199,6 @@ def test_ensure_icon_scan_suggests_after_region_rescan(monkeypatch, tmp_path):
     assert got == []
 
 
-# ---------------------------------------------------------------- 확대 칸: 보이는 자리는 고정
-def test_magnifier_area_stays_fixed_while_resizing(qapp):
-    from PySide6.QtCore import QSize
-
-    from app.qt.icon_place import IconPlaceView
-
-    view = IconPlaceView()
-    pm = QPixmap(400, 400)
-    pm.fill()
-    view.set_data(pm, (100, 100, 140, 140), None, [])
-    size = QSize(192, 192)
-    base = view.focus_crop(size).size()
-    for new in ((100, 100, 150, 120), (110, 105, 130, 145), (95, 98, 145, 142)):  # 지금 자리 둘레 안의 새 상자
-        view.new = new
-        assert view.focus_crop(size).size() == base  # 배율이 바뀌지 않는다 (예전: 새 상자 모양을 따라 바뀜)
-    view.new = (20, 100, 160, 140)  # 둘레를 벗어나면 넓힌다
-    wide = view.focus_crop(size).size()
-    assert wide != base and wide.width() == 192
-    view.new = None  # 새 상자를 지우면 지금 자리 기준으로 되돌린다
-    assert view.focus_crop(size).size() == base
-    view.set_data(pm, (200, 200, 220, 260), None, [])  # 다른 아이콘: 새로 정한다
-    assert view.focus_crop(size).height() == 192
-    # 지금 자리가 없는 아이콘(위치 못 찾음): 끌기 시작한 1~2px 상자 둘레가 아니라 넉넉한 자리로 시작해 배율이 그대로
-    view.set_data(pm, None, None, [])
-    view.new = (100, 100, 102, 102)
-    first = view.focus_crop(size).size()
-    view.new = (100, 100, 130, 125)
-    assert view.focus_crop(size).size() == first
-    view.close()
-
-
-# ---------------------------------------------------------------- 카드 단위 영역 고치기
-def test_edit_card_regions_opens_editor_on_card_and_rescans_changed_card(qapp, tmp_path, monkeypatch):
-    from tests.test_card_viewer_qt import _viewer
-
-    from app.qt import region_editor
-
-    info, fd, files, v = _viewer(qapp, tmp_path, name="cr", pages=2, start_page=2)
-    assert v.card_regions_btn.isEnabled()
-    calls = {}
-
-    def fake_exec(ed):
-        calls["at"] = (str(ed.current_file()), ed.page_spin.value())
-        return 0
-
-    rects = iter([{(str(fd), 1): {"본문": (0, 0, 1, 1)}, (str(fd), 2): {"본문": (0, 0, 1, 1)}},
-                  {(str(fd), 1): {"본문": (0, 0, 1, 1)}, (str(fd), 2): {"본문": (0, 0.1, 1, 0.9)}}])
-    monkeypatch.setattr(region_editor.RegionEditor, "exec", fake_exec)
-    monkeypatch.setattr(service, "card_region_rects",
-                        lambda f, pages, _it=rects: (lambda d: {p: d[(str(f), p)] for p in pages})(next(_it)))
-    monkeypatch.setattr(service, "rescan_card_icons", lambda pd, cards: calls.setdefault("rescan", cards) and 1)
-    v._edit_card_regions()
-    assert calls["at"] == (str(fd), 2)  # 영역 지정 창이 이 카드로 열린다
-    assert calls["rescan"] == [(str(fd), 2)]  # 상자가 바뀐 카드만 아이콘을 다시 찾는다
-    assert "다시 찾았습니다" in v.flash_label.text()
-    assert v.key[1] == 2
-    v.close()
-
-
 def test_card_region_rects_and_rescan_card_icons(tmp_path):
     from tests.test_icons import _project
 
@@ -269,33 +208,6 @@ def test_card_region_rects_and_rescan_card_icons(tmp_path):
     assert set(r) == {1, 2} and "본문" in r[1]
     assert service.rescan_card_icons(info.dir, [(fd, 2)]) == 1  # 그 카드의 아이콘 칸만
     assert service.rescan_card_icons(info.dir, []) == 0
-
-
-# ---------------------------------------------------------------- 형 검사(pyright)로 찾은 실제 오류
-def test_erase_page_with_extra_small_image_does_not_crash():
-    """배경 말고 작은 그림이 더 있는 쪽: erase_page 안의 지역 이름 area(라벨 띠 계산)가 위쪽 area 호출을
-    UnboundLocalError로 만들었다 (pyright reportUnboundVariable)."""
-    import numpy as np
-    import pymupdf
-
-    from app.erase import erase_page
-    from tests.test_erase_pdf import make_card_pdf, template
-
-    doc = pymupdf.open(stream=make_card_pdf(), filetype="pdf")
-    page = doc[0]
-    small = np.full((10, 10, 3), 40, np.uint8)
-    page.insert_image(pymupdf.Rect(200, 20, 210, 30), pixmap=pymupdf.Pixmap(pymupdf.csRGB, 10, 10, small.tobytes(), 0))
-    r = erase_page(page, template(), seed=0)
-    assert r.meta["patches"] is not None
-
-
-def test_show_error_accepts_exception(qapp, monkeypatch):
-    """show_error(…, ex): QMessageBox.setText는 str만 받아 예외를 넘기면 오류 창 대신 TypeError가 났다."""
-    from app.qt import dialogs
-
-    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
-    box = dialogs.show_error(None, "제목", RuntimeError("까닭"))
-    assert box.text() == "까닭"
 
 
 # ---------------------------------------------------------------- 숫자만 다른 사전 아이콘: ‘숫자_이름’
@@ -348,26 +260,6 @@ def test_fill_variants_prefills_unnamed_numbered_rows(monkeypatch, tmp_path):
     assert sc._unasked_groups(res) == {"g2"}  # 이름이 채워진 g1은 묻지 않고, 숫자 없는 g2만 묻는다
 
 
-def test_regrow_erased_edges_restores_crate_border_but_not_wide_lines():
-    """긴 선을 지운 칸(나무 상자의 위·아래 테두리가 지워짐)을 원래 그림으로 다시 넓힌다. 칸보다 넓은 띠 선은 넣지 않는다."""
-    import numpy as np
-
-    from app.icons_cells import _regrow_erased_edges
-
-    ink = np.zeros((300, 400), bool)
-    ink[100:104, 100:200] = True  # 상자 위 테두리 (칸 폭과 같음)
-    ink[196:200, 100:200] = True  # 아래 테두리
-    ink[100:200, 100:104] = True  # 왼쪽 세로
-    ink[100:200, 196:200] = True  # 오른쪽 세로
-    ink[60:63, 0:400] = True  # 칸보다 훨씬 넓은 띠 선
-    ink[63:110, 300:303] = True  # 띠 선에 붙은 다른 그림 (상자와 안 겹침)
-    cell = (104, 112, 196, 188)  # 긴 선을 지운 뒤 찾은 칸: 위·아래 테두리가 빠져 있다
-    assert _regrow_erased_edges(cell, ink, (110, 190), 80) == (100, 100, 200, 200)
-    # 상자 테두리가 칸보다 훨씬 넓은 선에 이어져 있으면 넓히지 않는다
-    ink[100:104, 0:400] = True
-    assert _regrow_erased_edges(cell, ink, (110, 190), 80) == cell
-
-
 # ---------------------------------------------------------------- 1쪽: 줄마다 하나씩 적힌 아래 아이콘 줄
 def test_merge_icon_lines_joins_consecutive_icon_only_lines():
     from app import icons
@@ -403,35 +295,6 @@ def test_reread_with_icon_moved_off_a_text_line_is_not_hidden():
     assert not same_but_icon_layout(reading, wrong, True)  # 글 줄의 아이콘이 다른 줄로: 다시 읽은 결과를 보인다
     # 아이콘만 있는 줄의 배치(한 줄 ↔ 여러 줄)만 다르면 예전처럼 카드 보기에서 정한 대로
     assert same_but_icon_layout("A[[?]]B\n[[?]] [[?]]", "A[[x]]B\n[[y]]\n[[z]]", True)
-
-
-def test_save_box_asks_when_box_is_in_another_icons_guess(qapp, tmp_path, monkeypatch):
-    from tests.test_card_viewer_qt import _viewer
-
-    from app.qt import card_viewer as cvm
-
-    info, fd, files, v = _viewer(qapp, tmp_path, name="own")
-    e = v._entries[0]
-    other = {**e, "occ": "oX", "state": "lost", "line": 2, "ti": 1}
-    v._entries = [e, other]
-    v._place = {"guess": (0, 0, 10, 10), "box": None,
-                "marks": [{"box": [50, 50, 90, 90], "occ": "oX", "guess": True}]}
-    assert v._box_owner(e, (55, 55, 80, 80))["occ"] == "oX"  # 다른 아이콘의 예상 자리 안
-    assert v._box_owner(e, (1, 1, 9, 9)) is None  # 제 예상 자리 안
-    v._place["marks"][0]["guess"] = False
-    assert v._box_owner(e, (55, 55, 80, 80)) is None  # 자리가 있는 아이콘이면 묻지 않는다
-    v.close()
-
-
-def test_icon_rows_show_which_line_and_token(qapp, tmp_path):
-    from tests.test_card_viewer_qt import _viewer
-
-    info, fd, files, v = _viewer(qapp, tmp_path, name="where")
-    row = v.icon_list.itemWidget(v.icon_list.item(0))
-    # 상태·줄 번호 한 줄, 그 줄의 모양은 다음 줄 (원문 ‘AB[[?]]CD’의 그 아이콘)
-    assert row.tag.text().endswith("(1번 줄)") and row.where.text() == "AB■CD"
-    assert v._where(v._entries[0]) == "1번 줄 · AB■CD"  # 확대 칸·묻는 창의 한 줄 표시
-    v.close()
 
 
 # ---------------------------------------------------------------- 5쪽: 이름표 줄 + 원문에 없는 아이콘 줄, 글 줄 아이콘 높이
@@ -504,81 +367,3 @@ def test_reread_shows_when_added_icon_went_to_the_wrong_text_line():
     reading = "常時効果\nジャンク[[?]]タグを得るたび\n[[?]]を得る\nプレイ時効果\n[[?]]"
     wrong = "常時効果\nジャンク[[gear_3]][[coin]]タグを得るたび\n[[potion]]を得る\nプレイ時効果"
     assert not same_but_icon_layout(reading, wrong, True)  # 5쪽: 동전이 위 줄에 들어감 -> 다시 읽은 결과를 보인다
-
-
-def test_text_height_uses_upper_percentile_not_median():
-    """글자 높이는 덩어리 높이의 90번째 백분위: 획 조각(작은 덩어리)이 많아도 실제 글자 높이에 가깝다
-    (중간값을 쓰니 이세길 9쪽에서 글자 높이가 17px로 잡혀 멀쩡한 글 줄 아이콘을 ‘2배보다 큼’으로 버렸다)."""
-    from app import icons
-
-    comps = [(0, 0, 10, 15, 60)] * 30 + [(0, 0, 40, 50, 900)] * 10  # 획 조각 30개 + 온전한 글자 10개
-    assert icons.text_height(comps) == 50
-    assert icons.text_height([]) == 0.0
-
-
-def test_zoomed_view_centers_on_selected_icon(qapp):
-    """확대해 둔 채 다른 아이콘을 고르면 그 아이콘 자리(없으면 예상 위치)가 화면 가운데로 온다. 보이는 상자면 그대로."""
-    from app.qt.icon_place import IconPlaceView
-
-    view = IconPlaceView()
-    view.resize(400, 300)
-    pm = QPixmap(800, 600)
-    pm.fill()
-    view.set_data(pm, (10, 10, 50, 50), None, [])
-    assert not view.center_on((700, 500, 760, 560))  # 확대하지 않았으면 옮기지 않는다
-    view.zoom_by(4.0)
-    assert view.center_on((700, 500, 760, 560))  # 화면 밖 상자 -> 가운데로
-    r = view._rect((700, 500, 760, 560))
-    assert abs(r.center().x() - 200) < 1 and abs(r.center().y() - 150) < 1
-    pan = list(view._pan)
-    assert not view.center_on((720, 520, 740, 540))  # 이미 다 보이는 상자: 그대로
-    assert view._pan == pan
-    view.close()
-
-
-def test_failed_list_read_keeps_regions_instead_of_showing_nothing(qapp, tmp_path, monkeypatch):
-    """뒤에서 다시 읽는 순간 목록 읽기가 잠깐 실패해도 ‘보여 줄 영역이 없습니다’가 되지 않는다 (8쪽): 예전 목록을 두고 다시 읽는다."""
-    from PySide6.QtCore import QTimer
-
-    from tests.test_card_viewer_qt import _viewer
-
-    info, fd, files, v = _viewer(qapp, tmp_path, name="keep")
-    key = v.key
-    good = v.rows_fn
-    retries = []
-    monkeypatch.setattr(QTimer, "singleShot", staticmethod(lambda ms, *a: retries.append(ms)))
-
-    def boom():
-        raise OSError("파일을 쓰는 중")
-    v.rows_fn = boom
-    v._fetch()
-    v._show_region(key)
-    assert v.key == key and "보여 줄 영역이 없습니다" not in v.region_title.text()
-    assert v.flat and retries  # 예전 목록 그대로 + 조금 뒤 다시 읽기
-    v.rows_fn = good
-    v.close()
-
-
-def test_confirm_next_goes_to_next_problem_even_when_card_leaves_problem_only_list(qapp, tmp_path):
-    """목록 창이 ‘문제만’일 때 카드의 마지막 문제를 확정하면 그 카드가 목록에서 빠진다: 예전에는 지금 영역을 못 찾아
-    첫 카드의 첫 영역(3쪽 본문, 문제 없음)으로 갔다. 확정 전 순서로 다음 문제(3쪽 본문2)를 찾는다."""
-    from tests.test_card_viewer_qt import _viewer
-
-    from app.qt.card_viewer import _nk
-
-    info, fd, files, v = _viewer(qapp, tmp_path, name="po")
-
-    def card(page, regs):
-        rows = [{"key": (str(fd), page, name), "region": name, "status": st, "pending": False} for name, st in regs]
-        return {"key": (str(fd), page), "regions": rows}
-
-    before = [card(2, [("본문", "fix")]), card(3, [("본문", "todo"), ("본문2", "fix")])]
-    order = [r["key"] for c in before for r in c["regions"]]
-    after = [before[1]]  # 2쪽은 문제를 다 고쳐 ‘문제만’ 목록에서 빠짐
-    v.flat = [(c, r) for c in after for r in c["regions"]]
-    v._by_key = {_nk(r["key"]): (c, r) for c, r in v.flat}
-    assert v._after_confirm((str(fd), 2, "본문"), order, +1, wrap=True) == (str(fd), 3, "본문2")
-    # 남은 문제가 없으면 순서상 가까운 영역 (첫 카드 첫 영역으로 튀지 않게)
-    after[0]["regions"][1]["status"] = "ok"
-    assert v._after_confirm((str(fd), 2, "본문"), order, +1, wrap=True) == (str(fd), 3, "본문")
-    v.close()

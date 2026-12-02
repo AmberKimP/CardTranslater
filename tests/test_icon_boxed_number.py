@@ -115,3 +115,34 @@ def test_moving_a_box_far_away_drops_the_old_name_suggestion(tmp_path):
     res2 = icons.load_scan(work)
     gi = res2.groups[res2.occurrences[0].group]
     assert not gi.get("suggest") and not gi.get("meaning")
+
+
+def test_recheck_boxed_numbers_version_migration(tmp_path, monkeypatch):
+    """예전 판(True=1)으로 본 손 상자는 한 번 더 보고, 지금 판(2)으로 본 상자는 건너뛴다. 본 뒤에는 모두 지금 판."""
+    import types
+
+    from app import icons, icons_place
+    from app.icons import Occurrence
+
+    old = Occurrence(id="o1", file="f", file_key="f", page=1, region="본문", index=0, context="", box=[0, 0, 10, 10], manual=True)
+    old.num_checked = True  # 예전 scan.json의 true
+    cur = Occurrence(id="o2", file="f", file_key="f", page=1, region="본문", index=0, context="", box=[0, 0, 10, 10], manual=True)
+    cur.num_checked = icons.NUM_CHECK_VERSION
+    res = types.SimpleNamespace(occurrences=[old, cur])
+    seen, saved = [], []
+    monkeypatch.setattr(icons, "load_scan", lambda work: res)
+    monkeypatch.setattr(icons, "save_scan", lambda work, r: saved.append(r))
+    monkeypatch.setattr(icons_place, "_occ_region", lambda info, o: seen.append(o.id) or (tmp_path, np.zeros((5, 5, 3)), ""))
+    monkeypatch.setattr(icons_place, "_boxed_number", lambda *a: None)
+    assert icons_place.recheck_boxed_numbers(None, tmp_path) == 0
+    assert seen == ["o1"] and saved
+    assert old.num_checked == cur.num_checked == icons.NUM_CHECK_VERSION
+
+
+# ---------------------------------------------------------------- 어두운 바탕 카드의 상자 속 숫자
+def test_number_in_box_on_dark_card():
+    from app import icons
+
+    dark = (255 - _card()).astype(np.uint8)  # 어두운 바탕에 밝은 숫자·아이콘
+    assert icons.number_in_box(dark, (90, 45, 305, 165), "before", 1)
+    assert not icons.number_in_box(dark, (185, 45, 305, 165), "before", 1)

@@ -11,8 +11,9 @@ import pytest
 
 from app import erase_text, extract, font_plan, icons, service
 from app import typeset_compose as tc
-from tests.test_batch_1170 import _confirm_all
+from tests.test_icon_review import _confirm_all
 from tests.test_icons import _add_run_partner, _project
+from tests.test_icons import _source
 
 SRC = "いずれかを選択し実行\n[[?]][[?]]"
 
@@ -413,3 +414,69 @@ def test_compose_keeps_remaining_icon_line_slot_with_partial_keep():
     assert rec["line_boxes_pt"][0][1] == pytest.approx(20, abs=1.5)
     assert all(b[3] < 45 for b in rec["line_boxes_pt"])
 
+
+# ---------------------------------------------------------------- A6·A8: 문장만 원본 그대로
+SRC3 = "Aを得る。\n[[?]]を払う。\n[[?]]Bを得る。"
+
+
+def _three_sentences(tmp_path, name):
+    info, fd = _project(tmp_path, name, pages=1)
+    host, extra = _add_run_partner(info, fd)
+    _set_src(fd, SRC3)
+    # 1.24: 문장 끝으로는 문단을 나누지 않는다 — 사람이 ②에서 문장마다 [====]로 나눈 칸 (paragraph_breaks)
+    for p in (fd / "extract").glob("**/page-001.json"):
+        d = json.loads(p.read_text(encoding="utf-8"))
+        d["regions"]["본문"]["paragraph_breaks"] = [1, 2]
+        p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    return info, fd, host, extra
+
+
+def test_old_icon_paragraph_keep_became_whole_when_every_sentence_has_icon(tmp_path, sentence_mode):  # noqa: F811
+    """A6 원인: 예전 ‘이 칸 원본 그대로’는 문단마다 다른 글꼴 영역에서 아이콘이 든 문단을 모두 남겼다 — 아이콘이 든
+    문장이 여럿이면 거의 칸 전체가 남는다. 카드 보기는 이제 ‘칸 전체’(whole=True)와 ‘이 문장만’을 따로 쓴다."""
+    info, fd, host, extra = _three_sentences(tmp_path, "a6")
+    r = service.keep_cell_original(info.dir, host, True)
+    assert r["mode"] == "partial" and _cell(fd)["keep_paragraphs"]["lines"] == [1, 2]  # 아이콘 문장 둘 다
+    service.keep_cell_original(info.dir, host, False)
+    r = service.keep_cell_original(info.dir, host, True, whole=True)
+    assert r["mode"] == "whole" and _cell(fd)["keep_original"]
+
+
+def test_keep_sentence_keeps_only_that_sentence_and_toggles_back(tmp_path, sentence_mode):  # noqa: F811
+    info, fd, host, extra = _three_sentences(tmp_path, "a8")
+    r = service.keep_sentence_original(info.dir, host, [0], True)  # host = 2줄의 [[?]] (토큰 0)
+    assert r["mode"] == "partial" and r["lines"] == [1] and r["changed"] == [1] and r["not_icon"] == [host]
+    cell = _cell(fd)
+    assert cell["keep_paragraphs"]["lines"] == [1] and not cell.get("keep_original")
+    boxes1 = cell["keep_paragraphs"].get("boxes_pt")
+    assert boxes1 and len(boxes1) == 1  # 1문장(host)의 아이콘 자리: 글자 지우기가 남길 줄을 찾고 아이콘을 지킨다
+    assert service.sentence_kept(info.dir, host, [0]) and not service.sentence_kept(info.dir, host, [1])
+    states = {it["occ"]: it["state"] for it in service.icon_place(info.dir, extra)["items"]}
+    assert states[host] == "not_icon" and states[extra] != "not_icon"  # 다른 문장의 아이콘은 그대로
+    # 다른 문장도 더한다: 앞 문장(이미 아이콘 아님이 된 host)의 자리를 잃지 않는다
+    r = service.keep_sentence_original(info.dir, extra, [1], True)
+    assert r["lines"] == [1, 2]
+    assert _cell(fd)["keep_paragraphs"].get("boxes_pt") == boxes1  # extra는 위치 못 찾음이라 상자 없음
+    # 하나씩 되돌린다 (남은 문장이 없으면 칸의 원본 그대로가 꺼진다)
+    r = service.keep_sentence_original(info.dir, extra, [1], False)
+    assert r["lines"] == [1] and r["restored"] == [extra]
+    assert _cell(fd)["keep_paragraphs"].get("boxes_pt") == boxes1
+    r = service.keep_sentence_original(info.dir, host, [0], False)
+    assert r["mode"] == "" and r["restored"] == [host]
+    cell = _cell(fd)
+    assert "keep_paragraphs" not in cell and not cell.get("keep_original")
+    assert _source(fd, 1) == SRC3  # 원문은 그대로
+
+
+def test_one_sentence_keep_still_rereads_changed_icons_in_other_sentences(tmp_path, sentence_mode):  # noqa: F811
+    """문장 하나만 원본 그대로여도 나머지 문장(번역함)에 바뀐 아이콘이 있으면 ‘다시 읽기’ 표시가 남는다.
+    아이콘 줄을 모두 남기면 표시를 지운다. 칸 전체 원본 그대로는 다시 읽지 않는다."""
+    info, fd, host, extra = _three_sentences(tmp_path, "rr")
+    p = fd / "extract" / "pages" / "page-001.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["regions"]["본문"].update(icon_changed=["추가"], icon_reread=True)
+    p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    service.keep_sentence_original(info.dir, host, [0], True)
+    assert _cell(fd).get("icon_changed") and service.icon_reread_pending([fd])
+    service.keep_sentence_original(info.dir, extra, [1], True)  # 아이콘 줄을 모두 남김
+    assert not _cell(fd).get("icon_changed") and service.icon_reread_pending([fd]) == []

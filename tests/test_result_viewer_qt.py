@@ -1,0 +1,138 @@
+"""결과 보기 화면: 글자 위치 옮기기·미리보기, 문단 나눔 표시와 저장.
+
+옛 버전 번호 파일에서 옮겨 왔다 (각 테스트의 ‘(1.xx.x)’ 표시는 그대로):
+- test_batch_1210.py: 1.21.0: 2B 카드 보기 (확정 아이콘 다시 열기·두 줄 높이 상자·원본 그대로·닫지 않기·이름 이어받기), 3A 가로 스크롤, 디버그 모드 버튼 크기.
+- test_flow_124.py: 1.24 B: ② 원문 확인 → ② 원문 확인 흐름. B1 ②는 늘 아이콘 정의 표, B2 확정 뒤 묻지 않음 (test_qt), B3 ② 뒤 지웠던 파일 다시 지우기, B4 문단 나눔 [====], B5 두 번 읽어 같으면 ‘아이콘 고침’ 알림만, B6 문장 부호(、/，·。/．) 충돌 자동 선택.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from app import service  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+# ---------------------------------------------------------------- 9A: 글자 위치 옮기기
+def test_result_viewer_moves_text_offset(qapp, tmp_path, monkeypatch):
+    from app.qt import bg_erase
+    from app.qt.results import ResultViewer
+    from tests.test_qt import _translated_project
+
+    info, fd = _translated_project(tmp_path)
+    service.erase_project(info.dir)
+    service.compose_project(info.dir)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.regions.setCurrentRow(1)  # 첫 영역
+    page, region = v._edit["page"], v._edit["region"]
+    assert (v.off_x.value(), v.off_y.value()) == (0.0, 0.0) and not v.redo_btn.isEnabled()
+    v.nudge_text(1, 0)
+    v.nudge_text(0, -1)
+    assert v._offset() == (1.0, -1.0) and v.redo_btn.isEnabled()
+    ran = []
+    monkeypatch.setattr(bg_erase, "run_exclusive", lambda *a, **k: ran.append(a[1]))
+    v.save_edit()
+    assert tuple(service.card_text_offset(fd, page, region)) == (1.0, -1.0) and ran
+    v.close()
+
+
+# ---------------------------------------------------------------- 1.22.0: 원본 그대로 칸의 원문 확인 문구, 결과 보기 위치
+def test_result_viewer_nudge_buttons_show_arrows_and_preview_live(qapp, tmp_path, monkeypatch):
+    """위치 화살표 버튼은 글자가 보일 만큼 넓고(테마 여백 없이), 누르면 저장 전에도 옮긴 자리로 미리 보기를 다시 그린다."""
+    from app.qt.results import ResultViewer
+    from tests.test_qt import _translated_project
+
+    info, fd = _translated_project(tmp_path)
+    service.erase_project(info.dir)
+    service.compose_project(info.dir)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.show()
+    v.regions.setCurrentRow(1)
+    qapp.processEvents()
+    for b in v.nudge_btns:  # 버튼 안 글자 칸(테마 여백을 뺀 곳)에 화살표가 들어간다
+        assert b.width() >= 30 and b.sizeHint().width() <= b.width() + 2
+    seen = []
+    real = service.card_preview
+    monkeypatch.setattr(service, "card_preview", lambda *a, **k: (seen.append(k.get("offset")), real(*a, **k))[1])
+    v.nudge_text(1, 0)
+    v._offset_timer.timeout.emit()  # (기다리지 않고 바로)
+    assert seen and seen[-1] == (1.0, 0.0)
+    png = real(fd, v._edit["page"], v._edit["region"], None, None, offset=(5.0, 0.0))
+    assert png  # 옮긴 자리로도 그려진다
+    v.close()
+
+
+def test_result_viewer_live_preview_failure_does_not_pop_dialog(qapp, tmp_path, monkeypatch):
+    """위치를 옮길 때 저절로 하는 미리 보기는 못 만들어도 알림 창을 띄우지 않고 아래 글로만 알린다
+    (미리 보기 단추로 부른 것은 예전처럼 창으로)."""
+    from app.qt import results
+    from app.qt.results import ResultViewer
+    from tests.test_qt import _translated_project
+
+    info, fd = _translated_project(tmp_path)
+    service.erase_project(info.dir)
+    service.compose_project(info.dir)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.regions.setCurrentRow(1)
+    popped = []
+    monkeypatch.setattr(results, "show_error", lambda *a, **k: popped.append(a[1]))
+    monkeypatch.setattr(results, "show_problem", lambda *a, **k: popped.append(a[1]))
+    monkeypatch.setattr(service, "card_preview", lambda *a, **k: None)
+    v.nudge_text(1, 0)
+    v._offset_timer.timeout.emit()
+    assert not popped and "미리 보기를 만들지 못했습니다" in v.edit_note.text()
+
+    def boom(*a, **k):
+        raise RuntimeError("깨짐")
+
+    monkeypatch.setattr(service, "card_preview", boom)
+    v._offset_timer.timeout.emit()
+    assert not popped and "깨짐" in v.edit_note.text()
+    v.preview_btn.click()  # 사람이 누른 미리 보기는 창으로 알린다
+    assert popped == ["미리 보기를 만들지 못했습니다"]
+    v.close()
+
+
+def _r9a_project(tmp_path, monkeypatch):
+    from tests.test_fonts_sentences import _project_with_mode
+
+    info, fd = _project_with_mode(tmp_path, "sentence")
+    cards = {1: {"이름": {"ko": "첫째 줄이다.\n둘째 줄이다.\n셋째 줄."}}, 2: {"이름": {"ko": "하나뿐"}}}
+    assert service._translate_erase._compose_with_cards(fd, cards, None, None).state == "done"
+    monkeypatch.setattr(service._review, "_translation_cards", lambda _fd: cards)
+    return info, fd, cards
+
+
+def test_result_viewer_shows_markers_follows_and_saves_breaks(qapp, tmp_path, monkeypatch):
+    from app import card_edits
+    from app.qt import results
+    from app.qt.results import ResultViewer
+
+    info, fd, cards = _r9a_project(tmp_path, monkeypatch)
+    v = ResultViewer([("이미지", fd / "translated")])
+    v.pages.setCurrentRow(0)
+    v.regions.setCurrentRow(1)
+    ko = cards[1]["이름"]["ko"]
+    assert v.edit_text.toPlainText() == ko and len(v._para_combos) == 1  # 기본: 문장 끝으로는 안 나눔
+    v.edit_text.setPlainText("첫째 줄이다.\n[====]\n둘째 줄이다.\n[====]\n셋째 줄.")
+    v._rebuild_paragraphs()  # (화면은 잠시 뒤 타이머로)
+    assert len(v._para_combos) == 3 and v.redo_btn.isEnabled()  # 문단 목록이 [====]를 따른다
+    jobs = []
+    monkeypatch.setattr(results.bg_erase, "run_exclusive", lambda *a, **k: jobs.append(a))
+    v.save_edit()
+    e = card_edits.load(fd)[1]["이름"]
+    assert e["ko"] == ko and e["paragraph_breaks"] == [1, 2] and "[====]" not in e["ko"]  # 기호는 번역에 없다
+    info1 = service.card_edit_info(fd, 1, "이름")
+    assert info1["ko"] == ko and info1["ko_paragraph_breaks"] == [1, 2]
+    assert service.mark_paragraphs(info1["ko"], info1["ko_paragraph_breaks"]).count("[====]") == 2
+    v.close()

@@ -153,3 +153,245 @@ def test_merge_mismatch_falls_back_to_single_process(tmp_path, monkeypatch):
     monkeypatch.setattr(parallel, "merge_parts", bad_merge)
     r = service.erase(fd, "1-2", test=True, out_root=tmp_path / "e", workers=2)
     assert r.ok and len(_pixels(r.output_dir / "erased.pdf")) == 2 and not list(r.output_dir.glob(".part-*"))
+
+
+# ---------------------------------------------------------------- 동시 수·묶음·메모리·취소 (프로세스를 거의 안 띄우는 것들)
+def _fake_psutil(monkeypatch, available_bytes=None, error=None):
+    """psutil.virtual_memory().available을 정해 둔 가짜 psutil을 끼워 넣는다."""
+    import sys
+    import types
+
+    mod = types.ModuleType("psutil")
+
+    def virtual_memory():
+        if error:
+            raise error
+        return types.SimpleNamespace(available=available_bytes)
+
+    mod.virtual_memory = virtual_memory
+    monkeypatch.setitem(sys.modules, "psutil", mod)
+
+
+def test_memory_cap_counts_500mb_per_worker_and_never_below_one(monkeypatch):
+    """남은 메모리 ÷ 500MB가 동시 수 상한. 메모리가 아주 적어도 1개는 돌린다."""
+    _fake_psutil(monkeypatch, available_bytes=2_100_000_000)
+    assert parallel._memory_cap() == 4
+    _fake_psutil(monkeypatch, available_bytes=1_000_000_000)
+    assert parallel._memory_cap() == 2
+    _fake_psutil(monkeypatch, available_bytes=10_000_000)
+    assert parallel._memory_cap() == 1
+
+
+def test_memory_cap_falls_back_to_max_workers_when_psutil_fails(monkeypatch):
+    """psutil이 없거나 오류를 내면 메모리 제한 없이 MAX_WORKERS로 본다 (동시 처리를 막지 않는다)."""
+    import sys
+
+    _fake_psutil(monkeypatch, error=OSError("읽을 수 없음"))
+    assert parallel._memory_cap() == parallel.MAX_WORKERS
+    monkeypatch.setitem(sys.modules, "psutil", None)  # import psutil -> ImportError
+    assert parallel._memory_cap() == parallel.MAX_WORKERS
+
+
+def test_worker_count_uses_psutil_memory_through_real_cap(monkeypatch):
+    """worker_count가 _memory_cap(psutil)을 실제로 거쳐 줄어든다: 코어·쪽이 넉넉해도 메모리가 1GB면 2."""
+    monkeypatch.delenv(parallel.ENV, raising=False)
+    monkeypatch.setattr("os.cpu_count", lambda: 16)
+    _fake_psutil(monkeypatch, available_bytes=1_000_000_000)
+    assert parallel.worker_count(40) == 2
+    _fake_psutil(monkeypatch, available_bytes=64_000_000_000)
+    assert parallel.worker_count(40) == parallel.MAX_WORKERS
+
+
+def test_worker_count_environment_and_request_rules(monkeypatch):
+    """환경 변수는 숫자일 때만 쓰고(글자는 무시), 요청 수는 1~쪽 수로 맞추며 requested가 환경 변수보다 앞선다."""
+    monkeypatch.setattr("os.cpu_count", lambda: 16)
+    monkeypatch.setattr(parallel, "_memory_cap", lambda: 99)
+    monkeypatch.setenv(parallel.ENV, "3")
+    assert parallel.worker_count(20) == 3
+    assert parallel.worker_count(20, requested=2) == 2  # 직접 요청이 우선
+    assert parallel.worker_count(2) == 2  # 쪽 수보다 많이 띄우지 않는다
+    monkeypatch.setenv(parallel.ENV, "abc")
+    assert parallel.worker_count(20) == parallel.MAX_WORKERS  # 숫자가 아니면 무시
+    monkeypatch.delenv(parallel.ENV)
+    assert parallel.worker_count(20, requested=0) == 1  # 0 이하는 1
+    assert parallel.worker_count(parallel.MIN_PAGES - 1) == 1
+
+
+def test_split_keeps_order_sizes_balanced_and_handles_edges():
+    """묶음은 이어진 쪽이고 합치면 원래와 같으며 크기 차이는 1 이하. 빈 목록·0묶음도 안 죽는다."""
+    items = list(range(10))
+    for parts in (1, 3, 4, 10, 25):
+        chunks = parallel.split(items, parts)
+        assert [x for c in chunks for x in c] == items
+        assert all(chunks) and max(map(len, chunks)) - min(map(len, chunks)) <= 1
+        assert len(chunks) == min(parts, len(items))
+    assert parallel.split([], 3) == []
+    assert parallel.split([1, 2, 3], 0) == [[1, 2, 3]]
+
+
+def test_tick_progress_puts_stage_in_queue_and_swallows_errors(monkeypatch):
+    """작업 프로세스 안 진행 콜백: 큐가 있으면 단계 이름을 넣고, 큐가 없거나 넣기에 실패해도 일은 계속된다."""
+    ev = type("E", (), {"stage": "erase"})()
+    monkeypatch.setattr(parallel, "_TICKS", None)
+    parallel.tick_progress()(ev)  # 큐 없음: 조용히
+
+    class Q:
+        def __init__(self):
+            self.got = []
+
+        def put_nowait(self, x):
+            self.got.append(x)
+
+    q = Q()
+    monkeypatch.setattr(parallel, "_TICKS", q)
+    parallel.tick_progress()(ev)
+    parallel.tick_progress()(object())  # stage 없는 알림은 빈 문자열
+    assert q.got == ["erase", ""]
+
+    class Full:
+        def put_nowait(self, x):
+            raise RuntimeError("가득 참")
+
+    monkeypatch.setattr(parallel, "_TICKS", Full())
+    parallel.tick_progress()(ev)  # 예외가 새지 않는다
+
+
+def test_worker_cancel_follows_shared_event(monkeypatch):
+    """worker_cancel(): 공유 Event가 없으면 취소 아님, 켜지면 cancelled이고 check()가 Cancelled를 낸다."""
+    import threading
+
+    monkeypatch.setattr(parallel, "_CANCEL", None)
+    tok = parallel.worker_cancel()
+    assert not tok.cancelled
+    tok.check()
+    ev = threading.Event()
+    monkeypatch.setattr(parallel, "_CANCEL", ev)
+    tok.check()
+    ev.set()
+    assert tok.cancelled
+    with pytest.raises(service.Cancelled):
+        tok.check()
+
+
+def test_init_worker_stores_queue_and_event_and_tolerates_missing_join_thread(monkeypatch):
+    """_init_worker: 큐·Event를 전역에 두고, cancel_join_thread가 없는 큐여도 죽지 않는다."""
+    monkeypatch.setattr(parallel, "_TICKS", None)
+    monkeypatch.setattr(parallel, "_CANCEL", None)
+    parallel._init_worker("큐", "이벤트")  # str에는 cancel_join_thread가 없다
+    assert parallel._TICKS == "큐" and parallel._CANCEL == "이벤트"
+
+
+def _raise_in_part(part, k):
+    if k == 1:
+        raise ValueError(f"묶음 {k} 오류")
+    return part
+
+
+def test_run_parts_returns_results_in_part_order_and_reports_ticks():
+    """실제로 프로세스 2개를 띄워(아주 가벼운 일) 결과가 묶음 순서로 오고 진행 알림이 단계별로 모인다."""
+    seen: list[dict] = []
+    out = parallel.run_parts(parallel._selftest_part, [[1, 2], [3], [4, 5, 6]], [(), (), ()], 2, seen.append)
+    assert out == [3, 3, 15]
+    assert seen and seen[-1] == {"selftest": 3}
+
+
+def test_run_parts_propagates_exception_from_a_part():
+    """한 묶음이 예외를 내면 run_parts가 그 예외를 그대로 낸다 (WorkersFailed로 바뀌지 않는다)."""
+    with pytest.raises(ValueError, match="묶음 1 오류"):
+        parallel.run_parts(_raise_in_part, [[1], [2]], [(), ()], 2)
+
+
+def test_run_parts_cancelled_token_raises_cancelled_and_stops():
+    """이미 취소된 토큰이면 Cancelled가 전해지고 작업 프로세스를 기다리느라 오래 멈추지 않는다."""
+    import time
+
+    tok = service.CancelToken()
+    tok.cancel()
+    t0 = time.perf_counter()
+    with pytest.raises(service.Cancelled):
+        parallel.run_parts(parallel._selftest_part, [[1], [2]], [(), ()], 2, None, tok)
+    assert time.perf_counter() - t0 < 30
+
+
+def test_self_check_is_skipped_with_one_worker_and_true_otherwise(monkeypatch):
+    """CARDTRANSLATER_WORKERS=1이면 점검을 하지 않고(None), 아니면 프로세스를 실제로 띄워 True."""
+    monkeypatch.setenv(parallel.ENV, "1")
+    assert parallel.self_check() is None
+    monkeypatch.delenv(parallel.ENV)
+    assert parallel.self_check() is True
+
+
+def _part_pdf(path, text):
+    d = pymupdf.open()
+    d.new_page(width=200, height=100).insert_text((20, 50), text, fontsize=30)
+    d.save(path)
+    d.close()
+
+
+def test_merge_parts_joins_in_order_and_removes_part_files(tmp_path):
+    """묶음 PDF를 순서대로 한 파일로 합치고, 합친 뒤 묶음 파일(.part-*.pdf)은 지운다."""
+    _part_pdf(tmp_path / ".part-000.pdf", "AAA")
+    _part_pdf(tmp_path / ".part-001.pdf", "BBB")
+    out = tmp_path / "merged.pdf"
+    parallel.merge_parts(tmp_path, 2, out)
+    with pymupdf.open(out) as d:
+        assert [p.get_text().strip() for p in d] == ["AAA", "BBB"]
+    assert not list(tmp_path.glob(".part-*.pdf"))
+
+
+def test_merge_parts_detects_page_that_renders_differently(tmp_path, monkeypatch):
+    """합친 쪽이 묶음과 다르게 그려지면 MergeMismatch를 내고, 그래도 묶음 파일은 치운다."""
+    _part_pdf(tmp_path / ".part-000.pdf", "AAA")
+    _part_pdf(tmp_path / ".part-001.pdf", "BBB")
+    monkeypatch.setattr(pymupdf.Document, "insert_pdf", lambda self, *a, **k: self.new_page(width=200, height=100))
+    with pytest.raises(parallel.MergeMismatch):
+        parallel.merge_parts(tmp_path, 2, tmp_path / "merged.pdf")
+    assert not list(tmp_path.glob(".part-*.pdf"))
+
+
+def test_cleanup_parts_removes_only_part_files(tmp_path):
+    """cleanup_parts는 .part-*.pdf만 지우고 다른 파일은 둔다. 지울 것이 없어도 괜찮다."""
+    (tmp_path / ".part-000.pdf").write_bytes(b"x")
+    (tmp_path / "erased.pdf").write_bytes(b"y")
+    parallel.cleanup_parts(tmp_path)
+    assert [p.name for p in tmp_path.iterdir()] == ["erased.pdf"]
+    parallel.cleanup_parts(tmp_path)
+
+
+def test_run_or_fallback_uses_serial_on_workers_failed_or_merge_mismatch(tmp_path):
+    """동시 처리가 WorkersFailed·MergeMismatch면 묶음 파일을 치우고 한 프로세스 결과를 쓴다. 성공하면 직렬은 안 부른다."""
+    (tmp_path / ".part-000.pdf").write_bytes(b"x")
+    calls = []
+
+    def serial():
+        calls.append("serial")
+        return "직렬"
+
+    def failing(exc):
+        def fn():
+            raise exc
+        return fn
+
+    assert parallel.run_or_fallback(lambda: "병렬", serial, tmp_path) == "병렬" and calls == []
+    assert parallel.run_or_fallback(failing(parallel.WorkersFailed("못 띄움")), serial, tmp_path) == "직렬"
+    assert not list(tmp_path.glob(".part-*.pdf"))
+    (tmp_path / ".part-001.pdf").write_bytes(b"x")
+    assert parallel.run_or_fallback(failing(parallel.MergeMismatch("다름")), serial, tmp_path) == "직렬"
+    assert calls == ["serial", "serial"] and not list(tmp_path.glob(".part-*.pdf"))
+
+
+def test_run_or_fallback_does_not_hide_worker_crash_or_cancel(tmp_path):
+    """일하다 죽음(WorkerCrashed)·취소(Cancelled)는 한 프로세스로 다시 하지 않고 그대로 낸다 (앱이 같이 죽지 않게)."""
+    def serial():
+        pytest.fail("직렬로 다시 하면 안 된다")
+
+    def crashed():
+        raise parallel.WorkerCrashed("죽음")
+
+    def cancelled():
+        raise service.Cancelled()
+
+    with pytest.raises(parallel.WorkerCrashed):
+        parallel.run_or_fallback(crashed, serial, tmp_path)
+    with pytest.raises(service.Cancelled):
+        parallel.run_or_fallback(cancelled, serial, tmp_path)

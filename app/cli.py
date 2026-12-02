@@ -33,6 +33,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -549,6 +551,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except service.NewerFormatError as e:  # 새 버전이 만든 프로젝트·파일: traceback 대신 알림
+        print(f"[cardtranslater] {e}", file=sys.stderr)
+        return 1
+    except (FileNotFoundError, NotADirectoryError) as e:  # 없는 프로젝트·파일 (내부 파일일 수도 있어 원래 문구 그대로)
+        if os.environ.get("CARDTRANSLATER_DEBUG"):
+            raise
+        print(f"[cardtranslater] {e}", file=sys.stderr)
+        return 1
+    except ValueError as e:  # 잘못 준 값 (쪽 범위 등)
+        # 깨진 JSON·글자 인코딩은 사람이 준 값이 아니라 파일·코드 문제: 원인 위치가 보이게 그대로 올린다
+        if isinstance(e, (json.JSONDecodeError, UnicodeDecodeError)) or os.environ.get("CARDTRANSLATER_DEBUG"):
+            raise
         print(f"[cardtranslater] {e}", file=sys.stderr)
         return 1
 

@@ -16,6 +16,7 @@ from app import extract, icons, service
 from app.project import load_project
 from app.regions import RatioRect, Region, RegionTemplate, text_only
 from tests.test_fonts import qapp  # noqa: F401
+from app import erase_picture
 
 
 def _rect(y: float) -> dict:
@@ -198,3 +199,22 @@ def test_erase_text_only_named_icon_still_found(monkeypatch):
                      sources={"본문": "가나다라마바사[[coin]]아자차카타[[?]]파하가나"})
     doc.close()
     assert calls == ["가나다라마바사[[coin]]아자차카타파하가나"]  # [[?]]만 빠졌다
+
+
+# ---------------------------------------------------------------- 7. 글자 없는 칸 판단은 문구가 아니라 함수로
+def test_source_has_no_text_flag():
+    assert erase_picture.source_has_no_text("[[coin]]", True)
+    assert erase_picture.source_has_no_text("", True)
+    assert not erase_picture.source_has_no_text("[[coin]] 2장", True)
+    assert not erase_picture.source_has_no_text("[[coin]]", False)
+    assert not erase_picture.source_has_no_text(None, True)
+
+
+def test_region_text_mask_no_text_matches_flag():
+    from app.erase_text import TextMask
+
+    m = np.ones((20, 20), bool)
+    tm = TextMask(m.copy(), m.copy(), False, None, 3.0, [], [])
+    pic, tm2 = erase_picture.region_text_mask(np.zeros((20, 20, 3), np.uint8), (0, 0, 20, 20), None, tm,
+                                              "[[coin]]", True)
+    assert pic is None and not tm2.mask.any()
