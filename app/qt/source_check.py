@@ -383,7 +383,7 @@ class SourceCheckDialog(QDialog):
             self.preview_title.setText(title)
             self.preview_src.setPlainText("영역을 고르면 그 영역의 원문을 봅니다 (카드 그림의 상자를 눌러도 됩니다)")
             return
-        self.preview_title.setText(f"{title} · {reg['region']} — {service.STATUS_LABEL[self._status(reg)]}")
+        self.preview_title.setText(f"{title} · {reg['region']} — {service.REGION_STATUS_LABEL[self._status(reg)]}")
         try:
             src = service.preview_source(reg) if reg["pending"] else reg.get("source")
         except Exception:  # noqa: BLE001
@@ -524,7 +524,7 @@ class SourceCheckDialog(QDialog):
         for r in self._regions():
             counts[self._status(r)] += 1
         for st, lb in self.chips.items():
-            lb.setText(f"{service.STATUS_LABEL[st]} {counts[st]}")
+            lb.setText(f"{service.REGION_STATUS_LABEL[st]} {counts[st]}")
             lb.setVisible(counts[st] > 0 or st in ("fix", "check", "ok"))
         n = len(self.pending_keys())
         self.pending_label.setText(f"확정 전 {n}개 영역")
@@ -704,7 +704,7 @@ class SourceCheckDialog(QDialog):
     def _region_item(self, r: dict) -> QTreeWidgetItem:
         st = self._status(r)
         it = QTreeWidgetItem()
-        label = service.STATUS_LABEL[st] + ("  · 확정 전" if r["pending"] else "")
+        label = service.REGION_STATUS_LABEL[st] + ("  · 확정 전" if r["pending"] else "")
         it.setText(0, label)
         it.setIcon(0, self._dots[st])
         it.setText(1, str(r.get("region", "")))

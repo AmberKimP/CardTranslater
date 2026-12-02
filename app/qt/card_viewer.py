@@ -803,7 +803,7 @@ class CardViewer(QDialog):
     def _fill_header(self, reg: dict) -> None:
         st = self._eff_status(reg)
         self.region_title.setText(f"영역: {reg['region']}")
-        self.status_badge.setText(service.STATUS_LABEL[st])
+        self.status_badge.setText(service.REGION_STATUS_LABEL[st])
         self.status_badge.setStyleSheet(_badge(st, STATUS_COLOR[st]))
         self.status_badge.show()
         self.pending_badge.setVisible(bool(reg.get("pending")))
@@ -842,7 +842,7 @@ class CardViewer(QDialog):
         self.region_list.clear()
         for r in card["regions"]:
             st = self._eff_status(r)
-            it = QListWidgetItem(_dot(STATUS_COLOR[st]), f"{r['region']}   {service.STATUS_LABEL[st]}"
+            it = QListWidgetItem(_dot(STATUS_COLOR[st]), f"{r['region']}   {service.REGION_STATUS_LABEL[st]}"
                                  + (" · 확정 전" if r.get("pending") else ""))
             it.setData(Qt.ItemDataRole.UserRole, r["region"])
             self.region_list.addItem(it)

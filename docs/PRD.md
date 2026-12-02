@@ -431,7 +431,7 @@ pm`, winget, 이 앱의 `tools\claude`)에서도 찾으므로 설치 직후 PATH
 
 ### 결정: Python + PySide6 데스크톱 앱, Windows exe로 배포 (2026-11-04)
 
-처리 엔진은 **Python**으로 만든다. 이번 앱의 어려운 부분(이미지 처리, 글자 인식, 배경 복원, PDF, 엑셀, AI 호출)에 필요한 도구가 거의 모두 Python에 가장 잘 갖춰져 있기 때문이다. 화면은 처음에 로컬 웹으로 계획했으나, **exe로 만들어 일반 프로그램처럼 쓰기 위해 PySide6로 바꿨다.** 영역 그리기·확대·끌기는 QGraphicsView가 기본으로 지원한다. 엔진은 처음부터 화면과 나눠 두었으므로(`service.py`) 그대로 쓴다.
+처리 엔진은 **Python**으로 만든다. 이번 앱의 어려운 부분(이미지 처리, 글자 인식, 배경 복원, PDF, 엑셀, AI 호출)에 필요한 도구가 거의 모두 Python에 가장 잘 갖춰져 있기 때문이다. 화면은 처음에 로컬 웹으로 계획했으나, **exe로 만들어 일반 프로그램처럼 쓰기 위해 PySide6로 바꿨다.** 영역 그리기·확대·끌기는 QGraphicsView가 기본으로 지원한다. 엔진은 처음부터 화면과 나눠 두었으므로(`app/service/` 패키지) 그대로 쓴다.
 
 - **배포:** PyInstaller 폴더 방식(onedir)으로 `CardTranslater.exe`와 `_internal/`(글꼴 포함)을 만든다. 파일 하나로 묶는 방식은 실행이 느리고 백신 오탐이 잦으며, PySide6(LGPL)는 폴더 방식이 깔끔하다. 크기는 약 200~350MB로 예상한다.
 - **설치 파일:** Inno Setup 6으로 `CardTranslater-Setup-<버전>.exe`를 만든다(`packaging/make_installer.py`, 버전 1.0.YYYYMMDD). 관리자 권한 없이 `%LOCALAPPDATA%\Programs\CardTranslater`에 설치하고, 제거해도 데이터 폴더와 `tools/`(Node.js·Claude Code)는 남는다. 빌드할 때 `dist/CardTranslater.exe`가 실행 중이면 파일이 잠겨 빌드가 실패하므로 먼저 끈다.
@@ -469,7 +469,7 @@ pm`, winget, 이 앱의 `tools\claude`)에서도 찾으므로 설치 직후 PATH
 
 화면(명령줄, PySide6)은 엔진을 직접 부르지 않고 `service`만 부른다. 화면을 바꿔도 엔진은 그대로 쓴다.
 
-- **층 구분:** `app/` 엔진(지우기·배치·엑셀 등) → `app/service.py` 작업 흐름 → 화면(`app/cli.py`, `app/qt/`). 화면끼리는 서로 모르고 모두 `service`만 부른다. `app/qt/`가 `service` 말고 엔진 모듈을 import하지 않는지도 테스트가 검사한다.
+- **층 구분:** `app/` 엔진(지우기·배치·엑셀 등) → `app/service/` 작업 흐름(주제별 하위 모듈 `_extract`·`_glossary` 등, `__init__`이 다시 내보냄) → 화면(`app/cli.py`, `app/qt/`). 화면끼리는 서로 모르고 모두 `service`만 부른다. `app/qt/`가 `service` 말고 엔진 모듈을 import하지 않는지도 테스트가 검사한다.
 - **엔진 규칙:** `app/`의 엔진 모듈과 `service`는 화면 라이브러리(PySide6, FastAPI 등)를 import하지 않고 print하지 않는다. 테스트(`tests/test_service.py`)가 이것을 검사한다.
 - **긴 작업:** 진행률은 콜백(`ProgressEvent`: 단계, 끝난 수, 전체, 메시지, 쪽)으로 알린다. 콜백은 작업 스레드에서 불리므로 화면이 자기 스레드로 넘긴다(웹: 큐·SSE, PySide6: Signal). 취소는 `CancelToken`으로 쪽마다 확인하고, 취소하면 작업 폴더를 지우고 예전 결과(`cleared/`·`translated/`)는 그대로 둔다.
 - **사용자에게 묻기:** 엑셀 확인 항목처럼 사람이 정할 일은 예외가 아니라 결과 상태(`needs_confirmation` + 목록)로 돌려준다. 화면이 물어보고 ‘계속’이면 다시 부른다. 그래서 명령줄의 `--yes`, 웹의 확인 창, PySide6의 대화상자가 같은 흐름을 쓴다.
@@ -507,7 +507,7 @@ CardTranslater/
                      (source/ 원본 사본, extract/, cleared/ 지운 카드, translated/ 한글 카드)
 ```
 
-API 키는 `.env` 파일에만 두고 화면에는 보내지 않는다.
+API 키는 화면에서 넣으면 Windows DPAPI로 암호화해 `%APPDATA%\CardTranslater\api_key.bin`에 둔다(`app/credentials.py`, 찾는 순서는 5장 ‘API 키’). 데이터 폴더(또는 개발 중 저장소)의 `.env`도 읽는다. 키 값은 화면·로그·프로젝트 폴더에 남기지 않는다.
 
 ## 7. AI 모델 추천
 

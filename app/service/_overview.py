@@ -27,7 +27,7 @@ def list_projects(root: Path | None = None) -> list[dict]:
     return workspace.list_projects(Path(root) if root else workspace.DEFAULT_ROOT)
 
 
-STATUS_LABEL = {
+PROJECT_STATUS_LABEL = {
     "extracting": "추출 중", "glossary_review": "용어집 검증 중", "glossary_confirmed": "용어집 확정",
     "translating": "번역 중", "translated": "번역 완료",
 }
@@ -95,7 +95,7 @@ def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> d
         source_fix = _source_check.source_fix_count(info.dir)
     return {"name": info.name, "game": info.game, "dir": info.dir, "status": info.status,
             "source_fix": source_fix,  # ② 원문 확인의 ‘고칠 것’ 영역 수 (None = 못 셈·아직 안 읽음)
-            "status_label": STATUS_LABEL.get(info.status, info.status),
+            "status_label": PROJECT_STATUS_LABEL.get(info.status, info.status),
             "glossary_version": info.extra.get("glossary_version"), "groups": groups,
             "card_limit": workspace.card_limit(info),
             "review": review,

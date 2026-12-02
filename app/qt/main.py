@@ -170,7 +170,7 @@ class HomePage(QWidget):
                     nxt = service.project_overview(p["dir"], with_source_fix=False).get("next_step") or ""
                 except Exception:  # noqa: BLE001 - 요약을 못 읽어도 목록은 보인다
                     nxt = ""
-                pi = QTreeWidgetItem([p["name"], service.STATUS_LABEL.get(p["status"], p["status"]), nxt, ""])
+                pi = QTreeWidgetItem([p["name"], service.PROJECT_STATUS_LABEL.get(p["status"], p["status"]), nxt, ""])
                 pi.setData(0, Qt.ItemDataRole.UserRole, ("project", p))
                 pi.setForeground(1, QColor("#2F6B1F" if p["status"] == "translated" else "#0071E3"))
                 pi.setForeground(2, QColor("#6E6E73"))

@@ -18,8 +18,8 @@ log = logging.getLogger("cardtranslater.icons")
 
 # 영역 상태 (나쁜 것부터). reading(읽는 중)은 화면이 다시 읽기 대기·진행 중인 영역에 덧씌운다
 STATUS_ORDER = ("fix", "check", "reading", "todo", "ok", "keep")
-STATUS_LABEL = {"fix": "고칠 것", "check": "볼 것", "reading": "읽는 중", "todo": "확인 안 함", "ok": "확인됨",
-                "keep": "원본 그대로"}
+REGION_STATUS_LABEL = {"fix": "고칠 것", "check": "볼 것", "reading": "읽는 중", "todo": "확인 안 함", "ok": "확인됨",
+                       "keep": "원본 그대로"}
 _OK_LABELS = {"두 번 확인", "사람이 확인", "사람이 고침", "아이콘 고침"}
 
 

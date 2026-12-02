@@ -58,6 +58,12 @@ def stage_fonts(dst: Path, families: set[str] | None = None) -> int:
 
 
 def build() -> Path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import license_check  # 같은 폴더 (packaging/)
+
+    problems = license_check.check()
+    if problems:  # 확인하지 않은 라이선스가 설치 파일에 들어가지 않게 빌드 전에 멈춘다
+        raise SystemExit("[build] 라이선스를 확인하세요:\n" + "\n".join(problems))
     work = ROOT / "build"
     fonts = work / "fonts_stage"
     n = stage_fonts(fonts)
@@ -100,7 +106,7 @@ def build() -> Path:
 
 LICENSE_NAMES = ("license", "licence", "copying", "notice", "authors")
 RUNTIME_ROOTS = ("pymupdf", "numpy", "opencv-python-headless", "pillow", "fonttools", "openpyxl", "anthropic",
-                 "PySide6")  # 앱이 실행할 때 쓰는 패키지 (requirements.txt에서 pytest·pyinstaller 뺀 것)
+                 "PySide6", "psutil")  # 앱이 실행할 때 쓰는 패키지 (requirements.txt에서 pytest·pyinstaller 뺀 것)
 
 
 def _norm(name: str) -> str:

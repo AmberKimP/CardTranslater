@@ -73,7 +73,7 @@ from app.service._translate_erase import (  # noqa: F401
     EditedImportResult, can_import_edited, edited_sheet_images, import_edited_pdf, _compose_with_cards,
 )
 from app.service._overview import (  # noqa: F401
-    REGION_KINDS, ERASE_MODES, ALIGNS, list_projects, STATUS_LABEL, project_overview, _TRANSLATED_CACHE,
+    REGION_KINDS, ERASE_MODES, ALIGNS, list_projects, PROJECT_STATUS_LABEL, project_overview, _TRANSLATED_CACHE,
     _translated_files, _next_key, _next_step, set_pages, move_pages_to_group, page_count, shown_pages, page_image,
     pdf_page_image,
 )
@@ -112,7 +112,7 @@ from app.service._test_runs import (  # noqa: F401
     remember_project, last_project,
 )
 from app.service._source_check import (  # noqa: F401
-    STATUS_ORDER, STATUS_LABEL, check_files, ensure_icon_scan, rescan_icons, region_status, preview_source, strip_icon_numbers,
+    STATUS_ORDER, REGION_STATUS_LABEL, check_files, ensure_icon_scan, rescan_icons, region_status, preview_source, strip_icon_numbers,
     source_check_rows, icon_kinds,
     stage_icon_names, resolve_icon_name, confirm_regions, source_fix_count, erase_game_files, rescan_card_icons, card_region_rects,
 )
