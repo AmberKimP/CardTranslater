@@ -8,7 +8,7 @@
 
 ## 1.44.2 — 2026-12-02
 
-설치 파일: `CardTranslater-Setup-1.44.2-<날짜>.exe` (글꼴 설치 파일은 그대로 `CardTranslater-Fonts-2-88fonts.exe`)
+설치 파일: `CardTranslater-Setup-1.44.2-20261202.exe` (글꼴 설치 파일은 그대로 `CardTranslater-Fonts-2-88fonts.exe`)
 
 ### 고친 점
 - 파일 넣기에서 없는 PDF를 주면 빈 파일 폴더가 남아 그룹 목록에 파일로 보이던 것. 이제 ‘파일이 없습니다’로 건너뛴다.
