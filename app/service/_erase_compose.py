@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -12,6 +14,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from app.jsonio import write_json
 from app import applog, report
 from app.erase import erase_page, find_background_image, load_image_rgb, render_on_image_grid
 from app.project import ensure_not_source, load_project, parse_page_spec, sha256_file
@@ -24,7 +27,7 @@ from app.service import _translate_erase
 @dataclass
 class EraseResult:
     ok: bool  # 원본이 바뀌지 않았고 결과를 최종 폴더에 넣었다
-    output_dir: Path  # ok면 최종 폴더, 아니면 결과를 남겨 둔 작업 폴더
+    output_dir: Path  # 최종 폴더 (ok가 아니면 예전 결과가 그대로 있는 곳. 실패한 작업 폴더는 지운다)
     pages: list[int]
     warnings: dict[int, list[str]] = field(default_factory=dict)  # 쪽 -> 경고
     error: str | None = None
@@ -56,21 +59,119 @@ def _output_dirs(project_root: Path, folder: str, kind: str, test: bool, out_roo
             d = Path(out_root).resolve() / f"{stamp}-{n}-{kind}"
             n += 1
         return d, d
-    return project_root / folder, project_root / f".{folder}-{stamp}"
+    run = project_root / f".{folder}-{stamp}-p{os.getpid()}"  # 프로세스 번호: 다른 창(앱)의 작업 폴더를 지우지 않게
+    _ACTIVE.add(str(run.resolve()))
+    return project_root / folder, run
+
+
+# 이 프로세스에서 지금 쓰는 작업 폴더 (남은 작업 폴더 정리가 돌고 있는 작업의 폴더를 지우지 않게)
+_ACTIVE: set[str] = set()
+WORK_PREFIXES = (".cleared-", ".translated-")  # 프로젝트 모드 작업 폴더, 그리고 _commit이 잠시 옮겨 둔 예전 결과
+_LEFTOVER_AGE_S = 600  # 이보다 최근에 바뀐 것이 있으면 다른 창(앱)의 작업일 수 있어 두다
+
+
+class ResultLockedError(OSError):
+    """예전 결과 폴더의 파일을 다른 프로그램(PDF 뷰어 등)이 열고 있어 바꿔 넣지 못했다. 예전 결과는 그대로다."""
+
+    MARK = "다른 프로그램에서 열려 있어"  # 화면이 오류 글에서 이 경우를 알아보는 문구
+
+
+_PID_RE = re.compile(r"-p(\d+)(?:-|$)")
+
+
+def _owner_alive(d: Path) -> bool:
+    """작업 폴더 이름의 프로세스 번호가 다른, 살아 있는 프로세스면 True (그 창이 아직 쓰는 중일 수 있다)."""
+    m = _PID_RE.search(d.name)
+    if not m:
+        return False
+    pid = int(m.group(1))
+    if pid == os.getpid():
+        return False  # 이 프로세스의 것은 _ACTIVE로 가린다
+    try:
+        import psutil
+
+        return psutil.pid_exists(pid)
+    except Exception:  # noqa: BLE001 - 알 수 없으면 쓰는 중으로 본다
+        return True
 
 
 def _commit(tmp: Path, final: Path) -> None:
-    """다 쓴 작업 폴더를 최종 폴더로 바꿔 넣는다 (예전 결과는 지움)."""
+    """다 쓴 작업 폴더를 최종 폴더로 바꿔 넣는다. 예전 결과는 먼저 옆 이름(.<폴더>-old-…)으로 옮기고, 새 결과를
+    넣은 뒤 지운다. 어느 단계에서 실패해도 예전 결과가 반쯤 지워진 채 남지 않는다 (옮기기에 실패하면 그대로 두고,
+    새 결과 넣기에 실패하면 예전 결과를 되돌린다)."""
     if tmp == final:
         return
-    if final.exists():
-        shutil.rmtree(final)
-    tmp.rename(final)
+    try:
+        old = None
+        if final.exists():
+            old = final.with_name(f".{final.name}-old-{time.strftime('%Y%m%d-%H%M%S')}-p{os.getpid()}")
+            try:
+                final.rename(old)
+            except OSError as e:  # Windows: 안의 파일이 열려 있으면 폴더 이름을 바꿀 수 없다
+                shutil.rmtree(tmp, ignore_errors=True)
+                raise ResultLockedError(
+                    f"{final.name} 폴더의 파일이 {ResultLockedError.MARK} 새 결과로 바꾸지 못했습니다 ({e}). "
+                    "결과 PDF를 연 프로그램을 닫고 다시 하세요. 예전 결과는 그대로입니다.") from e
+        try:
+            tmp.rename(final)
+        except OSError:
+            if old is not None:
+                try:
+                    old.rename(final)  # 예전 결과 되돌리기
+                except OSError:  # 되돌리지도 못함: 예전 결과는 old에 남는다 (최종 폴더가 없으면 정리가 지우지 않는다)
+                    applog.log.error("예전 결과를 되돌리지 못함: %s -> %s", old, final, exc_info=True)
+            raise
+        if old is not None:
+            shutil.rmtree(old, ignore_errors=True)  # 못 지운 것은 다음에 프로젝트를 열 때 정리 (cleanup_work_dirs)
+    finally:
+        _ACTIVE.discard(str(tmp.resolve()))
 
 
 def _discard(tmp: Path, final: Path) -> None:
-    if tmp != final and tmp.exists():
-        shutil.rmtree(tmp, ignore_errors=True)
+    if tmp != final:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        _ACTIVE.discard(str(tmp.resolve()))
+
+
+def _newest_mtime(d: Path) -> float:
+    newest = d.stat().st_mtime
+    for p in d.rglob("*"):
+        try:
+            newest = max(newest, p.stat().st_mtime)
+        except OSError:
+            pass
+    return newest
+
+
+def cleanup_work_dirs(project_dir: Path | str) -> list[Path]:
+    """프로젝트의 파일 폴더마다 남은 작업 폴더(.cleared-*·.translated-*, 바꿔 넣다 남은 예전 결과)를 지운다.
+    앱이 중간에 꺼졌거나 원본 해시가 바뀌어 멈춘 작업이 남긴 것. 지금 이 앱에서 쓰는 폴더와 최근 10분 안에 바뀐
+    폴더, 이름의 프로세스 번호가 살아 있는 다른 프로세스인 폴더, 최종 폴더가 없을 때의 예전 결과(-old-)는 그대로 둔다.
+    지운 폴더 목록."""
+    from app import workspace
+
+    try:
+        info = workspace.load_project_info(project_dir)
+    except (OSError, ValueError):
+        return []
+    now, out = time.time(), []
+    for fd in workspace.file_dirs(info):
+        for d in fd.iterdir() if fd.exists() else []:
+            if not d.is_dir() or not d.name.startswith(WORK_PREFIXES) or str(d.resolve()) in _ACTIVE:
+                continue
+            if "-old-" in d.name and not (fd / d.name[1:].split("-old-")[0]).exists():
+                continue  # 새 결과를 넣지 못하고 되돌리지도 못한 예전 결과: 이것뿐이다
+            if _owner_alive(d):
+                continue
+            try:
+                if now - _newest_mtime(d) < _LEFTOVER_AGE_S:
+                    continue
+                shutil.rmtree(d)
+                out.append(d)
+            except OSError:
+                applog.log.debug("남은 작업 폴더를 지우지 못함: %s", d, exc_info=True)
+    return out
 
 
 def _included(file_dir: Path, page_count: int) -> list[int]:
@@ -485,13 +586,14 @@ def _finish_erase(project, pages, page_metas, box_checks, final_dir, run_dir, pd
         "page_boxes": box_checks,
         "meta_files": [str(mdir / f"page-{p:03d}.json") for p in pages],
     }
-    (run_dir / "run.json").write_text(json.dumps(run, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(run_dir / "run.json", run)
     (run_dir / "source.sha256").write_text(
         f"before {sha_before}  {src_path.name}\nafter  {sha_after}  {src_path.name}\n", encoding="utf-8"
     )
     warnings = {m["source_page"]: list(m["warnings"]) for m in page_metas if m["warnings"]}
     if sha_before != sha_after:
-        return EraseResult(False, run_dir, pages, warnings, error="원본 PDF 해시가 바뀌었습니다")
+        _discard(run_dir, final_dir)  # 시험 실행(작업 폴더 = 결과 폴더)은 그대로 둔다
+        return EraseResult(False, final_dir, pages, warnings, error="원본 PDF 해시가 바뀌었습니다")
     if cancel:
         cancel.check()  # 마지막 확인: 취소했으면 예전 cleared/를 바꾸지 않는다
     _commit(run_dir, final_dir)
@@ -566,7 +668,8 @@ def compose(project_dir: Path | str, *, excel: Path | str | None = None, cleared
         rep = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
         summary = rep["status_summary"]
         if code:
-            return ComposeResult("failed", run_dir, issues=issues, status_summary=summary, rows=rows,
+            _discard(run_dir, final_dir)
+            return ComposeResult("failed", final_dir, issues=issues, status_summary=summary, rows=rows,
                                  error="원본 또는 지운 PDF 해시가 바뀌었습니다")
         if cancel:
             cancel.check()  # 마지막 확인: 취소했으면 예전 translated/를 바꾸지 않는다

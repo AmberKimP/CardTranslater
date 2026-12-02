@@ -690,7 +690,8 @@ def _compose_with_cards(fd: Path, cards: dict, progress, cancel) -> _erase_compo
                                     reuse_dir=_erase_compose._reuse_dir(final_dir, fd / "cleared"))
         rep = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
         if code:
-            return _erase_compose.ComposeResult("failed", run_dir, status_summary=rep["status_summary"],
+            _erase_compose._discard(run_dir, final_dir)
+            return _erase_compose.ComposeResult("failed", final_dir, status_summary=rep["status_summary"],
                                  error="원본 또는 지운 PDF 해시가 바뀌었습니다")
     except BaseException:
         _erase_compose._discard(run_dir, final_dir)

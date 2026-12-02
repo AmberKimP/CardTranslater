@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
@@ -21,6 +22,8 @@ from app.qt.dialogs import (
 from app.qt.region_editor import RegionEditor
 from app.qt.results import OutputActions
 from app.qt.steps import StepActions
+
+log = logging.getLogger("cardtranslater.main")
 
 APP_NAME = "CardTranslater"
 
@@ -551,6 +554,12 @@ class ProjectPage(QWidget):
 
     def load(self, project_dir: Path):
         self.project_dir = Path(project_dir)
+        try:  # 앱이 중간에 꺼지는 등으로 남은 작업 폴더(.cleared-*·.translated-*) 정리 (지금 쓰는 폴더는 두다)
+            service.cleanup_work_dirs(self.project_dir)
+        except service.NewerFormatError:
+            raise
+        except Exception:  # noqa: BLE001 - 정리를 못 해도 프로젝트는 연다
+            log.debug("남은 작업 폴더 정리 실패", exc_info=True)
         self.refresh()
 
     def refresh(self):

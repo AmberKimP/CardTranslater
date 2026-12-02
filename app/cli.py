@@ -55,7 +55,7 @@ def cmd_erase(args: argparse.Namespace) -> int:
         print("[erase] 멈춤. 예전 결과는 그대로입니다.", file=sys.stderr)
         return 130
     if not r.ok:
-        print(f"[erase] 경고: {r.error}! 결과는 {r.output_dir}에 남겨 둠", file=sys.stderr)
+        print(f"[erase] 경고: {r.error}! 예전 결과({r.output_dir})는 그대로입니다", file=sys.stderr)
         return 2
     print(f"[erase] 결과: {r.output_dir}")
     for pno, ws in r.warnings.items():
@@ -86,7 +86,7 @@ def cmd_compose(args: argparse.Namespace) -> int:
     for status, keys in r.status_summary.items():
         print(f"  {status}: {len(keys)}  {', '.join(keys)}")
     if r.state == "failed":
-        print(f"[compose] 경고: {r.error}! 결과는 {r.output_dir}에 남겨 둠", file=sys.stderr)
+        print(f"[compose] 경고: {r.error}! 예전 결과({r.output_dir})는 그대로입니다", file=sys.stderr)
         return 2
     print(f"[compose] 결과: {r.output_dir}")
     return 0

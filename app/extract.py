@@ -1256,12 +1256,21 @@ def evaluate(extracted: dict, truth: dict) -> dict:
 
 
 # ---------------------------------------------------------------- 두 번 확인 (불확실한 칸만 더 정확한 모델로)
+def _set_pending(rec: dict, names: list[str]) -> None:
+    """쪽 기록의 recheck_pending (두 번째 확인이 다시 읽을 칸). 비면 지운다."""
+    if names:
+        rec["recheck_pending"] = names
+    else:
+        rec.pop("recheck_pending", None)
+
+
 @dataclass
 class RecheckResult:
     state: str  # done | paused | blocked
     checked_cells: int = 0
     agreed: int = 0  # 두 모델이 같게 읽어 '확인 필요'를 지운 칸
     disagreed: int = 0  # 다르게 읽어 '확인 필요'를 남긴 칸
+    skipped_edited: int = 0  # 읽는 동안 사람이 고쳐 그대로 둔 칸
     reason: str = ""
     retry_after: str | None = None
     spent_usd: float = 0.0
@@ -1474,44 +1483,65 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
             return fail
 
     def finish(item, got, exc):  # 주 스레드: 비교·저장
-        pno, f, rec, names = item
-        if isinstance(exc, CardError):
-            log.warning("%d쪽 다시 읽기 실패 (%s): %s", pno, ", ".join(names), exc)
-            rec["recheck"] = {"model": check_model, "error": str(exc), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
-            rec.pop("recheck_pending", None)
-            formats.write_page(f, rec)
-            return
-        if exc is not None:
-            raise exc
-        second, c, eq = got
-        out.spent_usd += c
-        out.equiv_usd += eq
-        first_model = rec.get("model") or "1차"
-        for n in names:
-            if n not in second:
-                continue
-            a, b = rec["regions"][n], second[n]
-            out.checked_cells += 1
-            readings = [{"model": first_model, "source": a["source"]}, {"model": check_model, "source": b["source"]}]
-            # 문장 부호(、/，·。/．)만 다르면 같게 읽은 것으로 보고, 원문은 ‘，’·‘．’ 쪽을 쓴다 (B6)
-            same = _agree_norm(a["source"]) == _agree_norm(b["source"])
-            if same and not b.get("uncertain"):
-                rec["regions"][n] = {**a, "source": prefer_punct(a["source"], b["source"]), "uncertain": False,
-                                     "note": f"{check_model}로 다시 읽어 같음", "readings": readings}
-                out.agreed += 1
-            else:
-                head = ("두 모델이 같게 읽었지만 다시 읽은 모델도 확실하지 않음" if same
-                        else "두 모델이 다르게 읽음")
-                rec["regions"][n] = {"source": b["source"], "uncertain": True,
-                                     "note": f"{head} ({first_model}: {a['source']} / "
-                                             f"{check_model}: {b['source']}). {b.get('note', '')}".strip(),
-                                     "readings": readings,
-                                     **({"rereads": a["rereads"]} if a.get("rereads") else {})}
-                out.disagreed += 1
-        rec.pop("recheck_pending", None)
-        rec["recheck"] = {"model": check_model, "regions": names, "cost_usd": round(c, 6),
-                          "cost_equiv_usd": round(eq, 6), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
-        formats.write_page(f, rec, mkdir=False)
+        pno, f, snap, names = item
+        from app.workspace import EXTRACT_LOCK
+
+        # Claude가 읽는 동안 ② 원문 확인 등에서 같은 쪽을 고쳤을 수 있다: 잠근 뒤 다시 읽고, 처음 읽은 뒤 바뀌지 않은
+        # 칸만 고친다 (처음 읽은 내용으로 통째로 덮어쓰면 그 사이 고친 칸이 사라진다)
+        with EXTRACT_LOCK:
+            try:
+                rec = formats.read_page(f)
+            except FileNotFoundError:  # 그 사이 파일·그룹을 지움
+                return
+            if isinstance(exc, CardError):
+                log.warning("%d쪽 다시 읽기 실패 (%s): %s", pno, ", ".join(names), exc)
+                rec["recheck"] = {"model": check_model, "error": str(exc), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+                _set_pending(rec, [n for n in rec.get("recheck_pending") or [] if n not in names])
+                formats.write_page(f, rec, mkdir=False)
+                return
+            if exc is not None:
+                raise exc
+            second, c, eq = got
+            out.spent_usd += c
+            out.equiv_usd += eq
+            first_model = rec.get("model") or "1차"
+            done = []
+            for n in names:
+                if n not in second:
+                    continue
+                a = rec["regions"].get(n)
+                if a is None or a != snap["regions"].get(n):  # 그 사이 사람이 고친 칸: 사람 것을 둔다
+                    out.skipped_edited += 1
+                    continue
+                b = second[n]
+                done.append(n)
+                out.checked_cells += 1
+                readings = [{"model": first_model, "source": a["source"]},
+                            {"model": check_model, "source": b["source"]}]
+                # 문장 부호(、/，·。/．)만 다르면 같게 읽은 것으로 보고, 원문은 ‘，’·‘．’ 쪽을 쓴다 (B6)
+                same = _agree_norm(a["source"]) == _agree_norm(b["source"])
+                if same and not b.get("uncertain"):
+                    rec["regions"][n] = {**a, "source": prefer_punct(a["source"], b["source"]), "uncertain": False,
+                                         "note": f"{check_model}로 다시 읽어 같음", "readings": readings}
+                    out.agreed += 1
+                else:
+                    head = ("두 모델이 같게 읽었지만 다시 읽은 모델도 확실하지 않음" if same
+                            else "두 모델이 다르게 읽음")
+                    rec["regions"][n] = {"source": b["source"], "uncertain": True,
+                                         "note": f"{head} ({first_model}: {a['source']} / "
+                                                 f"{check_model}: {b['source']}). {b.get('note', '')}".strip(),
+                                         "readings": readings,
+                                         **({"rereads": a["rereads"]} if a.get("rereads") else {})}
+                    out.disagreed += 1
+            # 다시 읽을 칸 목록에서는 이번에 고친 칸만 뺀다: 건너뛴 칸이 아직 확인 필요이거나 읽는 동안 ‘닮은 한자’로
+            # 새로 표시된 칸은 남겨 다음 두 번째 확인이 읽게 한다
+            left = [n for n in rec.get("recheck_pending") or [] if n not in done]
+            left += [n for n in names if n not in done and n not in left
+                     and ((rec["regions"].get(n) or {}).get("uncertain"))]
+            _set_pending(rec, left)
+            rec["recheck"] = {"model": check_model, "regions": done, "cost_usd": round(c, 6),
+                              "cost_equiv_usd": round(eq, 6), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            formats.write_page(f, rec, mkdir=False)
 
     try:
         _pipelined(todo, prepare, finish, extract_workers(getattr(client, "engine", "api")), cancel, before)

@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
+from app.jsonio import write_json
 from app import report
 from app.icons import style_for_compose as icon_style_for
 from app.project import ensure_not_source, load_project, parse_page_spec, sha256_file
@@ -2328,7 +2329,7 @@ def _compose_report(project, src_path, erase_run, erased_path, pages, page_recs,
         "composed_pages": list(pages if composed is None else composed),
         "pages_detail": page_recs,
     }
-    (run_dir / "report.json").write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(run_dir / "report.json", rep)
     (run_dir / "source.sha256").write_text(
         f"before {sha_src_before}  {src_path.name}\nafter  {sha_src_after}  {src_path.name}\n", encoding="utf-8")
     ok = rep["source_unchanged"] and rep["erased_unchanged"]

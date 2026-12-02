@@ -244,7 +244,7 @@ class BackgroundEraser(QObject):
         for sig in (job.signals.done, job.signals.failed, job.signals.cancelled):
             sig.connect(lambda *_a, j=job: self._ended(j))
         job.signals.done.connect(lambda r, j=job, f=fd: self._after(j, f, getattr(r, "state", "done") not in ("done", "skipped")))
-        job.signals.failed.connect(lambda _m, j=job, f=fd: self._after(j, f, True))
+        job.signals.failed.connect(lambda m, j=job, f=fd: self._after(j, f, True, m))
         worker.start(job)
 
     def _ended(self, job):
@@ -270,10 +270,16 @@ class BackgroundEraser(QObject):
         if getattr(ev, "total", 0):
             self._set_text(f"{base} {self._pace()} · {ev.done}/{ev.total}쪽")
 
-    def _after(self, job, fd, failed: bool):
+    def _after(self, job, fd, failed: bool, message: str = ""):
         if job is not self.job:  # 멈춘 뒤에 끝난 옛 작업
             return
         if failed:
-            self.failed.add(str(fd))
+            self.failed.add(str(fd))  # 같은 세션에서 다시 하지 않음 (프로젝트를 다시 열면 다시 한다)
+            if service.ResultLockedError.MARK in str(message or ""):  # 결과 PDF를 다른 프로그램이 열고 있음: 알린다
+                win = getattr(self.page, "win", None)
+                if win is not None:
+                    win.statusBar().showMessage(
+                        f"{Path(fd).name}: 지운 결과 PDF가 다른 프로그램에서 열려 있어 바꾸지 못했습니다. "
+                        "PDF를 닫고 프로젝트를 다시 열면 다시 지웁니다.", 30_000)
         self.file_done.emit()
         self._next()

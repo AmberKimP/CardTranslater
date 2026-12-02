@@ -1902,7 +1902,7 @@ def _area(png: str) -> int:
 
 def _save_scan(work: Path, res: ScanResult) -> None:
     data = {"occurrences": [o.__dict__ for o in res.occurrences], "groups": res.groups, "auto": res.auto}
-    (work / "scan.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(work / "scan.json", data)
 
 
 def load_scan(work: Path) -> ScanResult:

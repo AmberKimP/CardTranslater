@@ -90,6 +90,17 @@ class StepActions:
                                lambda r: self._extract_done(r, (files, mode, engine)),
                                _fail_as(self.page, "글자 추출을 끝내지 못했습니다"))
 
+    def _resume_extract(self, args):
+        """한도로 멈춘 추출을 자동으로 이어 한다. 원문 확인 같은 창이 열려 있으면 닫힐 때까지 미룬다: 그 창에서 고치는
+        쪽을 추출(두 번째 확인)이 함께 쓰지 않게, 그리고 열린 창 뒤에서 진행률 창이 뜨지 않게."""
+        from PySide6.QtWidgets import QApplication
+
+        if QApplication.activeModalWidget() is not None:
+            self.resume_timer.start(30_000)
+            self.page.win.statusBar().showMessage("열린 창을 닫으면 추출을 자동으로 이어 합니다")
+            return
+        self._run_extract(*args)
+
     def _extract_done(self, r, args):
         self.page.refresh()
         lines = [f"{f['file']}: {state_label(f['state'])} — 읽음 {f['done']}장, 남음 {f['remaining']}장, 실패 {f['failed']}장"
@@ -109,7 +120,7 @@ class StepActions:
                 ms = max(0, int((when - _dt.datetime.now()).total_seconds() * 1000)) + 60_000
                 self.resume_timer = QTimer(self.page)
                 self.resume_timer.setSingleShot(True)
-                self.resume_timer.timeout.connect(lambda: self._run_extract(*args))
+                self.resume_timer.timeout.connect(lambda: self._resume_extract(args))
                 self.resume_timer.start(ms)
                 self.page.win.statusBar().showMessage(f"추출을 {r.retry_after} 이후 자동으로 이어 합니다")
             return

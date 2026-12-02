@@ -795,7 +795,7 @@ def build(file_dir: Path, client=None, model: str = "claude-sonnet-5-5", refresh
         data["recommended_slots"] = slots_rec
         data["recommended_note"] = note
         p = fd / FILE_NAME
-        p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json(p, data)
     else:
         note = data.get("recommended_note", "")
     texts = card_texts(fd)

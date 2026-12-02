@@ -53,7 +53,7 @@ from app.service._base import (  # noqa: F401
     SCHEMA, ProgressEvent, ProgressFn, Cancelled, CancelToken, _noop,
 )
 from app.service._erase_compose import (  # noqa: F401
-    EraseResult, ComposeResult, _output_dirs, _commit, _discard, _included, _boxes, erase, _erase, _erase_chunk,
+    EraseResult, ComposeResult, ResultLockedError, cleanup_work_dirs, _output_dirs, _commit, _discard, _included, _boxes, erase, _erase, _erase_chunk,
     _erase_part, _erase_parallel, _stream_meta, _verify, _finish_erase, export_excel, _reuse_dir, compose,
 )
 from app.service._extract import (  # noqa: F401
