@@ -1340,6 +1340,9 @@ class CardViewer(CardFillMixin, QDialog):
                 return
             ref, removed = self._icon_ref(reg)
             text = fill_icon_names(as_text(r.source), ref, self._names_for(reg), removed)
+            # 아이콘 그림에 든 옆 숫자는 ‘이것 쓰기’와 같은 규칙(자리 번호로)으로 먼저 뺀다. 이름으로만 찾으면
+            # 이름이 붙지 않은 [[?]]나 확정한 아이콘 옆 숫자가 원문 칸에 남았다 (읽은 결과 표에서는 빠지는데: 10쪽)
+            text = service.strip_icon_numbers(text, reg, named_only=True)
             current = service.preview_source(reg)
             human = bool(reg.get("set_members")) or any(
                 e.get("manual") or e["state"] == "absorbed" or (e["state"] == "not_icon" and e.get("staged"))

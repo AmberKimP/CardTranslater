@@ -367,3 +367,29 @@ def test_reread_shows_when_added_icon_went_to_the_wrong_text_line():
     reading = "常時効果\nジャンク[[?]]タグを得るたび\n[[?]]を得る\nプレイ時効果\n[[?]]"
     wrong = "常時効果\nジャンク[[gear_3]][[coin]]タグを得るたび\n[[potion]]を得る\nプレイ時効果"
     assert not same_but_icon_layout(reading, wrong, True)  # 5쪽: 동전이 위 줄에 들어감 -> 다시 읽은 결과를 보인다
+
+
+def test_confirmed_icon_number_in_picture_is_stripped_from_rereads():
+    """확정한 아이콘(strip 없음)도 그림에 든 숫자는 다시 읽은 글에서 뺀다: 원문 칸에 ‘1[[1_coin]]’이 들어가지 않게 (10쪽)."""
+    num = {"text": "1", "side": "before", "boxed": True}
+    done = _row("구조물당 [[1_coin]] 감소", [_icon("ok", 0, index=-1, name="1_coin", num_image=num)])
+    assert service.strip_icon_numbers("구조물당 1[[1_coin]] 감소", done, named_only=True) == "구조물당 [[1_coin]] 감소"
+    assert service.strip_icon_numbers("구조물당 1[[?]] 감소", done) == "구조물당 [[?]] 감소"
+    # 원문에 그 숫자가 아직 있으면 글의 일부로 본다 (빼지 않는다)
+    kept = _row("구조물당 1[[1_coin]] 감소", [_icon("ok", 0, index=-1, name="1_coin", num_image=num)])
+    assert service.strip_icon_numbers("구조물당 1[[1_coin]] 감소", kept, named_only=True) == "구조물당 1[[1_coin]] 감소"
+
+
+def test_reread_of_confirmed_icon_matches_source_after_strip():
+    """다시 읽은 ‘1[[?]]’은 숫자를 뺀 뒤 지금 원문과 같다 → 원문 칸을 바꾸지 않는다 (10쪽, _reread_done 순서)."""
+    from app.qt import source_text
+    from app.qt.step_common import fill_icon_names
+
+    num = {"text": "1", "side": "before", "boxed": True}
+    reg = _row("구조물당 [[1_coin]] 감소", [_icon("ok", 0, index=-1, name="1_coin", num_image=num)])
+    cur = service.preview_source(reg)
+    text = service.strip_icon_numbers(fill_icon_names("구조물당 1[[?]] 감소", cur, {"1_coin"}, None), reg, named_only=True)
+    assert text == cur and not source_text.same_but_icon_layout(text, cur, False)
+    # 원문에 다른 숫자가 있으면 그림의 숫자와 달라 지키지 않는다
+    other = _row("구조물당 3[[1_coin]] 감소", [_icon("ok", 0, index=-1, name="1_coin", num_image=num)])
+    assert service.strip_icon_numbers("구조물당 3[[1_coin]] 감소", other) == "구조물당 3[[1_coin]] 감소"

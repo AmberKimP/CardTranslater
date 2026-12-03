@@ -636,3 +636,32 @@ def test_reread_region_unread_page_returns_text_without_writing(tmp_path):
     proj = make_project(tmp_path, pages=1)
     r = service.reread_region(proj, 1, "이름", client=FakeClient())
     assert r.state == "done" and r.source == "HELLO" and not (extract_dir(proj) / "pages").exists()
+
+
+def test_reread_both_kinds_shows_one_normal_and_one_precise_row(tmp_path):
+    """보통·정밀을 모두 다시 읽으면 읽은 결과 표는 보통 1줄·정밀 1줄 (처음 결과를 ‘처음 읽은 결과’로 또 넣지 않는다: 10쪽)."""
+    proj = make_project(tmp_path, pages=1)
+    base = extract_dir(proj)
+    (base / "pages").mkdir(parents=True)
+    cell = {"source": "A", "read_by": "Sonnet", "readings": [{"model": "claude-sonnet-5-5", "source": "A"},
+                                                             {"model": "claude-opus-5-5", "source": "A"}],
+            "rereads": [{"model": "claude-opus-5-5", "source": "B"}, {"model": "claude-sonnet-5-5", "source": "C"}]}
+    rec = {"page": 1, "model": "claude-sonnet-5-5", "regions": {"이름": cell}}
+    for f in (base / "pages" / "page-001.json", base / "page-001.json"):
+        f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    (c,) = [x for x in service.extracted_cells(proj) if x["region"] == "이름"]
+    assert [(x["model"], x["source"], x["reread"], x["original"]) for x in c["readings"]] == [
+        ("Opus", "B", True, False), ("Sonnet", "C", True, False)]
+
+
+def test_reread_only_cell_same_kind_original_row_has_neutral_name(tmp_path):
+    """한 번 읽은 칸(read_by Sonnet)을 보통 읽기로 다시 읽으면 비교 줄은 ‘처음 읽은 결과’ (보통 읽기 둘이 되지 않게)."""
+    proj = make_project(tmp_path, pages=1)
+    base = extract_dir(proj)
+    (base / "pages").mkdir(parents=True)
+    cell = {"source": "A", "read_by": "Sonnet", "rereads": [{"model": "claude-sonnet-5-5", "source": "C"}]}
+    rec = {"page": 1, "model": "claude-sonnet-5-5", "regions": {"이름": cell}}
+    for f in (base / "pages" / "page-001.json", base / "page-001.json"):
+        f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    (c,) = [x for x in service.extracted_cells(proj) if x["region"] == "이름"]
+    assert [(x["model"], x["original"]) for x in c["readings"]] == [("처음 읽은 결과", True), ("Sonnet", False)]

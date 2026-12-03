@@ -74,6 +74,7 @@ def extracted_cells(file_dir: Path | str) -> list[dict]:
         for reg in proj.template.regions_for(pno):
             r = (ext.get(pno) or {}).get(reg.name)
             readings = [row(x) for x in model_readings(r or {})]
+            had_readings = bool(readings)
             # 다시 읽은 결과는 마지막 것만 보여 준다 (읽을 때마다 표에 줄이 쌓이지 않게. 기록은 파일에 모두 남는다).
             # 마지막이 정밀 읽기(Opus)가 아니면 가장 최근 정밀 읽기도 함께 (편집 칸 기본값·비교 기준이 그것이다)
             all_re = cell_rereads(r or {})
@@ -86,8 +87,12 @@ def extracted_cells(file_dir: Path | str) -> list[dict]:
             # 표에 ‘보통 읽기’가 두 번 보였다. 기록은 파일에). 표시 이름 Sonnet·Opus와 모델 id 모두
             again = {_reader_kind(x["model"]) for x in rereads} - {""}
             readings = [x for x in readings if _reader_kind(x["model"]) not in again]
-            if rereads and not readings and r is not None and r.get("source") is not None:
+            # 처음부터 두 번 읽기 결과가 없을 때만 지금 원문을 비교 줄로 넣는다. 보통·정밀을 모두 다시 읽어 처음 결과가
+            # 숨겨진 것이면 넣지 않는다 (처음 읽은 모델 이름 ‘Sonnet’이 ‘보통 읽기’로 보여 표에 보통 읽기가 둘이 되었다: 10쪽)
+            if rereads and not had_readings and r is not None and r.get("source") is not None:
                 first = "지금 원문" if r.get("edited_by") else (r.get("read_by") or "처음 읽은 결과")
+                if _reader_kind(first) in again:  # 같은 방식으로 다시 읽은 것과 이름이 겹치면 (‘보통 읽기’ 둘)
+                    first = "처음 읽은 결과"
                 readings = [row({"model": first, "source": r["source"]}, original=True)]
             out.append({
                 "page": pno, "region": reg.name, "kind": reg.kind,

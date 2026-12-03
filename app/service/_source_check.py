@@ -327,13 +327,23 @@ def strip_icon_numbers(text: str, row: dict, named_only: bool = False) -> str:
     raw = row.get("source")
     raw = "\n".join(raw) if isinstance(raw, list) else (raw or "")
     toks = list(icons.TOKEN_RE.finditer(text))
-    if not toks or len(toks) != len(icons.TOKEN_RE.findall(raw)):
+    raw_toks = list(icons.TOKEN_RE.finditer(raw))
+    if not toks or len(toks) != len(raw_toks):
         return text
     spans = []
     for e in row.get("icons") or []:
         ti = e.get("ti", -1)
         if e["state"] == "unnamed":
             want = None if named_only else e.get("num_image")
+        elif e["state"] == "ok" and not e.get("strip"):
+            # 확정한 아이콘: 그림에 든 숫자(num_image)는 확정 때 원문에서 이미 빠졌다. 원문의 그 자리에 숫자가 없으면
+            # 다시 읽은 글의 같은 숫자도 뺀다 (그대로 두면 원문 칸에 ‘1[[coin]]’처럼 숫자가 다시 들어갔다: 10쪽)
+            want = e.get("num_image")
+            if want and want.get("text") and ti is not None and 0 <= ti < len(raw_toks):
+                hit = icons.number_near(raw, raw_toks[ti].start(), raw_toks[ti].end())
+                if hit is not None and hit[0] == want.get("side", hit[0]) and \
+                        icons.num_key(raw[hit[1]:hit[2]]) == icons.num_key(want["text"]):
+                    want = None  # 원문에 아직 그 같은 숫자가 있다: 글의 일부로 본다
         else:
             want = e.get("strip")
         if not want or not want.get("text") or ti is None or not 0 <= ti < len(toks):
