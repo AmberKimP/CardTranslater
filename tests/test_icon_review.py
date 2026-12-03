@@ -424,3 +424,38 @@ def test_keep_off_does_not_undo_deliberate_merge(tmp_path):
     assert r["restored"] == [] and r["left"] == []
     states = {it["occ"]: it["state"] for it in service.icon_place(info.dir, host)["items"]}
     assert states == {host: "found", extra: "absorbed"}
+
+
+def test_confirm_blocked_by_changed_source_writes_no_dictionary_files(tmp_path):
+    """확정 아이콘을 바꾸는데 원문에서 그 토큰이 사라졌으면 멈춘다. 이때 새 아이콘 그림·샘플 파일도 쓰지 않는다
+    (예전에는 사전 폴더에 PNG를 먼저 써 두고 멈춰, 사전에 없는 그림 파일이 남았다)."""
+    info, fd, _occ = _named_project(tmp_path, "blk")
+    rev = service.icon_review(info.dir)
+    rows = [{"group": g["group"], "name": "renamed" if g.get("named") else "fresh", "meaning": "", "ko": "",
+             "not_icon": False, "text": "", "scale": 1.1} for g in rev["groups"]]
+    _set_src(fd, "ABCD[[?]]")  # 확정 아이콘 [[lily]]가 원문에서 사라짐 (찾기 뒤에 원문이 바뀜)
+    dst = icons.icons_dir(info)
+    before = {p.relative_to(dst) for p in dst.rglob("*")} if dst.exists() else set()
+    r = service.confirm_icons(info.dir, rows)
+    assert r.state != "confirmed" and any("찾지 못했습니다" in b for b in r.blocking), r.blocking
+    after = {p.relative_to(dst) for p in dst.rglob("*")} if dst.exists() else set()
+    assert after == before and not (dst / "fresh.png").exists()
+
+
+def test_scan_survives_locator_error_in_one_spot(tmp_path, monkeypatch):
+    """자리 찾기가 한 자리에서 예외를 내도 찾기 전체가 멈추지 않는다: 그 자리만 ‘위치 못 찾음’으로 남는다."""
+    info, fd = _project(tmp_path, "boom", pages=2)
+    real = icons._locate_once
+    calls = {"n": 0}
+
+    def flaky(img, text, index):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise IndexError("list index out of range")
+        return real(img, text, index)
+
+    monkeypatch.setattr(icons, "_locate_once", flaky)
+    service.find_icons(info.dir, suggest=False)
+    scan = icons.load_scan(info.game_dir / "work" / "icons")
+    assert {o.page for o in scan.occurrences} == {1, 2}  # 둘째 쪽까지 찾았다
+    assert any("오류" in (o.reason or "") for o in scan.occurrences)

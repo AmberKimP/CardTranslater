@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import unicodedata
@@ -33,6 +34,8 @@ from app import formats
 from app.jsonio import write_json
 from app import workspace
 from app.regions import text_only
+
+log = logging.getLogger("cardtranslater.icons")
 
 PLACEHOLDER = "[[?]]"
 PLACEHOLDER_RE = re.compile(r"\[\[\?\]\]")
@@ -476,11 +479,29 @@ def merge_icon_lines(text: str) -> str:
     return "\n".join(out)
 
 
+LOCATE_ERROR = "자리를 찾다가 오류가 남 (손으로 잡아 주세요)"  # locate가 예외를 잡았을 때의 이유
+_LOCATE_FAILED: set[tuple[str, int]] = set()  # 오류를 이미 로그에 남긴 (원문, 순번)
+
+
 def locate(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int, int, int] | None, str]:
     """text 안 index번째 아이콘 토큰([[..]])의 위치 (x0, y0, x1, y1, 이미지 px)와 실패 이유.
     원문 줄 수가 그림 줄 수와 다르고 아이콘만 있는 줄이 잇달아 있으면, 그 줄들을 한 줄로 합친 원문으로 먼저 찾는다
     (원래 원문으로는 줄 짝을 잘못 지어 엉뚱한 아이콘을 잡을 수 있다). 줄 수가 꼭 맞으면(아이콘이 정말 줄마다 하나)
     원문 그대로."""
+    try:
+        return _locate(img, text, index)
+    except Exception:  # noqa: BLE001 - 한 자리의 예외로 찾기 전체(scan)가 멈추지 않게: 그 자리만 못 찾음으로 둔다
+        # 같은 자리는 지우기·한글 넣기에서도 여러 번 찾는다: 처음 한 번만 전체 오류를 남긴다 (로그가 넘치지 않게)
+        key = (text, index)
+        first = key not in _LOCATE_FAILED
+        _LOCATE_FAILED.add(key)
+        (log.exception if first else log.debug)("아이콘 자리 찾기 오류 (index=%s): %s", index,
+                                                 text.replace("\n", " / ")[:60])
+        return None, LOCATE_ERROR
+
+
+def _locate(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int, int, int] | None, str]:
+    """locate 본체 (예외는 locate가 잡는다)."""
     merged = _merged_if_mismatch(img, text)
     if merged is not None:
         box, why = _locate_once(img, merged, index)

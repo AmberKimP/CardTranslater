@@ -312,7 +312,7 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
             first_rep.setdefault(name, g)
     occ_group = {o.id: o.group for o in res.occurrences}
     for g, gi in res.groups.items():
-        if g in decision or any(g in b for b in out.blocking):
+        if g in decision or any(b.startswith(f"{g}: ") for b in out.blocking):  # 이 묶음에서 이미 막힘
             continue
         host = occ_group.get(gi["absorbed"]) if gi.get("absorbed") else None
         if partial and gi.get("absorbed") and host not in decision and not named_of.get(host or ""):
@@ -338,6 +338,19 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
                 shown = ", ".join(dict.fromkeys(vs))
                 used = d["icons"].get(name, {}).get(k) or vs[0]
                 out.notes.append(f"{name}: 줄마다 {labels[k]}이 다름 ({shown}) — ‘{used}’로 넣음")
+    # 열어야 할 확정 아이콘이 원문에 그대로 있는지 먼저 본다: 하나라도 없으면 사전도 원문도 바꾸지 않고 멈춘다
+    # (사전·그림 파일을 먼저 쓰거나 앞 토큰을 열어 둔 채 멈추면 반쯤 바뀐 채로 남는다: 그래서 사전에 넣기보다 먼저)
+    from app.extract import load_extracted
+
+    for o in res.occurrences:
+        if o.named and decision.get(o.group, o.named) != o.named:
+            src = (load_extracted(_ic.occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}).get("source")
+            toks = list(_ic.TOKEN_RE.finditer(src if isinstance(src, str) else ""))
+            if not (0 <= o.ti < len(toks)) or toks[o.ti].group(1) != o.named:
+                out.blocking.append(f"{o.group}: 원문에서 [[{o.named}]]을 찾지 못했습니다 "
+                                    "(원문이 바뀌었으면 ② 원문 확인을 다시 누르세요)")
+    if out.blocking:
+        return out
     # 사전에 넣기
     dst = _ic.icons_dir(info)
     for name, m in meta.items():
@@ -374,19 +387,6 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
         for p in reps:  # 카드별 원본 조각도 보관
             samples.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, samples / f"{info.name}_{Path(p).name}")
-    # 열어야 할 확정 아이콘이 원문에 그대로 있는지 먼저 본다: 하나라도 없으면 사전도 원문도 바꾸지 않고 멈춘다
-    # (사전을 먼저 쓰거나 앞 토큰을 열어 둔 채 멈추면 반쯤 바뀐 채로 남는다)
-    from app.extract import load_extracted
-
-    for o in res.occurrences:
-        if o.named and decision.get(o.group, o.named) != o.named:
-            src = (load_extracted(_ic.occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}).get("source")
-            toks = list(_ic.TOKEN_RE.finditer(src if isinstance(src, str) else ""))
-            if not (0 <= o.ti < len(toks)) or toks[o.ti].group(1) != o.named:
-                out.blocking.append(f"{o.group}: 원문에서 [[{o.named}]]을 찾지 못했습니다 "
-                                    "(원문이 바뀌었으면 ② 원문 확인을 다시 누르세요)")
-    if out.blocking:
-        return out
     _ic.save_dictionary(info, d)
     # 이름을 바꾸거나 아이콘 아님으로 한 확정 아이콘: 먼저 [[?]]로 연다 (아래에서 다른 행과 같이 바꾼다)
     for o in res.occurrences:

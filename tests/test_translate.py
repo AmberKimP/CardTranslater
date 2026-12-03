@@ -250,3 +250,36 @@ def test_translate_batches_run_concurrently_and_pause_keeps_sent_batches(tmp_pat
     cache = load_cache(info.dir)
     assert set(cache) == {"一", "三"} and cache["三"]["ko"] == "번역三"  # 함께 보낸 1·3번은 저장, 그 뒤로는 보내지 않음
     assert state["peak"] >= 2
+
+
+def _reply_ids(pairs):
+    return (0, json.dumps({"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.01,
+                           "modelUsage": {"claude-sonnet-5-5": {}},
+                           "structured_output": {"items": [{"id": i, "ko": k} for i, k in pairs]}}), "")
+
+
+def test_retry_with_bad_id_keeps_first_translation(tmp_path):
+    """다시 물은 답의 id가 범위 밖·숫자 아님이어도 첫 번역(이미 돈을 낸 결과)은 캐시에 남는다."""
+    info, _ = _project(tmp_path, ["[炎]の判定", "魔の判定"])
+    run = FakeRunner([
+        _reply(["[화염]의 판정", "마족의 판정"]),                    # 1차: 첫 칸 용어 어김
+        _reply_ids([("5", "[불꽃]의 판정"), ("x", "?"), ("²", "?"), (None, "?"), ("0", None),
+                    ("0", "[불꽃]의 판정")]),  # 다시 요청: 이상한 id·빈 ko 섞임
+    ])
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    assert r.state == "done" and r.translated == 2
+    cache = load_cache(info.dir)
+    assert cache["[炎]の判定"]["ko"] == "[불꽃]의 판정"  # 맞는 id의 답은 쓴다
+    assert cache["魔の判定"]["ko"] == "마족의 판정"
+
+
+def test_translated_counts_only_cells_answered_this_run(tmp_path):
+    """다시 보낸 칸(예전 캐시에 있던 칸)을 모델이 빠뜨리면 ‘새로 번역’으로 세지 않는다."""
+    info, _ = _project(tmp_path, ["一挙手一投足が引き金", "魔の判定"])
+    run = FakeRunner([_reply(["一挙手一投足が 방아쇠", "마족의 판정"]), _reply([])])  # 1차: 첫 칸 일본어 남음
+    service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    cache = load_cache(info.dir)
+    assert cache["一挙手一投足が引き金"].get("retried_leftover") is not True  # 아직 다시 번역한 적 없음
+    run2 = FakeRunner([_reply_ids([])])  # 다시 번역: 모델이 그 칸을 빠뜨림
+    r2 = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run2))
+    assert r2.translated == 0

@@ -296,7 +296,12 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
                 return entries, api, eq, e
             api, eq = api + api2, eq + eq2
             for it in data2.get("items", []):
-                text, region, _k = retry[int(it["id"])]
+                # 답의 id가 숫자가 아니거나 범위 밖이면 그 답만 버린다 (예외로 멈추면 첫 번역까지 저장되지 않는다)
+                rid = str(it.get("id", "")) if isinstance(it, dict) else ""
+                if not (rid.isascii() and rid.isdecimal()) or int(rid) >= len(retry) \
+                        or not isinstance(it.get("ko"), str):
+                    continue
+                text, region, _k = retry[int(rid)]
                 ko2 = keep_brackets(text, it["ko"])
                 status, missing = check(text, ko2, glossary)
                 if len(status) <= len(entries[text]["status"]):
@@ -317,7 +322,7 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
         res.spent_usd += api
         res.equiv_usd += eq
         cache.update(entries)
-        res.translated += sum(1 for t, _r, _k in batch if t in cache)
+        res.translated += sum(1 for t, _r, _k in batch if t in entries)  # 이번에 답을 받은 칸만 (예전 캐시 칸 제외)
         save_cache(project_dir, cache)
         if late is not None:
             raise late
