@@ -93,10 +93,11 @@ def build() -> Path:
     for child in out.iterdir():
         shutil.rmtree(child) if child.is_dir() else child.unlink()
     shutil.copytree(work / "dist" / NAME, out, dirs_exist_ok=True)
-    from app.release_notes import install_copy
+    from app.release_notes import INSTALL_NAMES, install_copy
 
-    # 설치 폴더에서도 바로 열어 볼 수 있게 (앱 화면과 같은 내용: 개발용 안내는 뺀다)
-    (out / "릴리스 노트.md").write_text(install_copy(ROOT / "CHANGELOG.md"), encoding="utf-8")
+    # 설치 폴더에서도 바로 열어 볼 수 있게 (앱 화면과 같은 내용: 개발용 안내는 뺀다). 고객용(새 기능만)과 전체 두 개
+    for kind, name in INSTALL_NAMES.items():
+        (out / name).write_text(install_copy(ROOT / "CHANGELOG.md", kind), encoding="utf-8")
     n = copy_licenses(out)
     print(f"[build] 라이선스: LICENSE, THIRD_PARTY_NOTICES.md, licenses/ (패키지 원문 {n}개)")
     exe = out / f"{NAME}.exe"

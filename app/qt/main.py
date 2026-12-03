@@ -1127,15 +1127,19 @@ class ProjectPage(QWidget):
 
 
 class ReleaseNotesDialog(QDialog):
-    """도움말 > 릴리스 노트: 버전마다 새 기능·바뀐 점·고친 점 (CHANGELOG.md)."""
+    """도움말 > 릴리스 노트: kind "features"는 버전마다 새 기능만(고객용), "full"은 바뀐 점·고친 점·개발 사항까지 (CHANGELOG.md)."""
 
-    def __init__(self, parent=None):
+    KIND_NAMES = {"features": "새 기능", "full": "전체"}
+
+    def __init__(self, parent=None, kind: str = "full"):
         super().__init__(parent)
-        self.setWindowTitle(f"릴리스 노트 — {APP_NAME} {service.VERSION}")
+        self.kind = kind
+        name = self.KIND_NAMES[kind]
+        self.setWindowTitle(f"릴리스 노트 ({name}) — {APP_NAME} {service.VERSION}")
         fit_to_screen(self, 900, 760, maximize_below=0)
         self.view = QTextBrowser()
         self.view.setOpenExternalLinks(True)
-        text = service.release_notes()  # 개발용 안내는 service가 빼고 준다
+        text = service.release_notes(kind)  # 개발용 안내는 service가 빼고 준다
         if text:
             self.view.setMarkdown(text)
         else:
@@ -1145,7 +1149,12 @@ class ReleaseNotesDialog(QDialog):
         bb.button(QDialogButtonBox.StandardButton.Close).setText("닫기")
         bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
-        lay.addWidget(page_title(f"릴리스 노트 · 지금 버전 {service.VERSION}", 14))
+        lay.addWidget(page_title(f"릴리스 노트 ({name}) · 지금 버전 {service.VERSION}", 14))
+        if kind == "features":
+            hint = QLabel("버전마다 새로 생긴 기능만 보여 줍니다. 바뀐 점·고친 점은 도움말 > 릴리스 노트 (전체)에서 봅니다.")
+            hint.setStyleSheet("color: #6E6E73")
+            hint.setWordWrap(True)
+            lay.addWidget(hint)
         lay.addWidget(self.view, 1)
         lay.addWidget(bb)
 
@@ -1208,8 +1217,11 @@ class MainWindow(QMainWindow):
         act.triggered.connect(self.open_log_folder)
         help_.addAction(act)
         help_.addSeparator()
-        act = QAction("릴리스 노트…", self)
-        act.triggered.connect(self.show_release_notes)
+        act = QAction("릴리스 노트 (새 기능)…", self)
+        act.triggered.connect(lambda: self.show_release_notes("features"))
+        help_.addAction(act)
+        act = QAction("릴리스 노트 (전체: 개발 사항·고친 점 포함)…", self)
+        act.triggered.connect(lambda: self.show_release_notes("full"))
         help_.addAction(act)
         act = QAction("라이선스…", self)
         act.triggered.connect(lambda: LicenseDialog(self).exec())
@@ -1275,8 +1287,8 @@ class MainWindow(QMainWindow):
 
         open_log_folder(self)
 
-    def show_release_notes(self):
-        ReleaseNotesDialog(self).exec()
+    def show_release_notes(self, kind: str = "full"):
+        ReleaseNotesDialog(self, kind).exec()
 
     def closeEvent(self, ev):
         self.project.bg.shutdown()  # 지우던 파일은 저장하지 않고 다음에 이어 한다 (스레드가 끝나기를 기다림)

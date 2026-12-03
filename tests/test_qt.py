@@ -2202,10 +2202,28 @@ def test_release_notes_menu_shows_changelog(qapp, tmp_path):
     assert text.startswith(f"## {version.VERSION}")  # 지금 버전의 노트가 맨 위
     win = MainWindow(root=tmp_path)
     help_menu = next(a.menu() for a in win.menuBar().actions() if a.text() == "도움말")
-    assert "릴리스 노트…" in [a.text() for a in help_menu.actions()]
-    dlg = ReleaseNotesDialog(win)
+    acts = {a.text(): a for a in help_menu.actions()}
+    assert "릴리스 노트 (새 기능)…" in acts and "릴리스 노트 (전체: 개발 사항·고친 점 포함)…" in acts
+    dlg = ReleaseNotesDialog(win)  # 기본은 전체
     assert version.VERSION in dlg.windowTitle() and version.VERSION in dlg.view.toPlainText()
     assert "app/version.py" not in dlg.view.toPlainText()  # 개발용 안내는 빼고 보여 준다
+    full = dlg.view.toPlainText()
+    feat = ReleaseNotesDialog(win, "features")
+    ft = feat.view.toPlainText()
+    assert "새 기능" in feat.windowTitle() and ft and len(ft) < len(full)
+    assert "설치 파일:" not in ft and "설치 파일:" in full  # 새 기능 항목 밖의 줄은 뺀다
+    # 메뉴 항목이 그 종류의 창을 연다
+    shown = []
+    import app.qt.main as qm
+
+    orig = qm.ReleaseNotesDialog.exec
+    qm.ReleaseNotesDialog.exec = lambda self: shown.append(self.kind) or 0
+    try:
+        acts["릴리스 노트 (새 기능)…"].trigger()
+        acts["릴리스 노트 (전체: 개발 사항·고친 점 포함)…"].trigger()
+    finally:
+        qm.ReleaseNotesDialog.exec = orig
+    assert shown == ["features", "full"]
     assert service.self_check()["release_notes"] is True
     assert "라이선스…" in [a.text() for a in help_menu.actions()]
     from app.qt.main import LicenseDialog

@@ -47,7 +47,7 @@ def self_check() -> dict:
     except Exception as e:  # noqa: BLE001
         out["typeset"] = f"실패: {e}"
     out["engine"] = _settings.engine_status()
-    out["release_notes"] = bool(release_notes())
+    out["release_notes"] = bool(release_notes()) and bool(release_notes("features"))
     out["license"] = "BEER-WARE" in license_text() and "AGPL" in license_text()
     from app import parallel
 
@@ -67,11 +67,12 @@ def license_text() -> str:
     return rn.license_text()
 
 
-def release_notes() -> str:
-    """사용자용 릴리스 노트 글(버전별 새 기능·고친 점, 최신이 위). 없거나 읽지 못하면 ''."""
+def release_notes(kind: str = "full") -> str:
+    """사용자용 릴리스 노트 글 (최신이 위). kind: "features" 고객용(새 기능만) / "full" 전체(바뀐 점·고친 점·개발 사항까지).
+    없거나 읽지 못하면 ''."""
     from app import release_notes as rn
 
-    return rn.load()
+    return rn.load(kind=kind)
 
 
 # ---------------------------------------------------------------- 화면용: 지우기(휴지통) — 프로젝트·그룹·파일
