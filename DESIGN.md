@@ -119,6 +119,7 @@ Apple HIG 기반 가이드(모바일·웹용)를 검토해 **그대로 쓰는 �
 | 0J | 릴리스 노트 | `ReleaseNotesDialog` |
 | 0K | 라이선스 | `LicenseDialog` |
 | 0L | 자를 자리 미리 보기 | `CutPreviewDialog` |
+| 0M | 휴지통 | `TrashDialog` |
 | 0Z | 알림·질문 | `QMessageBox` |
 | 1A | 글자 추출 | `ExtractDialog` |
 | 2A | 원문 확인 (아이콘 포함, 영역 목록) | `SourceCheckDialog` |

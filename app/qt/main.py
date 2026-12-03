@@ -101,6 +101,10 @@ class HomePage(QWidget):
                                       "(확인 창이 뜹니다)")
         self.b_delete_game.clicked.connect(self.delete_game_selected)
         make_danger(self.b_delete_game)
+        trash = self.b_trash = QPushButton("휴지통…")
+        trash.setObjectName("home.trash")
+        trash.setToolTip("지운 프로젝트·게임·그룹·파일을 원래 자리로 되살립니다")
+        trash.clicked.connect(self.open_trash)
         btns = QHBoxLayout()
         btns.setSpacing(8)
         for b in (self.b_open, folder):
@@ -109,6 +113,7 @@ class HomePage(QWidget):
         btns.addWidget(ref)
         btns.addWidget(self.b_delete)
         btns.addWidget(self.b_delete_game)
+        btns.addWidget(trash)  # 맨 끝: 버튼 번호는 레이아웃 차례로 세므로 기존 0A 번호가 밀리지 않게
         title = page_title("내 프로젝트", 18)
         guide = subtitle("번역할 보드게임 카드를 게임별로 모아 둡니다. 프로젝트를 두 번 누르면 열립니다.")
         head = QHBoxLayout()
@@ -251,9 +256,19 @@ class HomePage(QWidget):
             return
         self._when_eraser_idle(lambda: self._delete_project(p))
 
-    def _when_eraser_idle(self, fn):
+    def _when_eraser_idle(self, fn, title: str = "삭제"):
         """뒤에서 지우던 스레드가 완전히 끝난 뒤 fn() (지우는 중인 폴더를 옮기면 반쯤 남는다)."""
-        self.win.project.bg.stop_then(self, "삭제", fn)
+        self.win.project.bg.stop_then(self, title, fn)
+
+    def open_trash(self):
+        """휴지통 (0M): 지운 것을 원래 자리로. 되살린 것이 있으면 목록을 새로 그린다."""
+        from app.qt.trash_dialog import TrashDialog
+
+        dlg = TrashDialog(self.win.root, self, run_idle=lambda fn: self._when_eraser_idle(fn, "되살리기"))
+        dlg.exec()
+        if dlg.restored:
+            self.win.statusBar().showMessage(f"휴지통에서 {len(dlg.restored)}개를 되살렸습니다")
+            self.refresh()
 
     def _delete_project(self, p: dict):
         try:
@@ -1002,8 +1017,19 @@ class ProjectPage(QWidget):
         except (OSError, KeyError, ValueError) as e:
             show_problem(self, "삭제하지 못했습니다", str(e), "이 파일의 엑셀·PDF가 열려 있으면 닫고 다시 하세요.")
             return
-        self.win.statusBar().showMessage(f"‘{d.get('key') or d['name']}’을(를) 휴지통으로 옮겼습니다")
+        label = d.get('key') or d['name']
         self.refresh()
+        self.notify(f"‘{label}’을(를) 휴지통으로 옮겼습니다", "되돌리기", lambda: self._undo_delete(dest, label))
+
+    def _undo_delete(self, dest, label: str) -> None:
+        """알림 줄 ‘되돌리기’: 방금 휴지통으로 옮긴 그룹·파일을 원래 자리로 (E-1)."""
+        try:
+            r = service.restore_trash(dest)
+        except (OSError, ValueError) as e:
+            show_problem(self, "되돌리지 못했습니다", str(e), "홈의 ‘휴지통…’에서 다시 해 보세요.")
+            return
+        self.refresh()
+        self.notify(f"‘{label}’을(를) 되살렸습니다. {r['note']}".strip())
 
     def recut_selected(self):
         """이미지 시트로 넣은 파일을 지금 방식으로 다시 자른다 (예전 버전에서 잘못 잘린 시트)."""

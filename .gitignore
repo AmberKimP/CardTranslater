@@ -32,6 +32,7 @@ venv/
 projects/
 output/
 test_runs/
+Samples/
 내 글꼴/
 # 사용자가 넣는 입력 파일 (상업용 글꼴 등, 배포 불가)
 Input/

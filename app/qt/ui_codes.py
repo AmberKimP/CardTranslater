@@ -30,6 +30,7 @@ WINDOW_CODES: dict[str, tuple[str, str]] = {
     "ReleaseNotesDialog": ("0J", "릴리스 노트"),
     "LicenseDialog": ("0K", "라이선스"),
     "CutPreviewDialog": ("0L", "자를 자리 미리 보기"),
+    "TrashDialog": ("0M", "휴지통"),
     "QMessageBox": ("0Z", "알림·질문"),
     "ExtractDialog": ("1A", "글자 추출"),
     "SourceCheckDialog": ("2A", "원문 확인"),

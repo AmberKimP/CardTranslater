@@ -517,6 +517,16 @@ class SourceCheckDialog(QDialog):
         return bool(regions) and not self.reading and not any(
             r["pending"] or self._status(r) in PROBLEM for r in regions)
 
+    def finish_rest(self) -> bool:
+        """카드 보기에서 확정한 뒤 (카드 보기의 all_done_fn): 고칠 것·볼 것이 하나도 없고 확정 전 영역만 남았으면
+        ‘모두 확정’처럼 그 영역들의 아이콘을 넣는다 (상태는 그대로 — 보지 않은 영역이 ‘사람이 확인’이 되지 않게).
+        그 뒤 all_done()을 돌려준다 (참이면 카드 보기가 스스로 닫힌다)."""
+        if self._closed:
+            return False
+        if not any(self._status(r) in ("fix", "check") for r in self._regions()) and self.pending_keys():
+            self.confirm_all()
+        return self.all_done()
+
     def reading_keys(self) -> set[tuple]:
         """다시 읽는 중인 영역 키 (카드 보기의 reading_fn)."""
         return {r["key"] for r in self._regions() if _nk(r["key"]) in self.reading}
@@ -894,7 +904,7 @@ class SourceCheckDialog(QDialog):
                 pass
             self._viewer = None
         v = CardViewer(self.project_dir, self.current_rows, start, parent=self, engine=self.engine,
-                       reading_fn=self.reading_keys, all_done_fn=self.all_done)
+                       reading_fn=self.reading_keys, all_done_fn=self.finish_rest)
         v.changed.connect(self._on_viewer_changed)
         v.confirmed.connect(self._on_viewer_confirmed)
         self._viewer = v

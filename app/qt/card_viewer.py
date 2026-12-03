@@ -216,7 +216,9 @@ class CardViewer(QDialog):
         self.project_dir = Path(project_dir)
         self.rows_fn = rows_fn
         self.reading_fn = reading_fn
-        self.all_done_fn = all_done_fn  # 고칠 것·볼 것도, 확정 전 영역도, 다시 읽는 중도 없나 (원문 확인 창 전체 기준)
+        # 확정 뒤 부름: 고칠 것·볼 것도, 확정 전 영역도, 다시 읽는 중도 없나 (원문 확인 창 전체 기준).
+        # 원문 확인 창은 이때 문제가 없고 확정 전만 남았으면 그것을 먼저 모두 확정한다 (SourceCheckDialog.finish_rest)
+        self.all_done_fn = all_done_fn
         self.engine = engine
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         fit_to_screen(self, 1400, 880, maximize_below=0)

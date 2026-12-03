@@ -75,8 +75,14 @@ def release_notes() -> str:
 
 
 # ---------------------------------------------------------------- 화면용: 지우기(휴지통) — 프로젝트·그룹·파일
-def _to_trash(path: Path, root: Path, label: str) -> Path:
-    """완전히 지우지 않고 데이터 폴더의 .trash/<시각>-<이름>으로 옮긴다 (되살릴 수 있게)."""
+TRASH_INFO = ".info"  # .trash/.info/<휴지통 이름>.json: 원래 자리 (되살리기용). 이 기록이 없는 예전 것은 되살리지 못한다
+TRASH_KINDS = {"project": "프로젝트", "game": "게임", "group": "그룹", "file": "파일", "output": "작업 결과",
+               "excel": "예전 엑셀"}
+
+
+def _to_trash(path: Path, root: Path, label: str, kind: str = "", title: str = "", project: Path | None = None) -> Path:
+    """완전히 지우지 않고 데이터 폴더의 .trash/<시각>-<이름>으로 옮긴다 (되살릴 수 있게).
+    원래 자리·종류·보일 이름은 .trash/.info/<이름>.json에 남긴다 (list_trash·restore_trash)."""
     path = Path(path).resolve()
     trash = Path(root).resolve() / ".trash"
     trash.mkdir(parents=True, exist_ok=True)
@@ -86,7 +92,94 @@ def _to_trash(path: Path, root: Path, label: str) -> Path:
         n += 1
         dest = trash / f"{time.strftime('%Y%m%d-%H%M%S')}-{label}-{n}"
     shutil.move(str(path), str(dest))
+    try:
+        from app import jsonio
+
+        (trash / TRASH_INFO).mkdir(exist_ok=True)
+        jsonio.write_json(trash / TRASH_INFO / f"{dest.name}.json", {
+            "original": str(path), "kind": kind, "title": title or path.name,
+            "project": str(Path(project).resolve()) if project else "",
+            "deleted_at": time.strftime("%Y-%m-%d %H:%M:%S")})
+    except OSError:  # 기록을 못 남겨도 옮기기는 끝났다 (되살리기 목록에서 ‘원래 자리 모름’으로 보인다)
+        applog.log.debug("휴지통 기록을 남기지 못함: %s", dest, exc_info=True)
     return dest
+
+
+def list_trash(root: Path | str | None = None) -> list[dict]:
+    """데이터 폴더 휴지통(.trash)의 항목 (최근 것이 위). 항목마다
+    {"path", "name", "kind", "kind_label", "title", "original", "deleted_at", "restorable": bool, "why": 되살릴 수 없는 이유}."""
+    from app import workspace
+
+    trash = Path(root or workspace.DEFAULT_ROOT).resolve() / ".trash"
+    if not trash.is_dir():
+        return []
+    out = []
+    for p in trash.iterdir():
+        if p.name.startswith("."):
+            continue
+        meta = {}
+        f = trash / TRASH_INFO / f"{p.name}.json"
+        if f.exists():
+            try:
+                meta = workspace.read_json(f) or {}
+            except (OSError, ValueError):
+                meta = {}
+        orig = meta.get("original", "")
+        why = _restore_problem(Path(orig), meta) if orig else "예전 버전에서 지운 것이라 원래 자리를 모릅니다"
+        kind = meta.get("kind", "")
+        out.append({"path": str(p), "name": p.name, "kind": kind, "kind_label": TRASH_KINDS.get(kind, "기타"),
+                    "title": meta.get("title") or p.name, "original": orig,
+                    "deleted_at": meta.get("deleted_at") or time.strftime("%Y-%m-%d %H:%M:%S",
+                                                                          time.localtime(p.stat().st_mtime)),
+                    "restorable": not why, "why": why})
+    out.sort(key=lambda e: e["deleted_at"], reverse=True)
+    return out
+
+
+def _restore_problem(orig: Path, meta: dict) -> str:
+    """되살릴 수 없으면 그 이유, 되살릴 수 있으면 ''."""
+    if orig.exists():
+        return "원래 자리에 같은 이름이 이미 있습니다 (새로 만든 것)"
+    if not orig.parent.exists():
+        up = {"group": "프로젝트", "file": "그룹", "output": "파일"}.get(meta.get("kind", ""), "원래 폴더")
+        return f"들어갈 {up}가 없습니다 (먼저 그것을 되살리세요)"
+    return ""
+
+
+def restore_trash(entry: Path | str) -> dict:
+    """휴지통 항목을 원래 자리로 되돌린다. 돌려줌 {"original": 경로, "kind", "title", "note": 알릴 말}.
+    파일·그룹을 되살리면 카드를 새로 넣은 것과 같으므로 그 프로젝트를 ‘추출 중’으로 되돌린다 (용어집·번역 캐시는 남음)."""
+    from app import workspace
+
+    p = Path(entry).resolve()
+    trash = p.parent
+    if trash.name != ".trash" or not p.exists():
+        raise FileNotFoundError(f"휴지통 항목이 없습니다: {p}")
+    rows = [e for e in list_trash(trash.parent) if Path(e["path"]).resolve() == p]
+    if not rows:
+        raise FileNotFoundError(f"휴지통 항목이 없습니다: {p}")
+    e = rows[0]
+    if not e["restorable"]:
+        raise ValueError(e["why"])
+    orig = Path(e["original"])
+    with workspace.OUTPUT_LOCK:  # 결과 폴더(cleared/ 등)를 되살릴 때 다른 작업이 바꿔 넣는 중이 아니게
+        if orig.exists():
+            raise ValueError("원래 자리에 같은 이름이 이미 있습니다 (새로 만든 것)")
+        shutil.move(str(p), str(orig))
+    (trash / TRASH_INFO / f"{p.name}.json").unlink(missing_ok=True)
+    note = ""
+    if e["kind"] in ("group", "file"):
+        info = workspace.project_of(orig) if e["kind"] == "file" else None
+        if info is None:
+            try:
+                info = workspace.load_project_info(orig.parent.parent)
+            except (OSError, ValueError, KeyError):
+                info = None
+        if info is not None and _extract.back_to_extracting(info):
+            note = "카드가 다시 들어와 프로젝트를 ‘추출 중’으로 되돌렸습니다 (용어집·번역은 남아 있습니다)."
+    elif e["kind"] == "game":
+        note = "이 게임의 프로젝트는 ‘추출 중’ 상태로 남아 있을 수 있습니다 (② 원문 확인부터 다시 이어 가세요)."
+    return {"original": str(orig), "kind": e["kind"], "title": e["title"], "note": note}
 
 
 def delete_project(project_dir: Path | str) -> Path:
@@ -94,7 +187,7 @@ def delete_project(project_dir: Path | str) -> Path:
     from app import workspace
 
     info = workspace.load_project_info(project_dir)
-    return _to_trash(info.dir, info.dir.parent.parent, f"project-{info.dir.name}")
+    return _to_trash(info.dir, info.dir.parent.parent, f"project-{info.dir.name}", "project", info.name)
 
 
 def delete_game(game: Path | str, root: Path | None = None, with_projects: bool = False) -> Path:
@@ -119,7 +212,7 @@ def delete_game(game: Path | str, root: Path | None = None, with_projects: bool 
     if with_projects:
         for p in mine:
             delete_project(p["dir"])
-    dest = _to_trash(gdir, root, f"game-{gdir.name}")
+    dest = _to_trash(gdir, root, f"game-{gdir.name}", "game", name)
     if not with_projects:  # 남은 프로젝트: 용어집·아이콘 사전이 없어졌으니 ‘용어집 확정·번역 끝’ 상태가 맞지 않는다
         for p in mine:
             try:
@@ -135,6 +228,7 @@ def delete_game(game: Path | str, root: Path | None = None, with_projects: bool 
     return dest
 
 
+RESET_LABEL = {"extract": "추출", "cleared": "지운 카드", "translated": "한글 카드"}
 RESET_WHAT = {
     "all":("extract", "cleared", "translated"),  # 글자 추출부터 다시
     "output": ("cleared", "translated"),  # 지운 카드·한글 카드만 다시
@@ -159,8 +253,11 @@ def reset_files(project_dir: Path | str, files: list | None = None, what: str = 
         _translate_erase.set_erase_paused(fd, True)  # 비운 뒤 뒤에서 지우기가 바로 다시 지우지 않게 (⑥ 한글 넣기·‘글자 지우기…’를 누르면 풀림)
         for sub in RESET_WHAT[what]:
             d = fd / sub
-            if d.exists():
-                moved.append(str(_to_trash(d, root, f"{info.name}-{fd.parent.parent.name}-{fd.name}-{sub}")))
+            with workspace.OUTPUT_LOCK:  # 다른 작업이 결과 폴더를 바꿔 넣는 중이면 끝난 뒤에 옮긴다
+                if not d.exists():
+                    continue
+                moved.append(str(_to_trash(d, root, f"{info.name}-{fd.parent.parent.name}-{fd.name}-{sub}", "output",
+                                           f"{info.name} · {workspace.file_key(fd)} · {RESET_LABEL[sub]}", info.dir)))
     if what == "all" and fds and info.status != "extracting":
         workspace.set_status(info, "extracting")
     return {"moved": moved, "files": len(fds)}
@@ -181,7 +278,8 @@ def delete_group(project_dir: Path | str, group: str) -> Path:
     gdir = workspace.group_dir(info, group)
     if not (gdir / "group.json").exists():
         raise KeyError(f"그룹이 없습니다: {group}")
-    dest = _to_trash(gdir, info.dir.parent.parent, f"group-{info.dir.name}-{gdir.name}")
+    dest = _to_trash(gdir, info.dir.parent.parent, f"group-{info.dir.name}-{gdir.name}", "group",
+                     f"{info.name} · {group}", info.dir)
     if not workspace.file_dirs(info):  # 파일이 하나도 남지 않으면 처음부터
         _extract.back_to_extracting(info)
     return dest
@@ -195,7 +293,8 @@ def delete_file(file_dir: Path | str) -> Path:
     info = workspace.project_of(fd)
     if info is None or fd.parent.name != "files":
         raise ValueError(f"그룹 안의 파일 폴더가 아닙니다: {fd}")
-    dest = _to_trash(fd, info.dir.parent.parent, f"file-{info.dir.name}-{fd.parent.parent.name}-{fd.name}")
+    dest = _to_trash(fd, info.dir.parent.parent, f"file-{info.dir.name}-{fd.parent.parent.name}-{fd.name}", "file",
+                     f"{info.name} · {workspace.file_key(fd)}", info.dir)
     if not workspace.file_dirs(info):  # 파일이 하나도 남지 않으면 처음부터
         _extract.back_to_extracting(info)
     return dest
@@ -608,6 +707,8 @@ __all__ = [
     "rename_group",
     "delete_group",
     "delete_file",
+    "list_trash",
+    "restore_trash",
     "api_key_info",
     "set_api_key",
     "clear_api_key",

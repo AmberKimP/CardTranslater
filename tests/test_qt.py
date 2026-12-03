@@ -552,12 +552,19 @@ def test_delete_project_group_file_go_to_trash(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
     win.project.delete_selected()
     assert service.project_overview(info.dir)["groups"] == []
+    # 알림 줄 ‘되돌리기’ (E-1): 방금 지운 그룹을 되살리고, 다시 지운다
+    assert win.project.notice_btn.text() == "되돌리기" and "휴지통" in win.project.notice_label.text()
+    win.project.notice_btn.click()
+    assert len(service.project_overview(info.dir)["groups"]) == 1 and "되살렸습니다" in win.project.notice_label.text()
+    win.project.tree.setCurrentItem(win.project.tree.topLevelItem(0).child(0))
+    win.project.delete_selected()
+    assert service.project_overview(info.dir)["groups"] == []
     # 홈: 프로젝트 삭제. 게임(용어집 폴더)은 남는다
     win.show_home()
     assert win.home.select_project("p")
     win.home.delete_selected()
     assert service.list_projects(tmp_path) == [] and (tmp_path / "games" / "G" / "game.json").exists()
-    assert len(list((tmp_path / ".trash").iterdir())) == 3
+    assert len([p for p in (tmp_path / ".trash").iterdir() if not p.name.startswith(".")]) == 3
 
 
 def test_delete_game_moves_game_and_projects_to_trash(qapp, tmp_path, monkeypatch):
@@ -590,7 +597,7 @@ def test_delete_game_moves_game_and_projects_to_trash(qapp, tmp_path, monkeypatc
     assert "‘G’ 게임을 삭제할까요?" in asked[0] and "프로젝트 1개(p)" in asked[0]
     assert not (tmp_path / "games" / "G").exists() and not info.dir.exists()
     assert [p["name"] for p in service.list_projects(tmp_path)] == ["q"] and service.last_project() is None
-    assert len(list((tmp_path / ".trash").iterdir())) == 3  # H, G, 프로젝트 p
+    assert len([p for p in (tmp_path / ".trash").iterdir() if not p.name.startswith(".")]) == 3  # H, G, 프로젝트 p
     # 아니오면 그대로
     workspace.create_project("z", "Z", root=tmp_path)
     win.home.refresh()

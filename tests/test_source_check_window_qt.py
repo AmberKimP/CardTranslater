@@ -428,6 +428,40 @@ def test_source_check_all_done_needs_every_region_confirmed_without_problems(qap
     dlg.close()
 
 
+def test_finish_rest_confirms_pending_only_when_no_problem_left(qapp, tmp_path, monkeypatch):
+    """E-2: 카드 보기에서 마지막 문제를 확정한 뒤 고칠 것·볼 것이 없고 확정 전만 남으면 2A가 그것을 모두 확정한다."""
+    _info, _fd, dlg = _open(tmp_path, "finish")
+    calls = []
+    monkeypatch.setattr(dlg, "confirm_all", lambda: calls.append(list(dlg.pending_keys())))
+    regions = list(dlg._regions())
+    for r in regions:
+        r["pending"], r["status"] = False, "ok"
+    dlg.reading = set()
+    regions[0]["pending"] = True
+    regions[1]["status"] = "fix"  # 고칠 것이 남음: 확정하지 않는다
+    assert not dlg.finish_rest() and calls == []
+    regions[1]["status"] = "ok"
+    dlg.finish_rest()
+    assert calls == [[regions[0]["key"]]]
+    regions[0]["pending"] = False  # 확정 전도 없으면 확정을 부르지 않고 all_done만
+    assert dlg.finish_rest() and len(calls) == 1
+    dlg._closed = True  # 닫힌 창은 아무것도 하지 않는다
+    assert not dlg.finish_rest()
+    dlg.close()
+
+
+def test_finish_rest_real_confirm_closes_viewer_condition(qapp, tmp_path):
+    """이름을 정한 뒤 finish_rest: 실제 confirm_regions로 확정 전이 0이 된다."""
+    _info, _fd, dlg = _open(tmp_path, "finishreal", pages=2)
+    _name_kind(dlg)
+    assert dlg.pending_keys()
+    for r in dlg._regions():  # 고칠 것 표시를 지운 것처럼 (이름을 정해 문제는 풀린 상태)
+        r["status"] = "ok"
+    dlg.finish_rest()
+    assert not dlg.pending_keys()
+    dlg.close()
+
+
 def _fail_if_info(monkeypatch):
     """알림 창(QMessageBox.information)이 뜨면 실패: 알리기만 하는 것은 한 줄 알림으로 보인다."""
     from PySide6.QtWidgets import QMessageBox

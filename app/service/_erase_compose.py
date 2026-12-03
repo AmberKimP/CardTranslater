@@ -101,6 +101,13 @@ def _commit(tmp: Path, final: Path) -> None:
     새 결과 넣기에 실패하면 예전 결과를 되돌린다)."""
     if tmp == final:
         return
+    from app import workspace
+
+    with workspace.OUTPUT_LOCK:
+        _commit_locked(tmp, final)
+
+
+def _commit_locked(tmp: Path, final: Path) -> None:
     try:
         old = None
         if final.exists():

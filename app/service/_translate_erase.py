@@ -123,7 +123,8 @@ def _retire_legacy(info, names: list[str], per_file: bool = False) -> list[Path]
         for old in olds:
             if old.exists():
                 try:
-                    moved.append(_manage._to_trash(old, workspace.data_root(p_), f"{p_.name}-{old.parent.name}-{old.name}"))
+                    moved.append(_manage._to_trash(old, workspace.data_root(p_), f"{p_.name}-{old.parent.name}-{old.name}",
+                                                   "excel", f"{p_.name} · {old.name}", p_.dir))
                 except OSError:
                     pass
     return moved
