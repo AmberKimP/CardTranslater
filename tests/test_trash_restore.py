@@ -157,3 +157,48 @@ def test_commit_waits_for_output_lock(tmp_path):
     t1.join(5)
     t2.join(5)
     assert done.is_set() and (final / "new.pdf").exists() and not (final / "old.pdf").exists()
+
+
+def test_original_place_is_stored_relative_to_data_folder(tmp_path):
+    """데이터 폴더를 옮겨도 지금 데이터 폴더 안으로 되살린다 (원래 자리를 상대 경로로 남김)."""
+    import json
+    import shutil
+
+    info, fd = _project(tmp_path / "a", "mv", pages=1)
+    service.delete_file(fd)
+    [rec] = list((tmp_path / "a" / ".trash" / ".info").glob("*.json"))
+    assert not json.loads(rec.read_text(encoding="utf-8"))["original"].startswith(str(tmp_path))
+    shutil.move(str(tmp_path / "a"), str(tmp_path / "b"))  # 데이터 폴더를 옮김
+    e = _entry(tmp_path / "b", "file")
+    assert e["restorable"] and e["original"].startswith(str(tmp_path / "b"))
+    service.restore_trash(e["path"])
+    assert (tmp_path / "b" / fd.relative_to(tmp_path / "a")).exists()
+
+
+def test_restore_reports_success_even_if_status_fix_fails(tmp_path, monkeypatch):
+    from app.service import _extract
+
+    info, fd = _project(tmp_path, "pf", pages=1)
+    service.delete_file(fd)
+
+    def boom(_info):
+        raise OSError("project.json 잠김")
+    monkeypatch.setattr(_extract, "back_to_extracting", boom)
+    r = service.restore_trash(_entry(tmp_path, "file")["path"])
+    assert fd.exists() and "고치지 못했습니다" in r["note"]
+
+
+def test_trash_dialog_calls_on_restored_and_blocks_double_restore(qapp, tmp_path):
+    from app.qt.trash_dialog import TrashDialog
+
+    info, fd = _project(tmp_path, "cb", pages=1)
+    service.delete_file(fd)
+    queued, got = [], []
+    dlg = TrashDialog(tmp_path, run_idle=queued.append, on_restored=got.append)  # 뒤에서 지우기를 기다리는 중
+    dlg.restore_selected()
+    assert len(queued) == 1 and not dlg.restore_btn.isEnabled()
+    dlg.restore_selected()  # 기다리는 동안 다시 눌러도 한 번만
+    assert len(queued) == 1
+    queued[0]()
+    assert fd.exists() and len(got) == 1 and got[0]["kind"] == "file"
+    dlg.close()

@@ -21,11 +21,13 @@ class TrashDialog(QDialog):
     """휴지통 목록과 ‘되살리기’. run_idle(fn): 뒤에서 지우던 스레드를 멈춘 뒤 fn()을 부르는 함수 (없으면 바로).
     되살린 것이 있으면 restored(목록)에 남기고, 닫은 뒤 부른 쪽이 목록을 새로 그린다."""
 
-    def __init__(self, root: Path | str, parent=None, run_idle=None):
+    def __init__(self, root: Path | str, parent=None, run_idle=None, on_restored=None):
         super().__init__(parent)
         self.root = Path(root)
         self.run_idle = run_idle or (lambda fn: fn())
+        self.on_restored = on_restored  # 되살릴 때마다 부름 (뒤에서 지우기를 기다려 창을 닫은 뒤에 끝나도 홈 목록이 바뀌게)
         self.restored: list[dict] = []
+        self._waiting = False  # 뒤에서 지우기가 멈추기를 기다리는 중 (두 번 누르지 않게)
         self.setWindowTitle("휴지통")
         fit_to_screen(self, 860, 520, maximize_below=0)
         self.tree = QTreeWidget()
@@ -89,25 +91,40 @@ class TrashDialog(QDialog):
 
     def _sync(self) -> None:
         e = self._entry()
-        ok = bool(e and e["restorable"])
+        ok = bool(e and e["restorable"]) and not self._waiting
         self.restore_btn.setEnabled(ok)
         self.restore_btn.setToolTip("고른 것을 원래 자리로 되돌립니다" if ok else
                                     (e["why"] if e else "먼저 목록에서 되살릴 것을 고르세요"))
 
     def restore_selected(self) -> None:
         e = self._entry()
-        if not e or not e["restorable"]:
+        if not e or not e["restorable"] or self._waiting:
             return
+        self._waiting = True
+        self._sync()
         self.run_idle(lambda: self._restore(e))
 
     def _restore(self, e: dict) -> None:
+        self._waiting = False
         try:
             r = service.restore_trash(e["path"])
         except (OSError, ValueError) as ex:
-            show_problem(self, "되살리지 못했습니다", str(ex), "그 폴더의 엑셀·PDF가 열려 있으면 닫고 다시 하세요.")
-            self.refresh()
+            show_problem(self if self.isVisible() else self.parentWidget(), "되살리지 못했습니다", str(ex),
+                         "그 폴더의 엑셀·PDF가 열려 있으면 닫고 다시 하세요.")
+            self._refresh_alive()
             return
         self.restored.append(r)
-        self.result_label.setText(f"‘{r['title']}’을(를) 되살렸습니다. {r['note']}".strip())
-        self.result_label.setVisible(True)
-        self.refresh()
+        if self.on_restored is not None:
+            self.on_restored(r)
+        try:
+            self.result_label.setText(f"‘{r['title']}’을(를) 되살렸습니다. {r['note']}".strip())
+            self.result_label.setVisible(True)
+        except RuntimeError:  # 기다리는 동안 창이 지워짐
+            return
+        self._refresh_alive()
+
+    def _refresh_alive(self) -> None:
+        try:
+            self.refresh()
+        except RuntimeError:  # 기다리는 동안 창이 지워짐
+            pass

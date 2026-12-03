@@ -264,11 +264,12 @@ class HomePage(QWidget):
         """휴지통 (0M): 지운 것을 원래 자리로. 되살린 것이 있으면 목록을 새로 그린다."""
         from app.qt.trash_dialog import TrashDialog
 
-        dlg = TrashDialog(self.win.root, self, run_idle=lambda fn: self._when_eraser_idle(fn, "되살리기"))
-        dlg.exec()
-        if dlg.restored:
-            self.win.statusBar().showMessage(f"휴지통에서 {len(dlg.restored)}개를 되살렸습니다")
+        def restored(r):
+            self.win.statusBar().showMessage(f"휴지통에서 ‘{r['title']}’을(를) 되살렸습니다")
             self.refresh()
+        dlg = TrashDialog(self.win.root, self, run_idle=lambda fn: self._when_eraser_idle(fn, "되살리기"),
+                          on_restored=restored)
+        dlg.exec()
 
     def _delete_project(self, p: dict):
         try:
@@ -1022,7 +1023,10 @@ class ProjectPage(QWidget):
         self.notify(f"‘{label}’을(를) 휴지통으로 옮겼습니다", "되돌리기", lambda: self._undo_delete(dest, label))
 
     def _undo_delete(self, dest, label: str) -> None:
-        """알림 줄 ‘되돌리기’: 방금 휴지통으로 옮긴 그룹·파일을 원래 자리로 (E-1)."""
+        """알림 줄 ‘되돌리기’: 방금 휴지통으로 옮긴 그룹·파일을 원래 자리로 (E-1). 뒤에서 지우기를 멈춘 뒤에."""
+        self.bg.stop_then(self, "되돌리기", lambda: self._undo_delete_now(dest, label))
+
+    def _undo_delete_now(self, dest, label: str) -> None:
         try:
             r = service.restore_trash(dest)
         except (OSError, ValueError) as e:

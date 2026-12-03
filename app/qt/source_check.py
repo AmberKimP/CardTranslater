@@ -524,7 +524,12 @@ class SourceCheckDialog(QDialog):
         if self._closed:
             return False
         if not any(self._status(r) in ("fix", "check") for r in self._regions()) and self.pending_keys():
-            self.confirm_all()
+            try:
+                self.confirm_all()
+            except Exception as ex:  # noqa: BLE001 - 카드 보기는 이 오류를 삼키므로 여기서 알린다
+                log.warning("카드 보기 끝 자동 확정 실패", exc_info=True)
+                show_problem(self, "남은 영역을 확정하지 못했습니다", str(ex), "원문 확인 창의 ‘모두 확정’을 다시 눌러 보세요.")
+                return False
         return self.all_done()
 
     def reading_keys(self) -> set[tuple]:

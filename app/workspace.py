@@ -53,7 +53,7 @@ def read_json(p: Path) -> dict:
 EXTRACT_LOCK = threading.RLock()
 
 
-# 결과 폴더(cleared/·translated/) 바꿔 넣기를 한 번에 하나씩 (service._erase_compose._commit·_discard).
+# 결과 폴더(cleared/·translated/) 바꿔 넣기를 한 번에 하나씩 (service._erase_compose._commit, 초기화·휴지통 되살리기).
 # 화면은 bg_erase.run_exclusive로 뒤에서 지우기를 먼저 멈추지만, 그 규칙을 지키지 않는 화면이 생겨도 두 작업이 같은
 # 폴더를 엇갈려 바꿔 넣지 않게 엔진에서도 막는다 (같은 스레드는 다시 잡아도 됨)
 OUTPUT_LOCK = threading.RLock()

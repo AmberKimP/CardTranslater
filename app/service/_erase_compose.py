@@ -104,10 +104,13 @@ def _commit(tmp: Path, final: Path) -> None:
     from app import workspace
 
     with workspace.OUTPUT_LOCK:
-        _commit_locked(tmp, final)
+        old = _commit_locked(tmp, final)
+    if old is not None:  # 잠금 밖에서 (큰 폴더 지우기가 다른 작업·화면을 붙잡지 않게)
+        shutil.rmtree(old, ignore_errors=True)  # 못 지운 것은 다음에 프로젝트를 열 때 정리 (cleanup_work_dirs)
 
 
-def _commit_locked(tmp: Path, final: Path) -> None:
+def _commit_locked(tmp: Path, final: Path) -> Path | None:
+    """바꿔 넣기. 옆 이름으로 옮겨 둔 예전 결과 폴더(지울 것)를 돌려준다 (없으면 None)."""
     try:
         old = None
         if final.exists():
@@ -128,8 +131,7 @@ def _commit_locked(tmp: Path, final: Path) -> None:
                 except OSError:  # 되돌리지도 못함: 예전 결과는 old에 남는다 (최종 폴더가 없으면 정리가 지우지 않는다)
                     applog.log.error("예전 결과를 되돌리지 못함: %s -> %s", old, final, exc_info=True)
             raise
-        if old is not None:
-            shutil.rmtree(old, ignore_errors=True)  # 못 지운 것은 다음에 프로젝트를 열 때 정리 (cleanup_work_dirs)
+        return old
     finally:
         _ACTIVE.discard(str(tmp.resolve()))
 

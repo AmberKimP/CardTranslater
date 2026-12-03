@@ -450,6 +450,24 @@ def test_finish_rest_confirms_pending_only_when_no_problem_left(qapp, tmp_path, 
     dlg.close()
 
 
+def test_finish_rest_shows_problem_when_confirm_fails(qapp, tmp_path, monkeypatch):
+    """E-2 자동 확정이 실패하면 (카드 보기가 오류를 삼키므로) 2A가 알리고 닫지 않게 False."""
+    from app.qt import source_check
+
+    _info, _fd, dlg = _open(tmp_path, "finishfail")
+    for r in dlg._regions():
+        r["pending"], r["status"] = True, "ok"
+    dlg.reading = set()
+
+    def boom():
+        raise OSError("쪽 파일 잠김")
+    monkeypatch.setattr(dlg, "confirm_all", boom)
+    shown = []
+    monkeypatch.setattr(source_check, "show_problem", lambda *a, **k: shown.append(a[1]))
+    assert dlg.finish_rest() is False and shown == ["남은 영역을 확정하지 못했습니다"]
+    dlg.close()
+
+
 def test_finish_rest_real_confirm_closes_viewer_condition(qapp, tmp_path):
     """이름을 정한 뒤 finish_rest: 실제 confirm_regions로 확정 전이 0이 된다."""
     _info, _fd, dlg = _open(tmp_path, "finishreal", pages=2)

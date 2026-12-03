@@ -96,8 +96,12 @@ def _to_trash(path: Path, root: Path, label: str, kind: str = "", title: str = "
         from app import jsonio
 
         (trash / TRASH_INFO).mkdir(exist_ok=True)
+        try:  # 데이터 폴더 안이면 상대 경로로 (폴더를 옮기거나 드라이브 문자가 바뀌어도 지금 데이터 폴더로 되살리게)
+            orig = path.relative_to(trash.parent).as_posix()
+        except ValueError:
+            orig = str(path)
         jsonio.write_json(trash / TRASH_INFO / f"{dest.name}.json", {
-            "original": str(path), "kind": kind, "title": title or path.name,
+            "original": orig, "kind": kind, "title": title or path.name,
             "project": str(Path(project).resolve()) if project else "",
             "deleted_at": time.strftime("%Y-%m-%d %H:%M:%S")})
     except OSError:  # 기록을 못 남겨도 옮기기는 끝났다 (되살리기 목록에서 ‘원래 자리 모름’으로 보인다)
@@ -125,6 +129,8 @@ def list_trash(root: Path | str | None = None) -> list[dict]:
             except (OSError, ValueError):
                 meta = {}
         orig = meta.get("original", "")
+        if orig and not Path(orig).is_absolute():
+            orig = str(trash.parent / orig)
         why = _restore_problem(Path(orig), meta) if orig else "예전 버전에서 지운 것이라 원래 자리를 모릅니다"
         kind = meta.get("kind", "")
         out.append({"path": str(p), "name": p.name, "kind": kind, "kind_label": TRASH_KINDS.get(kind, "기타"),
@@ -166,10 +172,22 @@ def restore_trash(entry: Path | str) -> dict:
         if orig.exists():
             raise ValueError("원래 자리에 같은 이름이 이미 있습니다 (새로 만든 것)")
         shutil.move(str(p), str(orig))
-    (trash / TRASH_INFO / f"{p.name}.json").unlink(missing_ok=True)
+    try:  # 여기부터는 실패해도 되살리기는 끝났다 (기록 파일 지우기·프로젝트 상태 되돌리기)
+        (trash / TRASH_INFO / f"{p.name}.json").unlink(missing_ok=True)
+        note = _after_restore(e["kind"], orig)
+    except (OSError, ValueError, KeyError):
+        applog.log.warning("되살린 뒤 정리를 마치지 못함: %s", orig, exc_info=True)
+        note = "되살렸지만 프로젝트 상태를 고치지 못했습니다 (프로젝트를 다시 열어 보세요)."
+    return {"original": str(orig), "kind": e["kind"], "title": e["title"], "note": note}
+
+
+def _after_restore(kind: str, orig: Path) -> str:
+    """되살린 뒤: 파일·그룹이면 그 프로젝트를 ‘추출 중’으로 (카드를 새로 넣은 것과 같다). 알릴 말을 돌려준다."""
+    from app import workspace
+
     note = ""
-    if e["kind"] in ("group", "file"):
-        info = workspace.project_of(orig) if e["kind"] == "file" else None
+    if kind in ("group", "file"):
+        info = workspace.project_of(orig) if kind == "file" else None
         if info is None:
             try:
                 info = workspace.load_project_info(orig.parent.parent)
@@ -177,9 +195,9 @@ def restore_trash(entry: Path | str) -> dict:
                 info = None
         if info is not None and _extract.back_to_extracting(info):
             note = "카드가 다시 들어와 프로젝트를 ‘추출 중’으로 되돌렸습니다 (용어집·번역은 남아 있습니다)."
-    elif e["kind"] == "game":
+    elif kind == "game":
         note = "이 게임의 프로젝트는 ‘추출 중’ 상태로 남아 있을 수 있습니다 (② 원문 확인부터 다시 이어 가세요)."
-    return {"original": str(orig), "kind": e["kind"], "title": e["title"], "note": note}
+    return note
 
 
 def delete_project(project_dir: Path | str) -> Path:
