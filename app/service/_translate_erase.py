@@ -678,6 +678,114 @@ def import_edited_pdf(file_dir: Path | str, pdf: Path | str, progress: _base.Pro
     return EditedImportResult(out / EDITED_PDF, [final_imgs / o.name for o in outs], warnings)
 
 
+_STALE_COMPOSED_CACHE: dict[str, tuple] = {}  # {파일 폴더: (재료 도장, 결과)} — 못 센 것도 []로 담는다
+
+
+def stale_composed_pages(file_dir: Path | str, shared_stamp: tuple | None = None) -> list[int]:
+    """한글을 넣은(translated/translated.pdf가 있는) 파일에서, 그 뒤 번역·글꼴·크기·정렬·글 위치·영역 서식·아이콘·
+    지운 결과 등 넣을 재료가 바뀌어 다시 넣어야 하는 쪽 (처리할 쪽 중). 결과에 기록이 없는 쪽·아직 안 지운 쪽도 넣는다.
+    앱 버전만 바뀐 것은 넣지 않는다 (report의 content_sig와 견준다). content_sig가 없는 예전 결과는 몰라서 [].
+    재료는 ⑥ 한글 넣기(compose_project)가 지금 쓸 것과 같다: 검수 엑셀이 있으면 그것, 없으면 초벌 번역
+    (예전 결과가 samples.json으로 넣은 것이면 samples.json). 한글을 넣지 않은 파일·못 읽음·오류는 [].
+    화면을 새로 고칠 때마다 부르므로 재료 파일의 크기·수정 시각이 그대로면 다시 세지 않는다 (못 센 것도 그대로 []).
+    shared_stamp: 여러 파일을 잇달아 볼 때 compose_stamp_shared()로 한 번 구해 넘기는 공통 도장 (아이콘·글꼴 폴더)."""
+    fd = Path(file_dir)
+    stamp = None
+    try:
+        if not (fd / "translated" / "translated.pdf").exists():
+            return []
+        stamp = (_stale_composed_stamp(fd), compose_stamp_shared(fd) if shared_stamp is None else shared_stamp)
+        hit = _STALE_COMPOSED_CACHE.get(str(fd))
+        if hit and hit[0] == stamp:
+            return list(hit[1])
+        value = _stale_composed(fd)
+    except Exception:  # noqa: BLE001 - 현황 표시는 못 해도 화면은 열린다
+        from app import applog
+
+        applog.log.debug("다시 넣을 쪽을 세지 못함: %s", fd, exc_info=True)
+        value = []
+    if stamp is not None:
+        _STALE_COMPOSED_CACHE[str(fd)] = (stamp, value)
+    return list(value)
+
+
+def _mtime_stat(p: Path):
+    try:
+        s = p.stat()
+        return (s.st_size, s.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _tree_stat(d: Path):
+    """폴더 안 파일 수·가장 늦은 수정 시각 (지운 파일도 잡도록 폴더 자체의 시각도). 없으면 None."""
+    if not d.is_dir():
+        return None
+    try:
+        files = [p.stat().st_mtime_ns for p in d.rglob("*") if p.is_file()]
+    except OSError:
+        return None
+    return (len(files), max(files, default=0), _mtime_stat(d))
+
+
+def compose_stamp_shared(file_dir: Path | str) -> tuple:
+    """stale_composed_pages 도장 중 여러 파일이 함께 쓰는 부분: 게임 아이콘 폴더, 프로그램 글꼴 폴더(fonts/), 내려받은
+    글꼴 묶음 폴더 (빠진 글꼴을 깔면 바뀐다). 현황 한 번에 한 번만 구한다."""
+    from app import font_files, icons
+
+    info = workspace.project_of(Path(file_dir))
+    trees = [font_files.bundled_dir(), font_files.pack_dir()]
+    if info is not None:
+        trees.append(icons.icons_dir(info))
+    return tuple((str(d), _tree_stat(d)) for d in trees)
+
+
+def _stale_composed_stamp(fd: Path) -> tuple:
+    """stale_composed_pages의 파일별 도장: 한글 넣기 재료가 되는 파일들의 (경로, 크기, 수정 시각)과 추출·지우기 메타
+    폴더. 앱 버전은 넣지 않는다 (앱 버전만 바뀐 것은 다시 넣을 일이 아니다)."""
+    from app.translate import cache_path
+
+    info = workspace.project_of(fd)
+    group = fd.parent.parent
+    files = [fd / "file.json", fd / "fonts.json", fd / "align.json", fd / "samples.json", fd / "regions.json",
+             fd / "번역_검수.xlsx", group / "regions.json", group / "group.json",
+             fd / "cleared" / "run.json", fd / "cleared" / "cleared.pdf",
+             fd / "translated" / "report.json", fd / "translated" / "translated.pdf"]
+    files += sorted((fd / "source").glob("*.pdf"))
+    if info is not None:
+        files += [info.dir / "project.json", cache_path(info.dir), info.game_dir / "번역_검수.xlsx",
+                  info.game_dir / "glossary.json"]
+    trees = [fd / "extract", fd / "cleared" / "meta"]
+    return (tuple((str(p), _mtime_stat(p)) for p in files), tuple((str(d), _tree_stat(d)) for d in trees))
+
+
+def _stale_composed(fd: Path) -> list[int]:
+    from app.excel_io import import_translation
+    from app.typeset_compose import compose_signatures
+
+    rep = json.loads((fd / "translated" / "report.json").read_text(encoding="utf-8"))
+    details = rep.get("pages_detail") or []
+    if not any(r.get("content_sig") for r in details):
+        return []  # 앱 버전을 뺀 지문이 없는 예전 결과: 바뀌었는지 모른다
+    old = {int(r["page"]): r.get("content_sig") for r in details}
+    if rep.get("translation_source") == "samples.json":
+        cards = None  # 엑셀·번역 캐시 없이 samples.json으로 넣은 결과 (예전 방식·시험용 프로젝트)
+    else:
+        xlsx = review_xlsx_for(fd)
+        if xlsx:
+            imp = import_translation(load_project(fd), xlsx)
+            if imp.blocking:  # 엑셀을 쓸 수 없으면 ⑥이 막힌다: 그때 알리므로 여기서는 세지 않는다
+                return []
+            cards = imp.cards
+        else:
+            cards = cards_from_translation(fd)
+    cleared = fd / "cleared"
+    pages = workspace.included_pages(fd)
+    have_meta = [p for p in pages if (cleared / "meta" / f"page-{p:03d}.json").exists()]  # 안 지운 쪽은 다시 넣을 쪽
+    now = compose_signatures(fd, cleared, cards, pages=have_meta) if have_meta else {}
+    return [p for p in pages if p not in old or (old[p] and now.get(p) != old[p])]
+
+
 def _compose_with_cards(fd: Path, cards: dict, progress, cancel) -> _erase_compose.ComposeResult:
     """번역 카드(dict)로 바로 한글 넣기 (엑셀 없이)."""
     project = load_project(fd)
@@ -749,6 +857,8 @@ __all__ = [
     "set_keep_paragraphs",
     "erase_keep_lines",
     "stale_erased_pages",
+    "stale_composed_pages",
+    "compose_stamp_shared",
     "files_needing_erase",
     "stale_erase_files",
     "erase_paused",

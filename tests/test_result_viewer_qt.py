@@ -15,6 +15,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from app import service  # noqa: E402
 
+from tests.test_qt import _no_modal_boxes  # noqa: E402,F401  (닫을 때 묻는 창이 사람을 기다리지 않게)
+
 
 @pytest.fixture(scope="module")
 def qapp():

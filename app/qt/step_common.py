@@ -12,6 +12,12 @@ from PySide6.QtWidgets import QLabel, QMessageBox, QSizePolicy
 from app.qt.dialogs import ask_choice, group_issue_lines, show_failure
 
 
+def ask_save_discard(parent, title: str, text: str) -> str:
+    """저장 안 한 고침을 묻는다: 'save' | 'discard' | 'cancel'. 기본(Enter)은 저장, Esc·닫기는 취소."""
+    r = ask_choice(parent, title, text, [("저장", "accept"), ("버리기", "destructive"), ("취소", "reject")], default=0)
+    return {0: "save", 1: "discard"}.get(r, "cancel")
+
+
 MODE_LABELS = [("double-check", "꼼꼼히 (추천) — 보통 읽기 뒤, 애매한 칸만 정밀 읽기로 한 번 더"),
                ("opus", "처음부터 정밀 읽기 (느리고 사용량이 많음)")]
 # 화면에 모델 이름 대신 쓰는 말 (service가 주는 Sonnet·Opus, 엔진 메모의 모델 ID)

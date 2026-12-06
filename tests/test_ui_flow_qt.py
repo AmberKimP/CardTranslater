@@ -144,7 +144,7 @@ def test_notice_line_lives_in_step_card_and_keeps_until_next(qapp, tmp_path):
     compose = page.step_buttons["compose"]
     assert page.notice_row.mapTo(page, page.notice_row.rect().topLeft()).y() > \
         compose.mapTo(page, compose.rect().topLeft()).y()  # 단계 단추 아래
-    assert page.notice_row.parentWidget() is compose.parentWidget()  # 같은 카드 안
+    assert page.notice_row.parentWidget() is compose.parentWidget().parentWidget()  # 같은 카드 안 (단추는 ‘대상’ 글과 한 칸)
     page.notice_btn.click()
     assert got == [1]
     page.notify("다음 알림")

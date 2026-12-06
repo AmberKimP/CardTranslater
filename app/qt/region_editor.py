@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from app import service
 from app.qt.dialogs import PRIMARY_QSS, ask_choice, erase_modes, fit_to_screen, grey_note, hint_bar, section_title, set_hint, show_problem
+from app.qt.step_common import ask_save_discard
 from app.qt.region_align import RegionAlignPreviewMixin
 from app.qt.region_form import RegionFormMixin
 from app.qt.region_preview import PreviewPanel
@@ -569,11 +570,10 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         """바뀐 영역이 있으면 저장할지 묻는다. 계속해도 되면 True."""
         if not self.dirty:
             return True
-        r = ask_choice(self, "저장하지 않은 변경", f"‘{self.group_dir.name}’의 바뀐 영역을 저장할까요?",
-                       [("저장", "accept"), ("저장 안 함", "destructive"), ("취소", "reject")], default=0)
-        if r is None or r == 2:
+        r = ask_save_discard(self, "저장하지 않은 변경", f"‘{self.group_dir.name}’의 바뀐 영역을 저장하지 않았습니다.")
+        if r == "cancel":
             return False
-        if r == 0:
+        if r == "save":
             return self.save()
         self.dirty = False
         return True
@@ -1257,8 +1257,8 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
     def _update_title(self):
         self.setWindowTitle(f"영역 지정 — {self.group_dir.name}{' *' if self.dirty else ''}")
 
-    def closeEvent(self, ev):
+    def done(self, r):  # noqa: D102 - QDialog
+        """Esc·X·닫기 모두 여기를 지난다 (QDialog.closeEvent도 reject → done). 저장 안 한 변경은 한 번만 묻는다."""
         if not self._confirm_leave():
-            ev.ignore()
             return
-        super().closeEvent(ev)
+        super().done(r)

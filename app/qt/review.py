@@ -438,7 +438,7 @@ class TranslationReviewDialog(QDialog):
 
     def _build_scopes(self) -> list[tuple[str, str, list | None]]:
         """범위 콤보 항목 [(글자, 종류, 파일 폴더 목록)]. 번역한 파일만. 모든 그룹은 번역한 파일 전부."""
-        ov = service.project_overview(self.pdir)
+        ov = service.project_overview(self.pdir, with_source_fix=False)
         out: list[tuple[str, str, list | None]] = []
         all_dirs: list = []
         parts: list[tuple[str, str, list]] = []

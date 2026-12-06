@@ -450,11 +450,11 @@ def test_region_editor_moves_between_groups_and_shows_used_fonts_first(qapp, tmp
 
     # 바꾼 게 있으면 그룹을 옮길 때 묻는다: 취소면 그대로
     ed._mark_dirty()
-    monkeypatch.setattr("app.qt.region_editor.ask_choice", lambda *a, **k: 2)  # 취소
+    monkeypatch.setattr("app.qt.step_common.ask_choice", lambda *a, **k: 2)  # 취소
     ed.file_combo.setCurrentIndex(1)
     assert ed.group_dir == Path(g1["dir"]) and ed.file_combo.currentIndex() == 0
     # 버리면 아이템 그룹 영역으로
-    monkeypatch.setattr("app.qt.region_editor.ask_choice", lambda *a, **k: 1)  # 저장 안 함
+    monkeypatch.setattr("app.qt.step_common.ask_choice", lambda *a, **k: 1)  # 저장 안 함
     ed.file_combo.setCurrentIndex(1)
     assert ed.group_dir == Path(g2["dir"]) and [i.name for i in ed.items()] == ["효과"] and not ed.dirty
     assert "아이템" in ed.windowTitle() and ed.page_total.text() == "/ 2"
@@ -946,9 +946,9 @@ def test_region_editor_enter_in_name_keeps_zoom_and_help_folds(qapp, tmp_path, m
         seen["buttons"] = [t for t, _r in buttons]
         return 2
 
-    monkeypatch.setattr(region_editor, "ask_choice", fake)
+    monkeypatch.setattr("app.qt.step_common.ask_choice", fake)
     ed.dirty = True
-    assert ed._confirm_leave() is False and seen["buttons"] == ["저장", "저장 안 함", "취소"]
+    assert ed._confirm_leave() is False and seen["buttons"] == ["저장", "버리기", "취소"]
     ed.dirty = False
     ed.close()
 

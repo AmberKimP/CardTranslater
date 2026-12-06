@@ -10,15 +10,16 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QMainWindow,
-    QInputDialog, QMenu, QMessageBox, QPushButton, QStackedWidget, QTextBrowser, QTableWidget, QTableWidgetItem, QTreeWidget, QToolButton, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QInputDialog, QMenu, QMessageBox, QPushButton, QSizePolicy, QStackedWidget, QTextBrowser, QTableWidget, QTableWidgetItem, QTreeWidget, QToolButton, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from app import service
 from app.qt.dialogs import (
     BANNER_QSS, DONE_BG, EMPTY_QSS, NEXT_QSS, PRIMARY_QSS, AddFilesDialog, ExcludePagesDialog, NewProjectDialog,
-    SettingsDialog, card, file_label, fit_to_screen, grey_note, hint_bar, install_korean, make_danger, make_primary, page_title,
+    SettingsDialog, ask_choice, card, file_label, fit_to_screen, grey_note, hint_bar, install_korean, make_danger, make_primary, page_title,
     section_title, set_hint, show_error, show_problem, subtitle,
 )
+from app.qt import theme, worker
 from app.qt.region_editor import RegionEditor
 from app.qt.results import OutputActions
 from app.qt.steps import StepActions
@@ -434,6 +435,7 @@ class ProjectPage(QWidget):
         # 원문·번역: 추출 -> 아이콘 -> 원문 확인 -> 용어집 -> 번역 -> 번역 검수
         self.steps = StepActions(self)
         self.step_buttons = {}
+        self.step_scope: dict[str, QLabel] = {}  # 단계 단추 밑에 보이는 ‘대상: …’ 글
         steps = QHBoxLayout()
         steps.addWidget(self._row_caption("원문·번역"))
         self.step_fns = {}
@@ -613,9 +615,27 @@ class ProjectPage(QWidget):
         b.clicked.connect(lambda _c=False, f=fn: f())
         self.step_buttons[key] = b
         self.step_fns[key] = fn
-        return b
+        cap = QLabel()
+        cap.setObjectName(f"step_scope_{key}")
+        cap.setStyleSheet(f"color: {theme.TEXT_SUB}; font-size: 9pt; border: none; background: transparent;")
+        cap.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        cap.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)  # 글이 단추보다 길어도 잘리지 않게
+        self.step_scope[key] = cap
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(1)
+        bl.addWidget(b)
+        bl.addWidget(cap)
+        return box
 
     def load(self, project_dir: Path):
+        old = self.project_dir
+        if old is not None and Path(old) != Path(project_dir):
+            if self.steps.resume_pdir is not None:  # 다른 프로젝트의 자동 이어 하기 예약은 멈추고 알린다
+                self.win.statusBar().showMessage("다른 프로젝트를 열어 자동 이어 하기 예약을 취소했습니다. 원래 프로젝트에서 "
+                                                 "‘① 글자 추출’을 누르면 남은 카드부터 이어서 읽습니다", 15000)
+            self.steps.cancel_resume(notify=False)
         self.project_dir = Path(project_dir)
         self.clear_notice()  # 지난 프로젝트의 알림은 지운다
         try:  # 앱이 중간에 꺼지는 등으로 남은 작업 폴더(.cleared-*·.translated-*) 정리 (지금 쓰는 폴더는 두다)
@@ -716,11 +736,17 @@ class ProjectPage(QWidget):
             "glossary": st in ("glossary_confirmed", "translating", "translated"),
             "translate": st == "translated",
             "check": self._review_done(),
-            "compose": bool(files) and all(f["composed"] for f in files),
+            "compose": bool(files) and all(f["composed"] for f in files) and not self.stale_composed(),
             "results": False, "test": False,
         }
-        nxt = o.get("next_key")
+        nxt = o.get("next_key")  # 낡은 한글 넣기 결과가 있으면 서비스가 compose를 준다
         return {k: "now" if k == nxt else ("done" if done[k] else "todo") for k in self.step_buttons}
+
+    def stale_composed(self, scoped: bool = False) -> int:
+        """재료가 바뀌어 한글 넣기 결과가 낡은 카드(쪽) 수 (overview 파일 dict의 stale_composed).
+        scoped: 목록에서 고른 범위만 (아무것도 안 골랐으면 프로젝트 전체)."""
+        files = self.scoped_files() if scoped else [f for g in self.ov.get("groups", []) for f in g["files"]]
+        return sum(int(f.get("stale_composed", 0) or 0) for f in files)
 
     def _review_done(self) -> bool:
         """번역 검수 끝남: 확인할 칸(꼭 고칠·확인해 볼)을 모두 확인함."""
@@ -771,7 +797,11 @@ class ProjectPage(QWidget):
             b.setEnabled(on[k])
             text, what, why = STEP_INFO[k]
             stt = states[k] if on[k] or states[k] == "done" else "todo"
-            b.setText(text + (" ✓" if stt == "done" else ""))
+            stale = self.stale_composed(scoped=True) if k == "compose" else 0
+            if stale:
+                b.setText(f"{text.split(' ')[0]} 다시 넣기 {stale}장")  # ⑥ 다시 넣기 3장
+            else:
+                b.setText(text + (" ✓" if stt == "done" else ""))
             if not on[k]:
                 b.setToolTip(f"{what}\n지금은 쓸 수 없음: {why}")
             elif k == "check" and o.get("review"):
@@ -875,12 +905,45 @@ class ProjectPage(QWidget):
             why = ""
         self.next_why.setText(why)
 
+    # 단계마다 무엇에 하는가: 'ask'(①·④: 전체, 고른 것이 있으면 묻는다) · 'game'(②·③: 늘 게임 전체) ·
+    # 'group'(⑥·결과 보기·시험 실행: 그룹마다) · 'pick'(⑤: 고른 그룹·파일, 없으면 전체)
+    STEP_SCOPE = {"extract": "ask", "translate": "ask", "review": "game", "glossary": "game", "check": "pick",
+                  "compose": "group", "results": "group", "test": "group"}
+
+    def step_scope_text(self, key: str) -> str:
+        """단계 단추 밑에 보일 ‘대상: …’ 글 (목록에서 고른 항목에 따라 바뀐다)."""
+        kind = self.STEP_SCOPE.get(key, "game")
+        sel = self._selected()
+        picked = bool(sel) and sel[0] != "all"
+        if kind == "game":
+            return "대상: 게임 전체"
+        if kind == "ask":
+            return "대상: 누를 때 고르기" if picked else "대상: 전체"
+        if kind == "pick":
+            return f"대상: {self.scope()[0]}"
+        if key in ("compose", "results") and picked and sel[0] == "file":
+            return f"대상: {self.scope()[0]}"  # 파일을 고르면 그 파일만
+        g = self._group_of_selection()
+        if g is not None:
+            return f"대상: 그룹 {g['name']}"
+        return "대상: 그룹 고르기"
+
+    def _sync_scope_captions(self) -> None:
+        for k, cap in self.step_scope.items():
+            cap.setText(self.step_scope_text(k))
+            cap.ensurePolished()  # 스타일시트 글자 크기를 반영한 뒤 폭을 잰다
+            w = cap.fontMetrics().horizontalAdvance(cap.text()) + 8
+            cap.setMinimumWidth(w)
+            if cap.parentWidget() is not None:  # 글이 단추보다 길면 단추 칸도 넓힌다 (겹치거나 잘리지 않게)
+                cap.parentWidget().setMinimumWidth(w)
+
     def _sync_buttons(self):
         sel = self._selected()
         self.b_delete.setEnabled(bool(sel) and sel[0] != "all")
         if hasattr(self, "b_rename"):
             self.b_rename.setEnabled(bool(sel) and sel[0] == "group")
         self._sync_next_why()
+        self._sync_scope_captions()
         if hasattr(self, "b_reset"):
             self.b_reset.setEnabled(bool(self.ov.get("groups")))
             label, _d = self.scope()
@@ -1011,7 +1074,15 @@ class ProjectPage(QWidget):
         else:
             what = (f"‘{d['key']}’ 파일을 그룹에서 삭제할까요?\n\n이 파일의 원본 사본·추출·지운 카드·한글 카드를 "
                     "휴지통으로 옮깁니다 (데이터 폴더의 휴지통(.trash)에 남습니다). 처음에 고른 원래 PDF는 그대로입니다.")
-        if QMessageBox.question(self, "삭제", what) != QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, "삭제", what, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        # 뒤에서 지우던 스레드가 지우는 중인 폴더를 옮기면 반쯤 남는다: 멈추고 끝난 뒤에 옮긴다
+        pdir = Path(self.project_dir)
+        self.bg.stop_then(self, "삭제", lambda: self._delete_now(kind, dict(d), pdir))
+
+    def _delete_now(self, kind: str, d: dict, pdir: Path) -> None:
+        if self.project_dir is None or Path(self.project_dir) != pdir:  # 기다리는 사이 홈으로 나갔거나 다른 프로젝트를 열었다
             return
         try:
             dest = service.delete_group(self.project_dir, d["name"]) if kind == "group" else service.delete_file(d["dir"])
@@ -1243,7 +1314,12 @@ class MainWindow(QMainWindow):
     def show_home(self):
         # 홈에서는 뒤에서 지우기를 멈춘다: 계속 돌면 게임·프로젝트 삭제가 지우는 중인 폴더를 옮기다 반쯤 남는다
         self.project.bg.stop()
+        was_waiting = self.project.steps.resume_pdir is not None
+        self.project.steps.cancel_resume(notify=False)
         self.project.project_dir = None
+        if was_waiting:
+            self.statusBar().showMessage("홈으로 나와 자동으로 이어 하기 예약을 취소했습니다. 프로젝트를 열고 ‘① 글자 추출’을 누르면 "
+                                         "남은 카드부터 이어서 읽습니다", 15000)
         self.home.refresh()
         self.stack.setCurrentWidget(self.home)
 
@@ -1290,9 +1366,150 @@ class MainWindow(QMainWindow):
     def show_release_notes(self, kind: str = "full"):
         ReleaseNotesDialog(self, kind).exec()
 
+    def _busy_work(self) -> list[str]:
+        """앱을 닫으면 끊기는, 지금 도는 뒤쪽 작업 설명 (없으면 빈 목록). 창 작업(추출·넣기 등)도 센다."""
+        out = []
+        if not self.project.bg.idle:
+            out.append("뒤에서 글자 지우기")
+        n = self.project.steps.reread_count()
+        if n:
+            out.append(f"원문 다시 읽기 {n}개 영역")
+        if not out and worker.running_count():
+            out.append("진행 중인 작업")
+        return out
+
+    def _scheduled_work(self) -> str:
+        """예약만 있는 작업 (닫으면 사라진다). 없으면 빈 글."""
+        st = self.project.steps
+        return f"자동 이어 하기 예약 {st.resume_when[11:16]}" if st.resume_pdir is not None else ""
+
+    def show_resume_indicator(self, text: str, cancel_fn=None) -> None:
+        """상태 줄 오른쪽에 늘 보이는 예약 표시 (빈 글이면 감춘다)."""
+        box = getattr(self, "_resume_box", None)
+        if box is None:
+            box = QWidget()
+            hl = QHBoxLayout(box)
+            hl.setContentsMargins(6, 0, 6, 0)
+            self._resume_label = QLabel()
+            self._resume_label.setObjectName("resume_label")
+            self._resume_btn = QPushButton("예약 취소")
+            self._resume_btn.setObjectName("resume_cancel_btn")
+            self._resume_btn.setFlat(True)
+            self._resume_cancel_fn = None
+            self._resume_btn.clicked.connect(lambda _c=False: self._resume_cancel_fn and self._resume_cancel_fn())
+            hl.addWidget(self._resume_label)
+            hl.addWidget(self._resume_btn)
+            self.statusBar().addPermanentWidget(box)
+            self._resume_box = box
+        self._resume_cancel_fn = cancel_fn
+        self._resume_label.setText(text)
+        box.setVisible(bool(text))
+
     def closeEvent(self, ev):
-        self.project.bg.shutdown()  # 지우던 파일은 저장하지 않고 다음에 이어 한다 (스레드가 끝나기를 기다림)
+        if getattr(self, "_stopping", False):  # 멈추고 닫는 중에 다시 닫기 신호가 와도 묻지 않는다
+            ev.ignore()
+            return
+        busy, sched = self._busy_work(), self._scheduled_work()
+        if getattr(self, "_close_confirmed", False):  # ‘기다리기’로 이미 닫기로 했다: 다시 묻지 않는다
+            busy, sched = [], ""
+        if busy or sched:
+            lines = busy + ([sched] if sched else [])
+            if busy:
+                r = ask_choice(self, "작업이 아직 돌고 있습니다", " · ".join(lines) + "이(가) 있습니다.",
+                               [("기다리기", "accept"), ("멈추고 닫기", "destructive"), ("취소", "reject")], default=0,
+                               informative="기다리면 끝나는 대로 닫습니다 (그동안 다른 일은 할 수 없습니다). 멈추고 닫으면 "
+                                           "지금 읽는 칸은 끝까지 읽고 멈춥니다. 남은 칸은 목록에 ‘볼 것’으로 남고, "
+                                           "지우던 파일은 다음에 다시 지웁니다.")
+            else:
+                r = ask_choice(self, "예약이 있습니다", " · ".join(lines) + " — 닫으면 예약이 사라집니다.",
+                               [("닫기", "destructive"), ("취소", "reject")], default=1)
+                r = 1 if r == 0 else 2
+            if r == 0:
+                self._wait_then_close()
+                ev.ignore()
+                return
+            if r != 1:
+                self.statusBar().clearMessage()
+                ev.ignore()
+                return
+            if not busy:  # 예약만 있었다: 멈출 작업이 없으니 진행 창 없이 닫는다
+                self.project.bg.shutdown()
+                self.project.steps.cancel_resume(notify=False)
+                super().closeEvent(ev)
+                return
+            self._stopping = True
+            try:
+                self._stop_and_shutdown()
+            finally:
+                self._stopping = False
+        else:
+            self.project.bg.shutdown()
+        self.project.steps.cancel_resume(notify=False)
         super().closeEvent(ev)
+
+    def _stop_and_shutdown(self) -> None:
+        """멈추고 닫기: 취소 신호를 보내고 스레드가 끝나기를 기다린다. 그동안 멈춘 화면 대신 진행 창을 보인다."""
+        from PySide6.QtWidgets import QProgressDialog
+
+        self.project.steps.cancel_reread()
+        box = QProgressDialog("멈추는 중… 지금 읽는 칸은 끝까지 읽고 멈춥니다", None, 0, 0, self)
+        box.setWindowTitle("닫는 중")
+        box.setWindowModality(Qt.WindowModality.WindowModal)
+        box.setMinimumDuration(0)
+        box.show()
+        QApplication.processEvents()
+        self.project.bg.hold()  # 고리 안에서 멈춘 작업의 끝 신호가 다음 파일 지우기를 새로 시작하지 않게
+        self.project.bg.stop()
+        try:
+            from PySide6.QtCore import QThreadPool
+
+            pool = QThreadPool.globalInstance()
+            import time
+            end = time.monotonic() + 15
+            while worker.running_count() and time.monotonic() < end:
+                QApplication.processEvents()
+                pool.waitForDone(50)
+            self.project.bg.shutdown(wait_ms=2000)  # 위에서 이미 기다렸다: 남은 것은 exit_process가 기다린다
+        finally:
+            box.close()
+
+    def _wait_then_close(self) -> None:
+        """‘기다리기’: 창을 막는 진행 창을 띄워 두고(새 작업을 못 시작하게), 뒤쪽 작업이 모두 끝나면 닫는다.
+        진행 창의 ‘취소’나 Esc는 기다림만 접는다 (창은 그대로)."""
+        from PySide6.QtWidgets import QProgressDialog
+
+        box = QProgressDialog("작업이 끝나면 닫습니다", "취소", 0, 0, self)
+        box.setWindowTitle("닫기를 기다리는 중")
+        box.setWindowModality(Qt.WindowModality.WindowModal)
+        box.setMinimumDuration(0)
+        box.setAutoClose(False)
+        box.setAutoReset(False)
+        timer = QTimer(self)
+        timer.setInterval(500)
+        self._close_wait = timer
+
+        def end():
+            timer.stop()
+            timer.deleteLater()
+            self._close_wait = None
+            self.statusBar().clearMessage()
+
+        def tick():
+            if self._busy_work() or QApplication.activeModalWidget() not in (None, box):
+                return  # 아직 도는 중이거나 다른 창이 열려 있다 (열린 창의 저장 안 한 고침을 지키려고 기다린다)
+            end()
+            box.canceled.disconnect(cancelled)  # close()도 canceled를 내보낸다
+            box.close()
+            self._close_confirmed = True
+            self.close()
+
+        def cancelled():
+            end()
+        box.canceled.connect(cancelled)
+        timer.timeout.connect(tick)
+        self.statusBar().showMessage("작업이 끝나면 저절로 닫습니다")
+        timer.start()
+        box.show()
 
     def open_settings(self):
         if SettingsDialog(self).exec():
@@ -1305,7 +1522,6 @@ def main(argv: list[str] | None = None) -> int:
     app.setApplicationName(APP_NAME)
     if sys.platform == "win32":  # 한글 화면 글꼴 (화면 없이 띄우는 점검 모드 포함)
         app.setFont(QFont("Malgun Gothic", 10))
-    from app.qt import theme
 
     theme.apply(app)  # 앱 전체 모양 (둥근 칸·버튼 구분·여백)
     from app.qt import ui_codes

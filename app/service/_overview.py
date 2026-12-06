@@ -35,7 +35,8 @@ PROJECT_STATUS_LABEL = {
 
 
 def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> dict:
-    """프로젝트 현황: 그룹·파일별 쪽 수·뺀 쪽·추출·지우기·한글 넣기 상태와 다음에 할 일."""
+    """프로젝트 현황: 그룹·파일별 쪽 수·뺀 쪽·추출·지우기·한글 넣기 상태와 다음에 할 일.
+    with_source_fix=False(홈 목록): ② 고칠 것과 한글 넣은 뒤 바뀐 카드(stale_composed, 늘 0)를 세지 않는다 (빠르게)."""
     from app import workspace
     from app.extract import load_extracted
 
@@ -44,6 +45,7 @@ def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> d
     info = workspace.load_project_info(project_dir)
     translated = _translated_files(info) if info.status == "translating" else {}
     groups = []
+    shared: list = []  # 아이콘·글꼴 폴더 도장: 현황 한 번에 한 번만 (_stale_count)
     for g in workspace.list_groups(info):
         files = []
         rpath = g["dir"] / "regions.json"
@@ -65,7 +67,9 @@ def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> d
                 "included": len(inc), "excluded": sorted(set(range(1, n + 1)) - set(all_inc)),
                 "exclude_reason": workspace.file_settings(fd).get("exclude_reason", ""),
                 "extracted": len(done), "erased": (fd / "cleared" / "cleared.pdf").exists(),
-                "composed": (fd / "translated" / "translated.pdf").exists(),
+                "composed": (composed := (fd / "translated" / "translated.pdf").exists()),
+                # 한글을 넣은 뒤 번역·글꼴·크기·글 위치 등이 바뀌어 다시 넣어야 하는 카드 수 (홈 목록에서는 세지 않음)
+                "stale_composed": _stale_count(fd, shared) if composed and with_source_fix else 0,
                 "review_xlsx": _translate_erase.review_xlsx_for(fd),
                 "no_regions": no_regions,
                 "from_images": bool(workspace.file_settings(fd).get("from_images")),
@@ -102,6 +106,16 @@ def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> d
             "review": review,
             "next_step": _next_step(info, groups, review, source_fix),
             "next_key": _next_key(info, groups, review, source_fix)}
+
+
+def _stale_count(fd: Path, shared: list) -> int:
+    """다시 넣을 카드 수. shared: 이 현황에서 처음 구한 공통 도장을 담아 두는 칸 (파일마다 아이콘·글꼴 폴더를 다시 훑지 않게)."""
+    try:
+        if not shared:
+            shared.append(_translate_erase.compose_stamp_shared(fd))
+        return len(_translate_erase.stale_composed_pages(fd, shared[0]))
+    except Exception:  # noqa: BLE001 - 현황 표시는 못 해도 화면은 열린다
+        return 0
 
 
 _TRANSLATED_CACHE: dict = {}
@@ -165,10 +179,11 @@ def _next_key(info, groups: list[dict], review: dict | None = None, source_fix: 
     if info.status in ("glossary_confirmed", "translating"):
         return "translate"
     files = [f for g in groups for f in g["files"]]
-    if review and review.get("must_left") and not all(f["composed"] for f in files):
-        return "check"  # 꼭 고칠 칸이 남았으면 한글 넣기 전에 번역 검수
-    if not all(f["composed"] for f in files):
-        return "compose"
+    composed = all(f["composed"] for f in files)
+    if review and review.get("must_left") and not composed:
+        return "check"  # 꼭 고칠 칸이 남았으면 한글 넣기 전에 번역 검수 (알고도 넣었으면 결과 보기로 넘어간다)
+    if not composed or any(f.get("stale_composed") for f in files):
+        return "compose"  # 아직 안 넣었거나, 넣은 뒤 번역·글꼴 등이 바뀐 카드가 있다
     return "results"
 
 
@@ -194,12 +209,16 @@ def _next_step(info, groups: list[dict], review: dict | None = None, source_fix:
     if info.status in ("glossary_confirmed", "translating"):
         return "번역을 시작하세요"
     files = [f for g in groups for f in g["files"]]
-    if review and review.get("must_left") and not all(f["composed"] for f in files):
-        return (f"번역을 검수하세요 (꼭 고칠 칸 {review['must_left']}개 · "
+    must = (review or {}).get("must_left") or 0
+    if must and not all(f["composed"] for f in files):
+        return (f"번역을 검수하세요 (꼭 고칠 칸 {must}개 · "
                 f"확인 {review.get('checked', 0)}/{review.get('total', 0)})")
     if not all(f["composed"] for f in files):
         return "한글을 넣으세요"
-    return "결과를 확인하세요"
+    stale = sum(f.get("stale_composed") or 0 for f in files)
+    if stale:
+        return f"‘⑥ 한글 넣기’를 다시 하세요: 바뀐 카드 {stale}장"
+    return f"결과를 확인하세요 (꼭 고칠 칸 {must}개 남음)" if must else "결과를 확인하세요"
 
 
 def project_files(project_dir: Path | str) -> dict[str, Path]:

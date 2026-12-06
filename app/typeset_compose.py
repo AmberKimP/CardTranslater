@@ -567,29 +567,7 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
     erased_path = erased_pdf_path(erase_run)
     sha_src_before = sha256_file(src_path)
     sha_erased_before = sha256_file(erased_path)
-    cards = project.samples if cards is None else cards
-    # 결과 보기에서 고친 번역 (검수 엑셀이 그 뒤에 바뀐 칸은 엑셀이 우선)
-    from app import card_edits
-    from app.excel_io import source_of
-    from app.extract import load_extracted
-
-    _ext: dict = {}
-
-    def _src(pno, rname):
-        if "x" not in _ext:
-            _ext["x"] = load_extracted(project.root)
-        return source_of(project, _ext["x"], pno, rname)[0]
-
-    cards, edit_notes = card_edits.apply(project.root, cards, _src)
-    # ②에서 정한 문단 나눔 (문단마다 다른 글꼴 영역): 칸의 번역문 줄 번호로 붙인다 (없으면 기본 규칙)
-    from app.extract import with_paragraph_breaks
-
-    try:
-        if "x" not in _ext:
-            _ext["x"] = load_extracted(project.root)
-        cards = with_paragraph_breaks(cards, _ext["x"])
-    except Exception:  # noqa: BLE001 - 추출 결과를 못 읽으면 기본 규칙
-        pass
+    cards, edit_notes = _prepare_cards(project, cards)
 
     run_dir = Path(run_dir).resolve()
     run_dir.mkdir(parents=True, exist_ok=False)
@@ -599,25 +577,15 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
         with pymupdf.open(src_path) as d:
             pages = parse_page_spec(pages_spec, d.page_count)
     else:
-        run_info = json.loads((erase_run / "run.json").read_text(encoding="utf-8"))
-        pages = list(run_info["pages"])
-
-    metas = {}
-    for pno in pages:
-        f = erase_run / "meta" / f"page-{pno:03d}.json"
-        if not f.exists():
-            raise FileNotFoundError(f"지우기 메타가 없습니다: {f}")
-        metas[pno] = json.loads(f.read_text(encoding="utf-8"))
-    # 영역 전체 배치(줄 모양을 못 쓴 카드)에서 그림을 글자로 재지 않게, 같은 파일 다른 카드의 글자 높이를 함께 넘긴다
-    metas = with_typical({**{int(f.stem.split("-")[1]): json.loads(f.read_text(encoding="utf-8"))
-                             for f in (erase_run / "meta").glob("page-*.json")}, **metas})
-    metas = {p: metas[p] for p in pages}
+        pages = _run_pages(erase_run)
+    metas = _load_metas(erase_run, pages)
 
     from app import parallel
 
     out_pdf = run_dir / out_name
     ensure_not_source(out_pdf, src_path)
-    sigs = _compose_sigs(project_dir, project, pages, metas, cards, sha_src_before, sha_erased_before)
+    sig_pairs = _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src_before, sha_erased_before)
+    sigs = {p: full for p, (full, _) in sig_pairs.items()}
     reuse = _reusable(Path(reuse_dir), out_name, pages, sigs) if reuse_dir else {}
     todo = [p for p in pages if p not in reuse]  # 바뀐 쪽만 새로 넣는다 (F19)
     new_pdf = run_dir / ".new.pdf" if reuse else out_pdf
@@ -649,7 +617,8 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
         by_page.update({p: v["rec"] for p, v in reuse.items()})
     page_recs = [by_page[p] for p in pages]
     for r in page_recs:
-        r["compose_sig"] = sigs[r["page"]]
+        r["compose_sig"] = sigs[r["page"]]  # 예전 쪽을 다시 쓸지 (F19): 앱 버전 포함
+        r["content_sig"] = sig_pairs[r["page"]][1]  # 재료가 바뀌었나 (stale_composed_pages): 앱 버전 뺌
     out = _compose_report(project, src_path, erase_run, erased_path, pages, page_recs, run_dir, out_pdf,
                           translation_source, edit_notes, sha_src_before, sha_erased_before,
                           reused=[p for p in pages if p in reuse], composed=todo)
@@ -661,8 +630,81 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
     return out
 
 
+def _prepare_cards(project, cards: dict | None) -> tuple[dict, list]:
+    """한글 넣기에 쓸 카드: cards(없으면 samples.json)에 결과 보기에서 고친 번역과 ②의 문단 나눔을 붙인다.
+    (cards, 고친 번역 기록). run_compose와 compose_signatures가 같은 재료를 쓰도록 함께 쓴다."""
+    cards = project.samples if cards is None else cards
+    # 결과 보기에서 고친 번역 (검수 엑셀이 그 뒤에 바뀐 칸은 엑셀이 우선)
+    from app import card_edits
+    from app.excel_io import source_of
+    from app.extract import load_extracted
+
+    _ext: dict = {}
+
+    def _src(pno, rname):
+        if "x" not in _ext:
+            _ext["x"] = load_extracted(project.root)
+        return source_of(project, _ext["x"], pno, rname)[0]
+
+    cards, edit_notes = card_edits.apply(project.root, cards, _src)
+    # ②에서 정한 문단 나눔 (문단마다 다른 글꼴 영역): 칸의 번역문 줄 번호로 붙인다 (없으면 기본 규칙)
+    from app.extract import with_paragraph_breaks
+
+    try:
+        if "x" not in _ext:
+            _ext["x"] = load_extracted(project.root)
+        cards = with_paragraph_breaks(cards, _ext["x"])
+    except Exception:  # noqa: BLE001 - 추출 결과를 못 읽으면 기본 규칙
+        pass
+    return cards, edit_notes
+
+
+def _run_pages(erase_run: Path) -> list[int]:
+    """지우기 결과(run.json)에 든 쪽."""
+    return list(json.loads((Path(erase_run) / "run.json").read_text(encoding="utf-8"))["pages"])
+
+
+def _load_metas(erase_run: Path, pages: list[int]) -> dict:
+    """pages의 지우기 메타 {쪽: meta} (같은 파일 다른 카드의 글자 높이를 함께 담는다). 메타가 없으면 FileNotFoundError."""
+    erase_run = Path(erase_run)
+    metas = {}
+    for pno in pages:
+        f = erase_run / "meta" / f"page-{pno:03d}.json"
+        if not f.exists():
+            raise FileNotFoundError(f"지우기 메타가 없습니다: {f}")
+        metas[pno] = json.loads(f.read_text(encoding="utf-8"))
+    # 영역 전체 배치(줄 모양을 못 쓴 카드)에서 그림을 글자로 재지 않게, 같은 파일 다른 카드의 글자 높이를 함께 넘긴다
+    metas = with_typical({**{int(f.stem.split("-")[1]): json.loads(f.read_text(encoding="utf-8"))
+                             for f in (erase_run / "meta").glob("page-*.json")}, **metas})
+    metas = {p: metas[p] for p in pages}
+    return metas
+
+
+def compose_signatures(project_dir: Path | str, erase_run: Path | str, cards: dict | None = None,
+                       pages: list[int] | None = None) -> dict[int, str]:
+    """한글을 넣지 않고 쪽마다 넣을 재료의 지문(앱 버전을 뺀 content_sig)만 구한다 {쪽: sha1}. run_compose가 같은
+    재료로 report의 pages_detail[].content_sig에 적는 값과 같다. pages가 없으면 지우기 결과(run.json)의 쪽 전부."""
+    project = load_project(Path(project_dir))
+    erase_run = Path(erase_run).resolve()
+    erased_path = erased_pdf_path(erase_run)
+    cards, _ = _prepare_cards(project, cards)
+    pages = _run_pages(erase_run) if pages is None else list(pages)
+    metas = _load_metas(erase_run, pages)
+    pairs = _compose_sig_pairs(project.root, project, pages, metas, cards, sha256_file(project.source_pdf),
+                               sha256_file(erased_path))
+    return {p: content for p, (_, content) in pairs.items()}
+
+
 def _compose_sigs(project_dir, project, pages, metas, cards, sha_src, sha_erased) -> dict[int, str]:
-    """쪽마다 결과를 정하는 재료 전부의 지문 {쪽: sha1}. 같으면 예전에 넣은 쪽을 그대로 쓴다 (F19).
+    """쪽마다 결과를 정하는 재료 전부(앱 버전 포함)의 지문 {쪽: sha1} (_compose_sig_pairs의 앞 값)."""
+    return {p: full for p, (full, _) in
+            _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src, sha_erased).items()}
+
+
+def _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src, sha_erased) -> dict[int, tuple[str, str]]:
+    """{쪽: (compose_sig, content_sig)}. compose_sig는 앱 버전까지 넣은 지문으로, 같으면 예전에 넣은 쪽을 그대로 쓴다
+    (F19: 새 버전은 그리는 방식이 바뀌었을 수 있다). content_sig는 앱 버전만 뺀 같은 지문으로, 사람이 바꾼 재료가 있어
+    다시 넣어야 하는지 볼 때 쓴다 (앱을 올렸다고 ‘바뀐 카드’로 보이지 않게).
     재료: 번역(고친 번역 반영), 지운 쪽 메타, 영역 서식·지우기 설정, 아이콘 설정·아이콘 그림 파일, 고른 글꼴·크기·정렬,
     쓰는 글꼴 파일(주·굵게·대체·이웃 굵기의 경로·크기·수정 시각),
     원본·지운 PDF 해시, 앱 버전."""
@@ -716,7 +758,9 @@ def _compose_sigs(project_dir, project, pages, metas, cards, sha_src, sha_erased
                 "aligns": font_plan.aligns_for_page(font_data, pno),
                 "offsets": text_offsets_for_page(project_dir, pno)}
         text = json.dumps(blob, ensure_ascii=False, sort_keys=True, default=str)
-        out[pno] = hashlib.sha1(text.encode("utf-8")).hexdigest()
+        blob.pop("version")
+        content = json.dumps(blob, ensure_ascii=False, sort_keys=True, default=str)
+        out[pno] = (hashlib.sha1(text.encode("utf-8")).hexdigest(), hashlib.sha1(content.encode("utf-8")).hexdigest())
     return out
 
 

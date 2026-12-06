@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import service
-from app.qt.step_common import KEEP_LABEL, KEEP_UNDO_LABEL
+from app.qt.step_common import KEEP_LABEL, KEEP_UNDO_LABEL, ask_save_discard
 from app.qt import bg_erase, worker
 from app.qt.dialogs import (
     allow_maximize,
@@ -542,21 +542,32 @@ class ResultViewer(QDialog):
             pm = pm.scaled(room, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         self.image.setPixmap(pm)  # 원본보다 크게 키우지 않는다
 
-    def _leave_ok(self) -> bool:
-        """저장하지 않은 고침이 있으면 버리고 넘어갈지 묻는다. 아니요면 고르던 칸으로 돌아간다."""
+    def _leave_ok(self, closing: bool = False) -> bool:
+        """저장하지 않은 고침이 있으면 저장 / 버리기 / 취소를 묻는다 (기본 = 저장). 넘어가도 되면 True.
+        저장은 다시 넣기가 뒤에서 도는 동안 끝나지 않으므로 칸을 옮길 때는 그 칸에 머물고, 닫을 때는 다시 넣기가
+        끝나면 닫는다 (실패하면 열어 둔다)."""
         if not self._dirty():
             return True
-        r = QMessageBox.question(self, "저장하지 않은 고침", "이 칸에서 고친 번역·글꼴·지우기 방식을 저장하지 않았습니다.\n"
-                                 "저장하지 않고 다른 칸으로 넘어갈까요?")
-        if r == QMessageBox.StandardButton.Yes:
+        r = ask_save_discard(self, "저장하지 않은 고침", "이 칸에서 고친 번역·글꼴·지우기 방식을 저장하지 않았습니다.")
+        if r == "discard":
             self._edit = None
             return True
+        if r == "save":
+            self.save_edit(close_after=closing)  # 저장은 바로 하고 다시 넣기는 뒤에서 돈다. 실패하면 _edit이 남는다
         pr, rr = self._sel
         for w, row in ((self.pages, pr), (self.regions, rr)):
             w.blockSignals(True)
             w.setCurrentRow(row)
             w.blockSignals(False)
         return False
+
+    def done(self, r):  # noqa: D102 - QDialog
+        """닫기·Esc·X: 저장 안 한 고침이 있으면 묻는다 (저장 / 버리기 / 취소). 닫을 때 타이머를 멈춘다."""
+        if not self._leave_ok(closing=True):
+            return
+        for t in (self._offset_timer, self._para_timer):
+            t.stop()
+        super().done(r)
 
     def _show_page(self):
         if not self._leave_ok():
@@ -878,7 +889,7 @@ class ResultViewer(QDialog):
             return
         self.pages.setCurrentRow(j)
 
-    def save_edit(self, advance: bool = False):
+    def save_edit(self, advance: bool = False, close_after: bool = False):
         """고친 번역·글꼴·지우기 방식을 저장하고 이 파일에 다시 넣는다 (지우기 방식을 바꿨을 때만 다시 지운다).
         advance(Ctrl+Enter): 다시 넣기가 끝나면 다음 문제 쪽으로 간다 (단추 ‘저장하고 다시 넣기’는 그 쪽에 머문다)."""
         advance = advance is True  # 단추의 clicked(checked) 값이 들어와도 머문다
@@ -924,6 +935,8 @@ class ResultViewer(QDialog):
                 self.regions.setCurrentRow(names.index(region) + 1)
             if advance and res.state == "done":
                 self._advance_to_next_problem(page)
+            if close_after and res.state == "done":
+                self.accept()  # 취소·실패면 이 줄에 오지 않거나 열어 둔다
 
         job = worker.Job(service.redo_file if erase_changed else service.recompose_file, fd)
         bg_erase.run_exclusive(self, "다시 지우고 한글 넣기" if erase_changed else "한글 다시 넣기", job, done,

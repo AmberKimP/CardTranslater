@@ -450,17 +450,40 @@ def export_game(game: str, entries: list[dict], out_path: Path, keep: dict | Non
     return out_path
 
 
-def game_files(xlsx_path: Path) -> list | None:
-    """게임 검수 엑셀이면 파일 목록 [{"시트", "프로젝트", "그룹", "원본 파일", "원본 sha256", "쪽"}], 아니면 None."""
+_SHEET_VALUES: dict = {}  # {(경로, 크기, 수정 시각): {시트: [행 값 튜플]}} (최근 몇 개만)
+_SHEET_VALUES_KEEP = 4
+
+
+def sheet_values(xlsx_path: Path) -> dict[str, list[tuple]]:
+    """엑셀의 시트별 셀 값 {시트 이름: [행 튜플, ...]} (값만, 읽기 전용으로 열고 바로 닫는다).
+    같은 파일(경로·크기·수정 시각이 같음)은 다시 읽지 않는다: 게임 검수 엑셀 하나를 파일마다 읽을 때 한 번만 연다.
+    돌려준 값은 고치지 않는다 (여럿이 함께 쓴다)."""
     from openpyxl import load_workbook
 
+    st = Path(xlsx_path).stat()
+    key = (str(Path(xlsx_path).resolve()), st.st_size, st.st_mtime_ns)
+    hit = _SHEET_VALUES.get(key)
+    if hit is not None:
+        return hit
     wb = load_workbook(xlsx_path, read_only=True, data_only=True)
     try:
-        if INFO not in wb.sheetnames:
-            return None
-        rows = list(wb[INFO].iter_rows(values_only=True))
+        out = {name: [tuple(r) for r in wb[name].iter_rows(values_only=True)] for name in wb.sheetnames}
     finally:
-        wb.close()
+        wb.close()  # 읽기 전용은 파일을 잡고 있으므로 꼭 닫는다 (Windows에서 엑셀 저장이 막힘)
+    for k in [k for k in _SHEET_VALUES if k[0] == key[0]]:  # 같은 파일의 예전 값
+        del _SHEET_VALUES[k]
+    while len(_SHEET_VALUES) >= _SHEET_VALUES_KEEP:  # 가장 먼저 넣은 것부터
+        del _SHEET_VALUES[next(iter(_SHEET_VALUES))]
+    _SHEET_VALUES[key] = out
+    return out
+
+
+def game_files(xlsx_path: Path) -> list | None:
+    """게임 검수 엑셀이면 파일 목록 [{"시트", "프로젝트", "그룹", "원본 파일", "원본 sha256", "쪽"}], 아니면 None."""
+    sheets = sheet_values(xlsx_path)
+    if INFO not in sheets:
+        return None
+    rows = sheets[INFO]
     meta = {str(r[0]): r[1] for r in rows if r and r[0] and len(r) > 1}
     if meta.get("종류") != GAME_KIND:
         return None
@@ -479,13 +502,11 @@ class ImportResult:
 
 
 def import_translation(project: Project, xlsx_path: Path) -> ImportResult:
-    from openpyxl import load_workbook
-
     from app.workspace import project_of
 
     res = ImportResult(cards={})
     files = game_files(xlsx_path)
-    wb = load_workbook(xlsx_path, data_only=True)
+    sheets = sheet_values(xlsx_path)  # 값만 읽기 전용으로 (같은 엑셀은 한 번만 연다)
     if files is not None:  # 게임 검수 엑셀: 이 파일의 그룹 시트에서 이 파일의 행만
         pinfo = project_of(project.root)
         from app.workspace import group_names
@@ -499,26 +520,26 @@ def import_translation(project: Project, xlsx_path: Path) -> ImportResult:
             return res
         if info.get("원본 sha256") and info["원본 sha256"] != sha256_file(project.source_pdf):
             res.blocking.append("엑셀을 내보낸 뒤 원본 PDF가 바뀌었습니다")
-        if info["시트"] not in wb.sheetnames:
+        if info["시트"] not in sheets:
             res.blocking.append(f"시트가 없습니다: {info['시트']}")
         if res.blocking:
             return res
-        ws = wb[info["시트"]]
+        rows = sheets[info["시트"]]
         only_pdf = True
     else:
-        if SHEET not in wb.sheetnames or INFO not in wb.sheetnames:
+        if SHEET not in sheets or INFO not in sheets:
             res.blocking.append(f"`{SHEET}`·`{INFO}` 시트가 없습니다. 이 앱이 내보낸 엑셀인지 확인하세요")
             return res
-        info = {str(r[0].value): r[1].value for r in wb[INFO].iter_rows(min_row=1) if r[0].value}
+        info = {str(r[0]): (r[1] if len(r) > 1 else None) for r in sheets[INFO] if r and r[0]}
         if info.get("프로젝트") != project.root.name:
             res.blocking.append(f"다른 프로젝트의 엑셀입니다 (엑셀: {info.get('프로젝트')}, 지금: {project.root.name})")
         if info.get("원본 sha256") and info.get("원본 sha256") != sha256_file(project.source_pdf):
             res.blocking.append("엑셀을 내보낸 뒤 원본 PDF가 바뀌었습니다")
         if res.blocking:
             return res
-        ws = wb[SHEET]
+        rows = sheets[SHEET]
         only_pdf = False
-    head = [c.value for c in ws[1]]
+    head = list(rows[0]) if rows else []
     missing_cols = [h for h in ("key", "원문", "번역", "글자 크기") if h not in head]
     if missing_cols:
         res.blocking.append(f"열이 없습니다: {', '.join(missing_cols)}")
@@ -532,7 +553,10 @@ def import_translation(project: Project, xlsx_path: Path) -> ImportResult:
     exported_pages = [int(p) for p in str(info.get("쪽") or "").split(",") if p.strip()]
     expected = {make_key(pdf, p, r) for p in exported_pages for r in kinds}
     seen: set[str] = set()
-    for r in ws.iter_rows(min_row=2, values_only=True):
+    width = len(head)
+    for r in rows[1:]:
+        if len(r) < width:  # 읽기 전용은 끝의 빈 칸을 줄일 수 있다
+            r = tuple(r) + (None,) * (width - len(r))
         key = r[ix["key"]]
         if not key:
             continue

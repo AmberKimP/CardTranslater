@@ -1161,11 +1161,22 @@ class SourceCheckDialog(QDialog):
         self._running = True
         eng = self.engine or service.get_settings().engine
         job = worker.Job(service.reread_cells, batch, engine=eng)
+        self._reread_job = job
         job.signals.progress.connect(lambda ev, s=self: s._guard(lambda: s._reread_progress(ev, len(batch))))
         job.signals.done.connect(lambda r, s=self, b=batch: s._guard(lambda: s._reread_done(r, b)))
         job.signals.failed.connect(lambda m, s=self, b=batch: s._guard(lambda: s._reread_failed(m, b)))
         job.signals.cancelled.connect(lambda s=self, b=batch: s._guard(lambda: s._reread_finish(b)))
         worker.start(job)
+
+    def cancel_reread(self) -> None:
+        """뒤에서 다시 읽기를 멈춘다 (앱을 닫을 때 ‘멈추고 닫기’). 줄에 선 것은 버리고, 읽는 중인 것은 다음 칸에서 멈춘다.
+        읽은 칸은 이미 저장돼 있고 남은 칸은 ‘확인 필요’로 남아 다시 읽을 수 있다."""
+        for c in self._queue:
+            self.reading.discard(_nk((c["file_dir"], c["page"], c["region"])))
+        self._queue = []
+        job = getattr(self, "_reread_job", None)
+        if job is not None and self._running:
+            job.cancel()
 
     def _reread_progress(self, ev, total: int):
         if self._closed:
@@ -1194,6 +1205,10 @@ class SourceCheckDialog(QDialog):
 
     def _reread_done(self, r: dict, batch: list[dict]):
         self._reread_finish(batch)
+        from PySide6.QtWidgets import QApplication
+
+        if any(getattr(w, "_stopping", False) for w in QApplication.topLevelWidgets()):
+            return  # 앱을 멈추고 닫는 중: 문제 창을 띄우면 닫기가 그 창에서 멈춘다
         if r.get("state") != "done" or r.get("failed"):
             self._problem_box("아이콘이 바뀐 영역을 다 읽지 못했습니다", r.get("reason") or "",
                               f"{r.get('done', 0)}영역을 다시 읽었습니다. 남은 영역은 목록에서 ‘볼 것’으로 보입니다 "

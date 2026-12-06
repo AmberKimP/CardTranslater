@@ -104,6 +104,11 @@ def _describe(args, kwargs) -> str:
 _running: set[Job] = set()  # 끝나기 전에 가비지 컬렉션되지 않게
 
 
+def running_count() -> int:
+    """지금 작업 스레드에서 도는(또는 줄 선) 작업 수."""
+    return len(_running)
+
+
 def start(job: Job) -> Job:
     _running.add(job)
     for sig in (job.signals.done, job.signals.failed, job.signals.cancelled):

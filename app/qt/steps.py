@@ -32,6 +32,8 @@ class StepActions:
     def __init__(self, page):
         self.page = page
         self.resume_timer: QTimer | None = None
+        self.resume_pdir: Path | None = None  # 자동 이어 하기를 예약한 프로젝트
+        self.resume_when = ""  # 예약 시각 글 (YYYY-MM-DD HH:MM:SS)
         self.extract_engine: str | None = None  # 마지막 ① 글자 추출에서 고른 로그인 방식
 
     @property
@@ -60,6 +62,22 @@ class StepActions:
             return old is not None and bool(old.reading)
         except RuntimeError:  # 지워진 창
             return False
+
+    def reread_count(self) -> int:
+        """② 원문 확인이 뒤에서 다시 읽는 영역 수 (없으면 0)."""
+        old = getattr(self, "_sc_dlg", None)
+        try:
+            return len(old.reading) if old is not None else 0
+        except RuntimeError:  # 지워진 창
+            return 0
+
+    def cancel_reread(self) -> None:
+        old = getattr(self, "_sc_dlg", None)
+        try:
+            if old is not None:
+                old.cancel_reread()
+        except RuntimeError:  # 지워진 창
+            pass
 
     def _may_auto_open(self, key: str, pdir: Path | None) -> bool:
         """다음 창을 자동으로 열어도 되나: 그 단계의 설정이 켜져 있고, 같은 프로젝트이고, 한도 자동 이어 하기를 기다리는
@@ -137,15 +155,67 @@ class StepActions:
                                lambda r: self._extract_done(r, (files, mode, engine), pdir),
                                _fail_as(self.page, "글자 추출을 끝내지 못했습니다"))
 
+    def _sync_resume_indicator(self) -> None:
+        """예약이 있는 동안 창 아래 상태 줄에 늘 보이는 ‘자동 이어 하기 예약 HH:MM [예약 취소]’ (알림 줄이 바뀌어도 남는다)."""
+        win = getattr(self.page, "win", None)
+        fn = getattr(win, "show_resume_indicator", None)
+        if fn is not None:
+            fn(f"자동 이어 하기 예약 {self.resume_when[11:16]}" if self.resume_pdir is not None else "", self.cancel_resume)
+
+    def _schedule_resume(self, when: str, ms: int, args, pdir: Path | None = None) -> None:
+        """한도로 멈춘 추출을 when(시각 글) 뒤에 자동으로 이어 하도록 예약한다. 예약한 프로젝트(pdir: 추출을 시작한 곳)를 기억한다."""
+        self.cancel_resume(notify=False)
+        self.resume_pdir = Path(pdir if pdir is not None else self.pdir)
+        self.resume_when = when
+        self.resume_timer = QTimer(self.page)
+        self.resume_timer.setSingleShot(True)
+        self.resume_timer.timeout.connect(lambda: self._resume_extract(args))
+        self.resume_timer.start(ms)
+        self._note(f"추출을 {when} 이후 자동으로 이어 합니다 (앱을 끄면 예약은 사라집니다). 그 사이 열어 둔 창이 있으면 "
+                   "닫을 때까지 미룹니다", "예약 취소", self.cancel_resume)
+        self._sync_resume_indicator()
+
+    def cancel_resume(self, notify: bool = True) -> None:
+        """예약한 자동 이어 하기를 멈춘다 (예약 취소 단추 · 프로젝트를 바꾸거나 홈으로 갈 때)."""
+        t = self.resume_timer
+        self.resume_timer = None
+        was = self.resume_pdir is not None
+        self.resume_pdir = None
+        self._sync_resume_indicator()
+        if t is not None:
+            try:
+                t.stop()
+                t.deleteLater()
+            except RuntimeError:  # 지워진 화면
+                pass
+        if notify and was:
+            msg = "자동으로 이어 하기 예약을 취소했습니다. ‘① 글자 추출’을 누르면 남은 카드부터 이어서 읽습니다"
+            win = getattr(self.page, "win", None)
+            if getattr(self.page, "project_dir", None) is None and win is not None:
+                win.statusBar().showMessage(msg)  # 홈: 알림 줄이 안 보인다
+            else:
+                self._note(msg)
+
     def _resume_extract(self, args):
         """한도로 멈춘 추출을 자동으로 이어 한다. 원문 확인 같은 창이 열려 있으면 닫힐 때까지 미룬다: 그 창에서 고치는
-        쪽을 추출(두 번째 확인)이 함께 쓰지 않게, 그리고 열린 창 뒤에서 진행률 창이 뜨지 않게."""
+        쪽을 추출(두 번째 확인)이 함께 쓰지 않게, 그리고 열린 창 뒤에서 진행률 창이 뜨지 않게.
+        예약한 프로젝트가 지금 열려 있지 않으면 하지 않는다."""
         from PySide6.QtWidgets import QApplication
 
+        try:
+            cur = self.pdir
+        except RuntimeError:  # 지워진 화면
+            return
+        if self.resume_pdir is None or cur is None or Path(cur) != self.resume_pdir:
+            self.cancel_resume()
+            return
         if QApplication.activeModalWidget() is not None:
             self.resume_timer.start(30_000)
-            self._note("열린 창을 닫으면 추출을 자동으로 이어 합니다")
+            self._note("열린 창을 닫으면 추출을 자동으로 이어 합니다", "예약 취소", self.cancel_resume)
             return
+        self.resume_timer = None
+        self.resume_pdir = None
+        self._sync_resume_indicator()
         self._run_extract(*args)
 
     def _extract_done(self, r, args, pdir: Path | None = None):
@@ -186,11 +256,7 @@ class StepActions:
             if _ask_list(self.page, "추출 멈춤", f"{r.reason}", lines,
                          f"{r.retry_after} 이후 이어 할 수 있습니다. 앱을 켜 둔 채 그때 자동으로 이어 할까요?"):
                 ms = max(0, int((when - _dt.datetime.now()).total_seconds() * 1000)) + 60_000
-                self.resume_timer = QTimer(self.page)
-                self.resume_timer.setSingleShot(True)
-                self.resume_timer.timeout.connect(lambda: self._resume_extract(args))
-                self.resume_timer.start(ms)
-                self._note(f"추출을 {r.retry_after} 이후 자동으로 이어 합니다. 그 사이 열어 둔 창이 있으면 닫을 때까지 미룹니다")
+                self._schedule_resume(r.retry_after, ms, args, pdir)
             return
         if r.state == "cancelled":
             QMessageBox.information(self.page, "글자 추출을 멈췄습니다",

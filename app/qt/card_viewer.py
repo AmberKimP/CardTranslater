@@ -1492,7 +1492,8 @@ class CardViewer(CardFillMixin, QDialog):
         return r == 1
 
     def done(self, r):  # noqa: D102 - QDialog
-        if self._rereading:
+        if self._rereading:  # 읽은 결과를 이 칸에 넣는 중: 닫으면 결과가 갈 곳이 없다 → 닫지 않고 알린다
+            self._flash("다시 읽는 중입니다 — 끝나면 닫을 수 있습니다", "warn")
             return
         if self._leave_ok():
             super().done(r)
