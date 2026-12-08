@@ -71,6 +71,35 @@ def save_auto_open(values: dict[str, bool]) -> Path:
     return settings.save(s)
 
 
+# 파일 넣기에서 이보다 낮은 해상도 파일이 있으면 키우기를 켤지 묻는다
+from app.upscale import ASK_BELOW_DPI as UPSCALE_ASK_BELOW_DPI  # noqa: E402
+
+
+def save_upscale(enabled: bool, method: str = "lanczos", descreen: bool = True) -> Path:
+    """한글 넣기 전 해상도 키우기 설정 (app.upscale). 모르는 방법이면 ValueError."""
+    from app import settings, upscale
+
+    if method not in upscale.METHODS:
+        raise ValueError(f"모르는 키우기 방법: {method}")
+    s = settings.load()
+    s.upscale_on, s.upscale_method, s.upscale_descreen = bool(enabled), method, bool(descreen)
+    return settings.save(s)
+
+
+def upscale_methods() -> dict[str, str]:
+    """키우기 방법 -> 화면에 보일 이름 (설정 창의 고르기 상자)."""
+    from app import upscale
+
+    return dict(upscale.METHOD_LABELS)
+
+
+def upscale_model_available() -> bool:
+    """waifu2x 모델 파일이 있나 (없으면 설정 창에서 waifu2x를 고를 수 없다)."""
+    from app import upscale
+
+    return upscale.model_available()
+
+
 def done_sound_file() -> Path | None:
     """작업이 끝날 때 낼 소리 파일. 꺼 두었으면 None. 고른 파일이 없으면 Windows 기본 알림 소리."""
     s = get_settings()
@@ -109,6 +138,10 @@ __all__ = [
     "AUTO_OPEN_KEYS",
     "auto_open_enabled",
     "save_auto_open",
+    "save_upscale",
+    "upscale_methods",
+    "upscale_model_available",
+    "UPSCALE_ASK_BELOW_DPI",
     "done_sound_file",
     "default_done_sound",
     "data_dir",

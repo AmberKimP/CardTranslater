@@ -48,3 +48,6 @@ games/
 
 # Send-Continue.ps1 실행 기록
 Send-Continue.log
+
+# waifu2x model binaries (download with scripts/fetch_models.py; LICENSE.txt is committed)
+models/**/*.onnx

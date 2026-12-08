@@ -730,14 +730,15 @@ def _tree_stat(d: Path):
 
 def compose_stamp_shared(file_dir: Path | str) -> tuple:
     """stale_composed_pages 도장 중 여러 파일이 함께 쓰는 부분: 게임 아이콘 폴더, 프로그램 글꼴 폴더(fonts/), 내려받은
-    글꼴 묶음 폴더 (빠진 글꼴을 깔면 바뀐다). 현황 한 번에 한 번만 구한다."""
-    from app import font_files, icons
+    글꼴 묶음 폴더 (빠진 글꼴을 깔면 바뀐다), 해상도 키우기 설정 (설정 창에서 바꾸면 다시 센다). 현황 한 번에 한 번만 구한다."""
+    from app import font_files, icons, upscale
 
     info = workspace.project_of(Path(file_dir))
     trees = [font_files.bundled_dir(), font_files.pack_dir()]
     if info is not None:
         trees.append(icons.icons_dir(info))
-    return tuple((str(d), _tree_stat(d)) for d in trees)
+    up = upscale.current_config()
+    return tuple((str(d), _tree_stat(d)) for d in trees) + (("upscale", tuple(sorted((up or {}).items()))),)
 
 
 def _stale_composed_stamp(fd: Path) -> tuple:

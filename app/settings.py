@@ -33,6 +33,10 @@ class Settings:
     auto_open_regions: bool = True  # 파일 넣기 끝 → 영역 지정
     auto_open_fonts: bool = True  # ⑤ 검수 끝 → ⑥ 한글 글꼴·한글 넣기
     auto_open_results: bool = True  # ⑥ 한글 넣기 끝 → 결과 보기
+    # 한글 넣기 전 해상도 키우기 (app.upscale): 지운 카드의 배경 그림이 300dpi보다 낮으면 키운다 (기본 끔)
+    upscale_on: bool = False
+    upscale_method: str = "lanczos"  # lanczos | waifu2x
+    upscale_descreen: bool = True  # 키우기 전에 인쇄 망점 줄이기
 
 
 def settings_path() -> Path:

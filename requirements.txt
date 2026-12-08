@@ -9,5 +9,6 @@ openpyxl==3.1.5
 anthropic==2.4.0
 PySide6==6.12.0
 psutil==7.2.2
+onnxruntime==1.31.1  # 한글 넣기 전 해상도 키우기의 waifu2x (app/upscale.py)
 # exe 빌드에만 (packaging/build.py)
 pyinstaller==6.22.3

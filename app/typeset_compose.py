@@ -584,7 +584,11 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
 
     out_pdf = run_dir / out_name
     ensure_not_source(out_pdf, src_path)
-    sig_pairs = _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src_before, sha_erased_before)
+    from app import upscale
+
+    up_cfg = upscale.current_config()  # 한글 넣기 전 해상도 키우기 (끔이면 None): 쪽마다 낮은 해상도일 때만 쓴다
+    sig_pairs = _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src_before, sha_erased_before,
+                                   up_cfg)
     sigs = {p: full for p, (full, _) in sig_pairs.items()}
     reuse = _reusable(Path(reuse_dir), out_name, pages, sigs) if reuse_dir else {}
     todo = [p for p in pages if p not in reuse]  # 바뀐 쪽만 새로 넣는다 (F19)
@@ -599,7 +603,7 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
         er_doc = pymupdf.open(stream=erased_path.read_bytes(), filetype="pdf")
         try:
             return _compose_chunk(project_dir, project, src_doc, er_doc, todo, metas, cards, run_dir, new_pdf,
-                                  _p, cancel)
+                                  _p, cancel, up_cfg)
         finally:  # 취소·오류 때도 닫는다
             src_doc.close()
             er_doc.close()
@@ -609,7 +613,8 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
         new_recs = serial()
     else:  # 작업 프로세스를 못 띄웠거나 합친 결과가 다르면 한 프로세스로 (결과는 같다)
         new_recs = parallel.run_or_fallback(
-            lambda: _compose_parallel(project_dir, erase_run, todo, metas, cards, run_dir, new_pdf, w, _p, cancel),
+            lambda: _compose_parallel(project_dir, erase_run, todo, metas, cards, run_dir, new_pdf, w, _p, cancel,
+                                      up_cfg),
             serial, run_dir)
     by_page = {r["page"]: r for r in new_recs}
     if reuse:
@@ -690,27 +695,30 @@ def compose_signatures(project_dir: Path | str, erase_run: Path | str, cards: di
     cards, _ = _prepare_cards(project, cards)
     pages = _run_pages(erase_run) if pages is None else list(pages)
     metas = _load_metas(erase_run, pages)
+    from app import upscale
+
     pairs = _compose_sig_pairs(project.root, project, pages, metas, cards, sha256_file(project.source_pdf),
-                               sha256_file(erased_path))
+                               sha256_file(erased_path), upscale.current_config())
     return {p: content for p, (_, content) in pairs.items()}
 
 
-def _compose_sigs(project_dir, project, pages, metas, cards, sha_src, sha_erased) -> dict[int, str]:
+def _compose_sigs(project_dir, project, pages, metas, cards, sha_src, sha_erased, up_cfg=None) -> dict[int, str]:
     """쪽마다 결과를 정하는 재료 전부(앱 버전 포함)의 지문 {쪽: sha1} (_compose_sig_pairs의 앞 값)."""
     return {p: full for p, (full, _) in
-            _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src, sha_erased).items()}
+            _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src, sha_erased, up_cfg).items()}
 
 
-def _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src, sha_erased) -> dict[int, tuple[str, str]]:
+def _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src, sha_erased,
+                       up_cfg: dict | None = None) -> dict[int, tuple[str, str]]:
     """{쪽: (compose_sig, content_sig)}. compose_sig는 앱 버전까지 넣은 지문으로, 같으면 예전에 넣은 쪽을 그대로 쓴다
     (F19: 새 버전은 그리는 방식이 바뀌었을 수 있다). content_sig는 앱 버전만 뺀 같은 지문으로, 사람이 바꾼 재료가 있어
     다시 넣어야 하는지 볼 때 쓴다 (앱을 올렸다고 ‘바뀐 카드’로 보이지 않게).
     재료: 번역(고친 번역 반영), 지운 쪽 메타, 영역 서식·지우기 설정, 아이콘 설정·아이콘 그림 파일, 고른 글꼴·크기·정렬,
     쓰는 글꼴 파일(주·굵게·대체·이웃 굵기의 경로·크기·수정 시각),
-    원본·지운 PDF 해시, 앱 버전."""
+    원본·지운 PDF 해시, 해상도 키우기 설정(그 쪽을 키울 때만: 높은 해상도 쪽은 설정을 바꿔도 그대로), 앱 버전."""
     import hashlib
 
-    from app import font_plan
+    from app import font_plan, upscale
     from app.version import VERSION
 
     icon_style = icon_style_for(project_dir)
@@ -757,6 +765,9 @@ def _compose_sig_pairs(project_dir, project, pages, metas, cards, sha_src, sha_e
                 "sizes": font_plan.size_scales_for_page(font_data, pno),
                 "aligns": font_plan.aligns_for_page(font_data, pno),
                 "offsets": text_offsets_for_page(project_dir, pno)}
+        page_up = upscale.config_for_page(up_cfg, metas[pno])
+        if page_up:  # 끈 쪽은 열쇠를 넣지 않는다 (키우기를 넣기 전에 넣은 결과의 지문이 그대로 맞게)
+            blob["upscale"] = page_up
         text = json.dumps(blob, ensure_ascii=False, sort_keys=True, default=str)
         blob.pop("version")
         content = json.dumps(blob, ensure_ascii=False, sort_keys=True, default=str)
@@ -821,14 +832,16 @@ def _assemble_reused(pages, reuse, todo, new_pdf, out_pdf, reuse_dir, run_dir) -
             shutil.copy2(f, cdir / f.name)
 
 
-def _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, run_dir, out_pdf, _p, cancel) -> list:
-    """pages에 한글을 넣어 out_pdf에 저장하고 쪽 PNG·비교 이미지(run_dir/compare)를 만든다. 쪽별 기록."""
+def _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, run_dir, out_pdf, _p, cancel,
+                   up_cfg: dict | None = None) -> list:
+    """pages에 한글을 넣어 out_pdf에 저장하고 쪽 PNG·비교 이미지(run_dir/compare)를 만든다. 쪽별 기록.
+    up_cfg: 해상도 키우기 설정 (app.upscale, None이면 키우지 않음). 낮은 해상도 쪽만 글자를 넣기 전에 배경을 키운다."""
     styles = {r.name: r.style for r in project.template.regions}
     icon_style = icon_style_for(project_dir)  # 게임 아이콘 사전 (영역 서식에 따로 적은 값이 우선)
     if icon_style:
         styles = {n: {**icon_style, **(s or {})} for n, s in styles.items()}
     region_erase = {r.name: r.erase for r in project.template.regions}
-    from app import font_plan
+    from app import font_plan, upscale
 
     font_data = font_plan.load(project_dir)  # 한글 넣기 전에 고른 글꼴 (영역 기본 + 카드별)
 
@@ -845,6 +858,12 @@ def _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, r
         t_page = time.monotonic()
         from app.applog import context
 
+        up_rec = None
+        page_up = upscale.config_for_page(up_cfg, metas[pno])
+        if page_up:  # 지운 쪽 사본의 배경 그림을 키운 뒤 글자를 넣는다 (쪽 크기·자리는 그대로)
+            _p("compose", i, len(pages), f"{pno}쪽 해상도 키우는 중", pno)
+            with context(쪽=pno):
+                up_rec = upscale.upscale_page(out_doc[i], metas[pno], page_up, cancel=cancel)
         with context(쪽=pno):
             rec = compose_page(out_doc[i], src_doc[pno - 1], metas[pno], cards.get(pno), ROOT, styles, region_erase,
                                font_plan.overrides_for_page(font_data, pno),
@@ -861,6 +880,8 @@ def _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, r
             if r_.get("font_missing") and STATUS_FONT_MISSING not in (r_.get("status") or []):
                 r_["status"] = list(r_.get("status") or []) + [STATUS_FONT_MISSING]
         page_recs.append({"page": pno, "regions": rec, "timing": {"compose_s": round(time.monotonic() - t_page, 3)}})
+        if up_rec is not None:
+            page_recs[-1]["upscale"] = up_rec
 
     finalize(out_doc)
     out_doc.save(out_pdf, garbage=3, deflate=True)
@@ -899,7 +920,7 @@ def _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, r
 
 
 def _compose_part(pages: list[int], k: int, project_dir: str, erase_run: str, metas: dict, cards: dict,
-                  run_dir: str) -> list:
+                  run_dir: str, up_cfg: dict | None = None) -> list:
     """(작업 프로세스) 이어진 쪽 묶음 하나에 한글을 넣어 run_dir/.part-k.pdf에 쓴다 (PNG·비교 이미지는 run_dir에 바로).
     metas·cards는 이 묶음의 쪽 것만. 화면에서 취소하면 다음 쪽에서 멈춘다."""
     from app.parallel import tick_progress, worker_cancel
@@ -913,13 +934,14 @@ def _compose_part(pages: list[int], k: int, project_dir: str, erase_run: str, me
         return _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, Path(run_dir),
                               Path(run_dir) / f".part-{k:03d}.pdf",
                               lambda stage, d, t, msg, page=None: tick(ProgressEvent(stage, d, t, msg, page)),
-                              worker_cancel())
+                              worker_cancel(), up_cfg)
     finally:
         src_doc.close()
         er_doc.close()
 
 
-def _compose_parallel(project_dir, erase_run, pages, metas, cards, run_dir, out_pdf, workers, _p, cancel) -> list:
+def _compose_parallel(project_dir, erase_run, pages, metas, cards, run_dir, out_pdf, workers, _p, cancel,
+                      up_cfg: dict | None = None) -> list:
     """쪽을 묶음으로 나눠 여러 프로세스로 한글을 넣고 한 PDF로 합친다 (쪽 순서 그대로)."""
     from app import parallel
 
@@ -931,7 +953,8 @@ def _compose_parallel(project_dir, erase_run, pages, metas, cards, run_dir, out_
         a, b = min(c.get("compose", 0), n), min(c.get("render", 0), n)
         _p("compose", a + b, 2 * n, f"한글 넣기 {a}/{n}쪽 · 미리보기 {b}/{n}쪽 (동시에 {workers}개)")
     part_args = [(str(project_dir), str(erase_run), {p: metas[p] for p in part},
-                  {p: cards[p] for p in part if p in cards}, str(run_dir)) for part in parts]  # 묶음마다 그 쪽 것만
+                  {p: cards[p] for p in part if p in cards}, str(run_dir), up_cfg)
+                 for part in parts]  # 묶음마다 그 쪽 것만
     res = parallel.run_parts(_compose_part, parts, part_args, workers, on_tick, cancel)
     _p("compose", 2 * n, 2 * n, "한글 넣은 쪽을 한 파일로 합치는 중")
     # 묶음마다 글꼴을 서브셋하므로 합친 PDF에 같은 글꼴의 서브셋이 묶음 수만큼 들어갈 수 있다

@@ -41,6 +41,8 @@ terms of the AGPL-3.0. The complete corresponding source code of every released 
 | Anthropic Python SDK | Apache-2.0 / MIT | `licenses/packages/` | https://github.com/anthropics/anthropic-sdk-python |
 | httpx, httpcore, h11, anyio, idna, sniffio, pydantic, jiter, typing-extensions 등 SDK 의존성 | MIT / BSD / Apache-2.0 / PSF | `licenses/packages/` | PyPI |
 | psutil, PyYAML, setuptools, opentelemetry-api, truststore | BSD / MIT / Apache-2.0 | `licenses/packages/` | PyPI |
+| ONNX Runtime (onnxruntime) 및 의존성 flatbuffers, protobuf, packaging | MIT / Apache-2.0 / BSD-3-Clause | `licenses/packages/` | https://github.com/microsoft/onnxruntime |
+| waifu2x 사진 모델 (`models/waifu2x/swin_unet_photo_noise1_scale2x.onnx`, nunif) | MIT | `models/waifu2x/LICENSE.txt` | https://github.com/nagadomi/nunif (README: 저장소에 waifu2x 구현과 학습된 모델이 들어 있음, 저장소 라이선스 MIT) |
 
 `licenses/packages/`에는 빌드할 때 설치 파일에 실제로 들어간 Python 패키지의 라이선스 원문을 모아 둡니다.
 `licenses/packages/` collects, at build time, the license files of the Python packages actually bundled.

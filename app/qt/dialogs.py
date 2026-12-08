@@ -615,6 +615,39 @@ class AddFilesDialog(QDialog):
             return f"{n}쪽 · " + (f"스캔 {round(dpi)}dpi" if dpi else "스캔 아님")
         return f"{round(dpi)}dpi" if dpi else ""
 
+    @staticmethod
+    def low_dpi_files(files: list[str]) -> list[tuple[str, float]]:
+        """해상도가 UPSCALE_ASK_BELOW_DPI보다 낮은 스캔 파일 [(이름, dpi)] (스캔 그림이 아닌 PDF·못 읽는 파일은 뺀다)."""
+        out = []
+        for f in files:
+            try:
+                dpi, _n = service.file_dpi(f)
+            except Exception:  # noqa: BLE001 - 깨진 파일은 넣을 때 알린다
+                continue
+            if dpi and dpi < service.UPSCALE_ASK_BELOW_DPI:
+                out.append((Path(f).name, float(dpi)))
+        return out
+
+    def _ask_upscale(self, files: list[str]) -> None:
+        """해상도가 낮은 파일이 있고 ‘한글 넣기 전 해상도 키우기’가 꺼져 있으면 켤지 묻는다 (설정에 저장)."""
+        s = service.get_settings()
+        if s.upscale_on:
+            return
+        low = self.low_dpi_files(files)
+        if not low:
+            return
+        names = "\n".join(f"· {n} ({round(d)}dpi)" for n, d in low[:5])
+        if len(low) > 5:
+            names += f"\n· … 외 {len(low) - 5}개"
+        pick = ask_choice(self, "해상도가 낮은 파일",
+                          f"해상도가 {service.UPSCALE_ASK_BELOW_DPI}dpi보다 낮은 파일이 있습니다.\n{names}",
+                          [("키우기 켜기", "accept"), ("그대로 두기", "reject")], default=0,
+                          informative="한글을 넣기 전에 지운 카드 그림을 300dpi로 키우면 인쇄가 덜 거칠어집니다. "
+                                      "원문 읽기·지우기는 원본 그대로 합니다. 설정에서 언제든 끄거나 방법을 바꿀 수 있습니다.")
+        if pick == 0:
+            method = s.upscale_method if s.upscale_method in service.upscale_methods() else "lanczos"
+            service.save_upscale(True, method, s.upscale_descreen)
+
     def image_files(self) -> list[str]:
         return [f for f in self.all_files() if Path(f).suffix.lower() in IMAGE_EXTS]
 
@@ -812,6 +845,7 @@ class AddFilesDialog(QDialog):
                        "‘새 그룹 만들기’ 옆 칸에 이름을 넣으세요 (예: 아이템 카드).")
             return
         regions_from = (self.copy_from.currentData() or None) if new else None
+        self._ask_upscale(files)  # 해상도가 낮은 파일: 한글 넣기 전에 키울지 (넣기는 어느 쪽이든 그대로 한다)
         pdfs = [f for f in files if Path(f).suffix.lower() == ".pdf"]
         imgs = self.image_files()
         others = [f for f in files if f not in pdfs and f not in imgs]
@@ -1158,6 +1192,26 @@ class SettingsDialog(QDialog):
             cb.setChecked(bool(getattr(s, key, True)))
             cb.setProperty("ui_code_late", True)  # ui_codes.LATE
             self.auto_checks[key] = cb
+        # 한글 넣기 전 해상도 키우기 (app.upscale): 체크 단추는 늦게 센다(기존 단추 번호를 밀지 않게)
+        self.up_on = QCheckBox("한글 넣기 전에 낮은 해상도 카드 그림을 300dpi로 키우기")
+        self.up_on.setChecked(bool(s.upscale_on))
+        self.up_method = QComboBox()
+        model_ok = service.upscale_model_available()
+        for key, label in service.upscale_methods().items():
+            self.up_method.addItem(label if key != "waifu2x" or model_ok else f"{label} — 모델 파일 없음", key)
+            if key == "waifu2x" and not model_ok:  # 모델이 없으면 고를 수 없게
+                self.up_method.model().item(self.up_method.count() - 1).setEnabled(False)
+        i = self.up_method.findData(s.upscale_method)
+        self.up_method.setCurrentIndex(i if i >= 0 and (s.upscale_method != "waifu2x" or model_ok) else 0)
+        self.up_descreen = QCheckBox("키우기 전에 인쇄 망점 줄이기")
+        self.up_descreen.setChecked(bool(s.upscale_descreen))
+        for cb in (self.up_on, self.up_descreen):
+            cb.setProperty("ui_code_late", True)  # ui_codes.LATE
+        mrow = QHBoxLayout()
+        mrow.addWidget(QLabel("방법"))
+        mrow.addWidget(self.up_method, 1)
+        self.up_on.toggled.connect(lambda on: [w.setEnabled(on) for w in (self.up_method, self.up_descreen)])
+        self.up_on.toggled.emit(self.up_on.isChecked())
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         set_ok_text(bb, "저장")
         bb.accepted.connect(self.accept)
@@ -1181,6 +1235,11 @@ class SettingsDialog(QDialog):
         bl.addWidget(card(section_title("작업이 끝나면 다음 창 열기"), *self.auto_checks.values(),
                           grey_note("끄면 그 단계는 끝난 뒤 알림 한 줄만 남기고, 다음 창은 직접 엽니다. "
                                     "실패한 것이 있거나 다른 프로젝트로 옮겼을 때는 켜 두어도 열지 않습니다.")))
+        bl.addWidget(card(section_title("한글 넣기 전 해상도 키우기"), self.up_on, mrow, self.up_descreen,
+                          grey_note(f"지운 카드 그림이 300dpi보다 낮으면 한글을 넣기 직전에 키웁니다 (기본 끔). 원문 읽기·"
+                                    f"아이콘 찾기·지우기는 원본 그대로 하고, 쪽 크기도 바뀌지 않습니다. Lanczos는 빠르고, "
+                                    f"waifu2x는 카드 한 장에 5~20초 걸리지만 더 선명합니다. 바꾸면 ⑥에 ‘다시 넣기’로 보입니다. "
+                                    f"파일을 넣을 때 {service.UPSCALE_ASK_BELOW_DPI}dpi보다 낮은 파일이 있으면 켤지 묻습니다.")))
         bl.addWidget(card(section_title("문제가 생겼을 때"), lrow))
         bl.addWidget(self.log_path)
         scroll = QScrollArea()
@@ -1224,4 +1283,6 @@ class SettingsDialog(QDialog):
         service.save_settings(d, self.engine)
         service.save_done_sound(self.sound_on.isChecked(), self.sound_path.text().strip())
         service.save_auto_open({k: cb.isChecked() for k, cb in self.auto_checks.items()})
+        service.save_upscale(self.up_on.isChecked(), self.up_method.currentData() or "lanczos",
+                             self.up_descreen.isChecked())
         super().accept()

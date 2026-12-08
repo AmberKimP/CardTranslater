@@ -68,6 +68,11 @@ def build() -> Path:
     fonts = work / "fonts_stage"
     n = stage_fonts(fonts)
     print(f"[build] 글꼴 {n}개 파일")
+    models = ROOT / "models"
+    missing = [m for m in ("waifu2x/swin_unet_photo_noise1_scale2x.onnx", "waifu2x/LICENSE.txt")
+               if not (models / m).is_file()]
+    if missing:  # 해상도 키우기의 waifu2x 모델 (app/upscale.py): 빠지면 설정에서 고를 수 없다
+        raise SystemExit(f"[build] 모델 파일이 없습니다: {missing} — .venv/Scripts/python scripts/fetch_models.py")
     info = work / "build_info.json"  # 로그에 남길 버전 (app/applog.build_info)
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True)
     dirty = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
@@ -78,6 +83,7 @@ def build() -> Path:
             "--distpath", str(work / "dist"), "--workpath", str(work / "pyi"), "--specpath", str(work),
             "--paths", str(ROOT), "--add-data", f"{fonts}{os.pathsep}fonts",
             "--add-data", f"{ROOT / 'assets'}{os.pathsep}assets",  # 로그인 화면 그림
+            "--add-data", f"{models / 'waifu2x'}{os.pathsep}models/waifu2x",  # 해상도 키우기 모델 (MIT, LICENSE.txt 함께)
             "--add-data", f"{info}{os.pathsep}.",
             "--add-data", f"{ROOT / 'CHANGELOG.md'}{os.pathsep}.",  # 도움말 > 릴리스 노트
             "--add-data", f"{ROOT / 'LICENSE'}{os.pathsep}.",  # 도움말 > 라이선스
@@ -107,7 +113,7 @@ def build() -> Path:
 
 LICENSE_NAMES = ("license", "licence", "copying", "notice", "authors")
 RUNTIME_ROOTS = ("pymupdf", "numpy", "opencv-python-headless", "pillow", "fonttools", "openpyxl", "anthropic",
-                 "PySide6", "psutil")  # 앱이 실행할 때 쓰는 패키지 (requirements.txt에서 pytest·pyinstaller 뺀 것)
+                 "PySide6", "psutil", "onnxruntime")  # 앱이 실행할 때 쓰는 패키지 (requirements.txt에서 pytest·pyinstaller 뺀 것)
 
 
 def _norm(name: str) -> str:
@@ -168,6 +174,7 @@ def copy_licenses(out: Path) -> int:
         if not (tops & bundled) and _norm(d.metadata["Name"]) not in runtime:
             continue
         name = d.metadata["Name"]
+        found = 0
         for f in files:
             if any(k in Path(str(f)).name.lower() for k in LICENSE_NAMES) and ".dist-info" in str(f):
                 src = Path(d.locate_file(f))
@@ -175,7 +182,18 @@ def copy_licenses(out: Path) -> int:
                     dst = pk / name / Path(str(f)).name
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, dst)
-                    n += 1
+                    found += 1
+        if not found:  # dist-info에 원문이 없는 휠(onnxruntime 등): 패키지 폴더 바로 아래의 LICENSE·NOTICE 파일
+            for f in files:
+                parts = str(f).replace("\\", "/").split("/")
+                if len(parts) == 2 and any(k in parts[1].lower() for k in LICENSE_NAMES + ("thirdpartynotices",)):
+                    src = Path(d.locate_file(f))
+                    if src.is_file():
+                        dst = pk / name / parts[1]
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, dst)
+                        found += 1
+        n += found
     return n
 
 
