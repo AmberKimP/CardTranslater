@@ -34,6 +34,38 @@ PROJECT_STATUS_LABEL = {
 }
 
 
+_DPI_CACHE: dict[str, tuple] = {}
+
+
+def file_scan_dpi(file_dir: Path | str) -> float | None:
+    """파일 첫 쪽의 배경 스캔 그림 해상도 (가로·세로 중 낮은 값). 배경 그림이 없는 벡터 PDF·못 읽으면 None.
+    프로젝트 화면을 새로 고칠 때마다 부르므로 카드 PDF의 크기·수정 시각이 그대로면 다시 열지 않는다."""
+    src = sorted((Path(file_dir) / "source").glob("*.pdf"))
+    if not src:
+        return None
+    try:
+        st = src[0].stat()
+    except OSError:
+        return None
+    key, stamp = str(src[0]), (st.st_size, st.st_mtime_ns)
+    hit = _DPI_CACHE.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    value = None
+    try:
+        import pymupdf
+
+        from app.erase import find_background_image_or_none
+
+        with pymupdf.open(src[0]) as doc:
+            bg = find_background_image_or_none(doc[0]) if doc.page_count else None
+            value = round(min(bg.dpi), 1) if bg else None
+    except Exception:  # noqa: BLE001 - 해상도는 보이기만 한다
+        value = None
+    _DPI_CACHE[key] = (stamp, value)
+    return value
+
+
 def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> dict:
     """프로젝트 현황: 그룹·파일별 쪽 수·뺀 쪽·추출·지우기·한글 넣기 상태와 다음에 할 일.
     with_source_fix=False(홈 목록): ② 고칠 것과 한글 넣은 뒤 바뀐 카드(stale_composed, 늘 0)를 세지 않는다 (빠르게)."""
@@ -73,6 +105,7 @@ def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> d
                 "review_xlsx": _translate_erase.review_xlsx_for(fd),
                 "no_regions": no_regions,
                 "from_images": bool(workspace.file_settings(fd).get("from_images")),
+                "dpi": file_scan_dpi(fd),  # 카드 배경 스캔 해상도 (벡터 PDF는 None)
             })
         n_regions = (len({r.get("name") for ps in (tdata.get("page_regions") or {}).values()
                           for r in ps.get("regions", [])}) if per_card else g["regions"])

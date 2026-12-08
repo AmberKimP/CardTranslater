@@ -73,6 +73,14 @@ def save_auto_open(values: dict[str, bool]) -> Path:
 
 # 파일 넣기에서 이보다 낮은 해상도 파일이 있으면 키우기를 켤지 묻는다
 from app.upscale import ASK_BELOW_DPI as UPSCALE_ASK_BELOW_DPI  # noqa: E402
+from app.upscale import TARGET_DPI as UPSCALE_TARGET_DPI  # noqa: E402
+
+
+def upscale_applies(dpi: float | None) -> bool:
+    """이 해상도의 카드를 ‘한글 넣기 전 해상도 키우기’가 키우나 (설정을 켰을 때)."""
+    from app import upscale
+
+    return upscale.needs_upscale(dpi)
 
 
 def save_upscale(enabled: bool, method: str = "lanczos", descreen: bool = True) -> Path:
@@ -142,6 +150,8 @@ __all__ = [
     "upscale_methods",
     "upscale_model_available",
     "UPSCALE_ASK_BELOW_DPI",
+    "UPSCALE_TARGET_DPI",
+    "upscale_applies",
     "done_sound_file",
     "default_done_sound",
     "data_dir",

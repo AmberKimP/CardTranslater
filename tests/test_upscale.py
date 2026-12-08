@@ -360,3 +360,20 @@ def test_add_files_asks_to_turn_on_upscale_for_low_dpi(qapp, tmp_path, monkeypat
     dlg._ask_upscale([str(high)])
     assert len(asked) == 2
     dlg._cleanup()
+
+
+def test_project_screen_shows_scan_dpi(qapp, tmp_path):
+    """0B 파일 목록(0B-L01)의 ‘해상도’ 칸: 스캔 해상도, 키우기를 켰으면 ‘→ 300’."""
+    from app import workspace
+    from app.qt.main import ProjectPage
+    from tests.test_images import _grid
+
+    info, _ = workspace.create_project("p", "G", root=tmp_path)
+    _grid(tmp_path / "in" / "low.png", dpi=150)
+    service.add_images(info.dir, [tmp_path / "in" / "low.png"], "카드", cols=3, rows=2, name="시트", new_group=True)
+    f = service.project_overview(info.dir)["groups"][0]["files"][0]
+    assert round(f["dpi"]) == 150
+    assert ProjectPage._dpi_cell(f["dpi"], False)[0] == "150dpi"
+    assert ProjectPage._dpi_cell(f["dpi"], True)[0] == "150dpi → 300"
+    assert ProjectPage._dpi_cell(600, True)[0] == "600dpi"
+    assert ProjectPage._dpi_cell(None, True)[0] == "벡터"

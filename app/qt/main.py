@@ -374,9 +374,9 @@ class ProjectPage(QWidget):
         next_box.addLayout(why_col, 1)
         next_box.addWidget(self.next_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["그룹 / 파일", "쪽", "뺀 쪽", "글자 추출", "글자 지움", "한글"])
+        self.tree.setHeaderLabels(["그룹 / 파일", "쪽", "뺀 쪽", "글자 추출", "글자 지움", "한글", "해상도"])
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for c, w in ((1, 60), (2, 80), (3, 110), (4, 100), (5, 90)):
+        for c, w in ((1, 60), (2, 80), (3, 110), (4, 100), (5, 90), (6, 120)):
             self.tree.setColumnWidth(c, w)
         self.tree.header().setStretchLastSection(False)
         self.tree.itemSelectionChanged.connect(self._sync_buttons)
@@ -666,6 +666,7 @@ class ProjectPage(QWidget):
         self.tree.blockSignals(True)  # 다시 채우는 동안 선택 바뀜 신호(옛 항목)를 막는다
         self.tree.clear()
         files_all = [f for g in o["groups"] for f in g["files"]]
+        up_on = bool(service.get_settings().upscale_on)  # 해상도 칸: 한글 넣기 전에 키울 파일 표시
         allit = QTreeWidgetItem([f"전체  (그룹 {len(o['groups'])}개 · 파일 {len(files_all)}개)"])
         allit.setData(0, Qt.ItemDataRole.UserRole, ("all", {"name": "전체"}))
         bold = QFont(self.tree.font())
@@ -695,8 +696,10 @@ class ProjectPage(QWidget):
                 ex = f"{len(f['excluded'])}쪽 뺌" if f["excluded"] else "—"
                 full = f["included"] > 0 and f["extracted"] >= f["included"]
                 ext = f"{f['extracted']}/{f['included']}장" + (" (시험)" if lim else "")
+                res, res_tip = self._dpi_cell(f.get("dpi"), up_on)
                 fi = QTreeWidgetItem([f["name"], str(f["pages"]), ex, ext,
-                                      "완료" if f["erased"] else "—", "완료" if f["composed"] else "—"])
+                                      "완료" if f["erased"] else "—", "완료" if f["composed"] else "—", res])
+                fi.setToolTip(6, res_tip)
                 fi.setData(0, Qt.ItemDataRole.UserRole, ("file", f))
                 fi.setToolTip(3, "읽은 카드 / 작업할 카드")
                 fi.setToolTip(4, "완료 = 이 파일 전체를 했습니다")
@@ -704,7 +707,9 @@ class ProjectPage(QWidget):
                 if f["excluded"]:
                     tip = "뺀 쪽: " + ", ".join(map(str, f["excluded"]))
                     fi.setToolTip(2, tip + (f"\n이유: {f['exclude_reason']}" if f["exclude_reason"] else ""))
-                for col in range(1, 6):
+                if f.get("dpi") and f["dpi"] < service.UPSCALE_ASK_BELOW_DPI:  # 낮은 해상도: 눈에 띄게
+                    fi.setForeground(6, QColor("#B25000"))
+                for col in range(1, 7):
                     fi.setTextAlignment(col, Qt.AlignmentFlag.AlignCenter)
                     if fi.text(col) == "—":
                         fi.setForeground(col, QColor("#AEAEB2"))
@@ -827,6 +832,20 @@ class ProjectPage(QWidget):
             return ("all", None)
         kind, d = sel
         return (kind, None if kind == "all" else str(d["dir"]))
+
+    @staticmethod
+    def _dpi_cell(dpi, up_on: bool) -> tuple[str, str]:
+        """파일 목록의 해상도 칸 (글, 말풍선): ‘150dpi → 300’(키울 때), ‘600dpi’, 벡터 PDF는 ‘벡터’."""
+        if not dpi:
+            return "벡터", "배경 스캔 그림이 없는 PDF (글자가 벡터): 해상도 키우기와 상관없습니다"
+        text, tip = f"{round(dpi)}dpi", f"카드 배경 스캔 해상도 {round(dpi)}dpi"
+        if service.upscale_applies(dpi):
+            if up_on:
+                text += f" → {service.UPSCALE_TARGET_DPI}"
+                tip += f"\n한글을 넣기 전에 {service.UPSCALE_TARGET_DPI}dpi로 키웁니다 (설정 > 한글 넣기 전 해상도 키우기)"
+            elif dpi < service.UPSCALE_ASK_BELOW_DPI:
+                tip += "\n해상도가 낮습니다. 설정 > ‘한글 넣기 전 해상도 키우기’를 켜면 인쇄가 덜 거칠어집니다"
+        return text, tip
 
     def _restore_selection(self, key):
         """새로 고친 뒤에도 고른 항목을 그대로 (없어졌으면 ‘전체’)."""
