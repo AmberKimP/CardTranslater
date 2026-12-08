@@ -8,6 +8,20 @@
 
 ---
 
+## 1.51.1 — 2026-12-09
+
+설치 파일: `CardTranslater-Setup-1.51.1-20261209.exe` (글꼴 설치 파일은 그대로 `CardTranslater-Fonts-2-88fonts.exe`)
+
+### 알아 둘 점
+- 앱 동작은 1.51.0과 같습니다. 개발 환경만 바뀌었습니다.
+- 테스트 하나가 300초를 넘기면 멈추고 실패로 끝납니다 (pytest-timeout, `pytest.ini`). 알림 창을 바로 닫는 장치는 이제
+  모든 테스트에 자동으로 적용됩니다 (`tests/conftest.py`).
+- 파이썬 파일을 고치면 정의되지 않은 이름도 바로 검사합니다 (pyflakes, `.claude/hooks/check_python.py`).
+- `packaging/release.py --check`: autopilot 상태가 남아 있으면 기록(problems.md)을 먼저 적으라고 알리고, 지난 태그 뒤
+  지우기·한글 넣기 코드가 바뀌었는데 회귀 비교(`scripts/regress.py check`)를 안 돌렸으면 알립니다.
+
+---
+
 ## 1.51.0 — 2026-12-09
 
 설치 파일: `CardTranslater-Setup-1.51.0-20261209.exe` (글꼴 설치 파일은 그대로 `CardTranslater-Fonts-2-88fonts.exe`)
