@@ -344,7 +344,7 @@ class CardViewer(CardFillMixin, QDialog):
                                  "(다시 누르면 풀림).")
         self.keep_btn.clicked.connect(self._toggle_keep)
         # 문단 나눔 [====]: ‘문단마다 다른 글꼴’ 영역에서 커서가 있는 줄 위에 나눔 줄을 넣는다 (지우려면 그 줄을 지움)
-        self.para_btn = QPushButton("[====] 문단 나눔 넣기")
+        self.para_btn = QPushButton("[====] 문단 나눔")  # 짧게: ‘원본 그대로’와 한 줄에 오른쪽 칸(가로 스크롤 없음) 폭 안에 들어가게
         self.para_btn.clicked.connect(self._insert_paragraph_mark)
         # 도구: 좁은 오른쪽 칸에 맞게 두 줄 (다시 읽기 + 방식 / 문단 나눔 · 원본 그대로)
         tools = QGridLayout()

@@ -964,6 +964,11 @@ class ProjectPage(QWidget):
         if dlg.exec():
             self.refresh()
             info = dlg.result_info or {}
+            run = info.get("background")
+            if run is not None:  # 나머지 시트는 뒤에서 넣는다: 끝나면 목록을 새로 고치고 알린다
+                run.finished.connect(lambda ok, msg: self._import_finished(pdir, ok, msg))
+                if run.done:  # 창이 닫히는 사이에 이미 끝났다 (신호를 놓쳤다)
+                    self._import_finished(pdir, run.ok, run.message)
             extra = " · ".join(list(info.get("warnings") or []) + list(info.get("skipped") or []))  # 0D 경고는 알림 한 줄로
             if extra:
                 self.notify(extra)
@@ -978,6 +983,17 @@ class ProjectPage(QWidget):
                 elif QMessageBox.question(self, "영역 지정", f"‘{info['group']}’ 그룹에 영역이 없습니다. 지금 지정할까요?") \
                         == QMessageBox.StandardButton.Yes:
                     self._open_editor(g)
+
+    def _import_finished(self, pdir: Path, ok: bool, msg: str):
+        """뒤에서 파일 넣기가 끝남 (bg_import): 같은 프로젝트를 보고 있으면 목록을 새로 고치고 알림 한 줄."""
+        try:
+            if self.project_dir is None or Path(self.project_dir) != pdir:
+                return
+            self.refresh()
+            if msg:  # 실패면 무엇이 빠졌는지(단위마다)가 msg에 있다
+                self.notify(msg if ok else f"뒤에서 넣기에 문제가 있었습니다: {msg}")
+        except RuntimeError:  # 화면이 이미 지워짐
+            return
 
     def _open_editor_later(self, pdir: Path, group: str):
         """add_files가 미룬 영역 지정 창 열기: 그사이 다른 프로젝트로 옮겼거나 그룹이 사라졌으면 열지 않는다."""
@@ -1374,6 +1390,10 @@ class MainWindow(QMainWindow):
         n = self.project.steps.reread_count()
         if n:
             out.append(f"원문 다시 읽기 {n}개 영역")
+        from app.qt import bg_import
+
+        if bg_import.running_count():
+            out.append("뒤에서 파일 넣기")
         if not out and worker.running_count():
             out.append("진행 중인 작업")
         return out
@@ -1460,6 +1480,9 @@ class MainWindow(QMainWindow):
         QApplication.processEvents()
         self.project.bg.hold()  # 고리 안에서 멈춘 작업의 끝 신호가 다음 파일 지우기를 새로 시작하지 않게
         self.project.bg.stop()
+        from app.qt import bg_import
+
+        bg_import.cancel_all()  # 뒤에서 파일 넣기: 붙이기 전이면 아무것도 붙이지 않고 멈춘다 (첫 시트 카드만 남음)
         try:
             from PySide6.QtCore import QThreadPool
 

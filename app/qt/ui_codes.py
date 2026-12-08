@@ -5,6 +5,9 @@
 - 버튼 코드: ``창 번호-순번`` (예: ``2B-03``). 순번은 그 창(또는 홈·프로젝트 화면) 안 버튼의 만든 순서.
 - Ctrl+D: 디버깅 모드. 버튼 글자 대신 버튼 코드를 보이고, 버튼을 누르면 코드만 복사하고 동작은 하지 않는다.
   다시 Ctrl+D를 누르면 원래대로.
+- 입력칸·목록 코드: 디버깅 모드에서는 글자 칸·목록·고르기 상자 왼쪽 위에도 노란 딱지로 ``창 번호-종류순번``을 붙인다
+  (예: ``9A-E01``). 종류는 E = 글자·숫자 입력칸, C = 고르기 상자(콤보), L = 목록·표·나무. 순번은 종류마다 따로 센다
+  (버튼 번호와 섞이지 않게). 딱지를 누르면 코드를 복사한다.
 
 - 버튼 클릭 기록: 같은 필터가 누른 버튼을 로그에 ``[UI]`` 한 줄로 남긴다 (ui_log).
 
@@ -14,7 +17,10 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QCursor, QGuiApplication
-from PySide6.QtWidgets import QAbstractButton, QApplication, QMessageBox, QToolTip, QWidget
+from PySide6.QtWidgets import (
+    QAbstractButton, QAbstractItemView, QAbstractSpinBox, QApplication, QComboBox, QLabel, QLineEdit, QMessageBox,
+    QPlainTextEdit, QTextEdit, QToolTip, QWidget,
+)
 
 # 클래스 이름 -> (번호, 이름). 문서 표(DESIGN.md ‘창 번호’)와 같게 유지한다.
 WINDOW_CODES: dict[str, tuple[str, str]] = {
@@ -92,6 +98,43 @@ def button_code(b: QAbstractButton) -> str:
     return f"{code_of(own)}-{n:02d}"
 
 
+# 디버깅 모드에서 코드 딱지를 붙일 입력칸·목록: (종류 글자, 클래스들). 위에서부터 먼저 맞는 것.
+FIELD_KINDS: tuple[tuple[str, tuple[type, ...]], ...] = (
+    ("C", (QComboBox,)),
+    ("E", (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox)),
+    ("L", (QAbstractItemView,)),
+)
+BADGE = "_ui_code_badge"  # 딱지 QLabel의 objectName
+
+
+def field_kind(w: QWidget) -> str | None:
+    """입력칸·목록이면 종류 글자 (E·C·L). 다른 입력칸 속 부품(숫자 칸·콤보 안의 글자 칸 등)은 None."""
+    kind = next((k for k, classes in FIELD_KINDS if isinstance(w, classes)), None)
+    if kind is None or w.objectName() == BADGE:
+        return None
+    p = w.parentWidget()
+    while p is not None and not p.isWindow():
+        if any(isinstance(p, classes) for _k, classes in FIELD_KINDS):
+            return None  # 큰 입력칸의 부품: 큰 칸 하나에만 딱지
+        p = p.parentWidget()
+    return kind
+
+
+def field_code(w: QWidget) -> str | None:
+    """입력칸·목록 코드 ``창 번호-종류순번`` (예 9A-E01). 번호 있는 화면 밖이거나 입력칸이 아니면 None.
+    순번은 버튼처럼 위젯 나무 순서 (LATE·LAST 속성이면 뒤에)."""
+    kind = field_kind(w)
+    own = owner_of(w) if kind else None
+    if own is None:
+        return None
+    same = [x for x in own.findChildren(QWidget) if field_kind(x) == kind and owner_of(x) is own]
+    same = ([x for x in same if not x.property(LATE) and not x.property(LAST)]
+            + [x for x in same if x.property(LATE) and not x.property(LAST)]
+            + [x for x in same if x.property(LAST)])
+    n = same.index(w) + 1 if w in same else 0
+    return f"{code_of(own)}-{kind}{n:02d}"
+
+
 def titled(code: str, title: str) -> str:
     return title if title.startswith(f"[{code}]") else f"[{code}] {title}"
 
@@ -151,8 +194,40 @@ class UiCodes(QObject):
         for top in QApplication.topLevelWidgets():
             for b in top.findChildren(QAbstractButton):
                 self._label(b) if self.debug else self._unlabel(b)
-        QToolTip.showText(QCursor.pos(), "디버깅 모드: 버튼을 누르면 코드를 복사합니다 (Ctrl+D로 끄기)"
+            for w in [top] + top.findChildren(QWidget):
+                self._badge(w) if self.debug else self._unbadge(w)
+        QToolTip.showText(QCursor.pos(), "디버깅 모드: 버튼·노란 딱지를 누르면 코드를 복사합니다 (Ctrl+D로 끄기)"
                           if self.debug else "디버깅 모드 끔")
+
+    # ---- 입력칸·목록 딱지 (글자를 바꿀 수 없으니 왼쪽 위에 작은 노란 딱지를 얹는다)
+    @staticmethod
+    def _badge_of(w: QWidget) -> QLabel | None:
+        return w.findChild(QLabel, BADGE, Qt.FindChildOption.FindDirectChildrenOnly)
+
+    def _badge(self, w: QWidget):
+        if not isinstance(w, QWidget) or self._badge_of(w) is not None:
+            return
+        code = field_code(w)
+        if not code:
+            return
+        lab = QLabel(code, w)
+        lab.setObjectName(BADGE)
+        lab.setProperty("_ui_code", code)
+        lab.setStyleSheet("QLabel#_ui_code_badge { background: #FFE066; color: #1D1D1F; border: 1px solid #B8860B;"
+                          " border-radius: 3px; padding: 0px 3px; font-size: 8pt; font-weight: bold; }")
+        lab.setToolTip(f"{code} (누르면 복사)")
+        lab.setCursor(Qt.CursorShape.PointingHandCursor)
+        lab.adjustSize()
+        lab.move(1, 1)
+        lab.raise_()
+        lab.show()
+
+    def _unbadge(self, w: QWidget):
+        lab = self._badge_of(w) if isinstance(w, QWidget) else None
+        if lab is not None:
+            lab.hide()
+            lab.setParent(None)
+            lab.deleteLater()
 
     def _label(self, b: QAbstractButton):
         if b.property(ORIG) is not None:
@@ -186,8 +261,8 @@ class UiCodes(QObject):
             b.setProperty(ORIG, b.text())
             b.setText(b.property("_ui_code"))
 
-    def _copy(self, b: QAbstractButton):
-        code = b.property("_ui_code") or button_code(b)
+    def _copy(self, b: QWidget):
+        code = b.property("_ui_code") or (button_code(b) if isinstance(b, QAbstractButton) else field_code(b) or "")
         QGuiApplication.clipboard().setText(code)
         QToolTip.showText(QCursor.pos(), f"복사함: {code}")
 
@@ -206,10 +281,19 @@ class UiCodes(QObject):
         if t in (QEvent.Type.Show, QEvent.Type.WindowTitleChange):
             if t == QEvent.Type.Show or obj.isVisible():  # 아직 안 뜬 창은 뜰 때 붙인다 (만들며 제목을 읽는 코드에 영향 없게)
                 self._title(obj)
-            if t == QEvent.Type.Show and self.debug:
+            if t == QEvent.Type.Show and self.debug and obj.objectName() != BADGE:
                 for b in ([obj] if isinstance(obj, QAbstractButton) else []) + obj.findChildren(QAbstractButton):
                     self._label(b)
+                for w in [obj] + obj.findChildren(QWidget):
+                    self._badge(w)
             return False
+        if self.debug and obj.objectName() == BADGE:  # 딱지: 누르면 코드만 복사
+            if t in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+                if ev.button() == Qt.MouseButton.LeftButton:
+                    self._copy(obj)
+                return True
+            if t == QEvent.Type.MouseButtonRelease:
+                return True
         if self.debug and isinstance(obj, QAbstractButton):
             if t in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
                 if ev.button() == Qt.MouseButton.LeftButton:

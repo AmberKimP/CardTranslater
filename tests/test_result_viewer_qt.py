@@ -213,3 +213,26 @@ def test_ctrl_enter_saves_recomposes_then_moves_to_next_problem_page_but_button_
     jobs[2][3](SimpleNamespace(state="failed", error="x", blocking=[]))
     assert v.pages.currentRow() == 0
     v.close()
+
+
+# ---------------------------------------------------------------- 오른쪽 고치기 칸이 칸 폭을 넘지 않음
+def test_paragraph_font_rows_fit_right_panel(qapp, tmp_path, monkeypatch):
+    """‘문단마다’ 영역의 문단 글꼴 줄(문단 이름 28자 + 글꼴 칸)이 오른쪽 칸보다 넓어 번역 칸 오른쪽이 화면 밖으로 밀렸다.
+    가로 스크롤이 없는 칸이므로 안의 최소 폭이 칸 폭 안이어야 한다."""
+    from app.qt.results import ResultViewer
+
+    info, fd, cards = _r9a_project(tmp_path, monkeypatch)
+    v = ResultViewer([("이미지", fd / "translated")])
+    v.show()
+    v.pages.setCurrentRow(0)
+    v.regions.setCurrentRow(1)
+    v.edit_text.setPlainText("아주 긴 첫째 문단입니다 이것은 스물여덟 글자를 넘는 아주 아주 긴 문단입니다.\n[====]\n둘째 줄이다.")
+    v._rebuild_paragraphs()
+    qapp.processEvents()
+    viewport = v.erase_box.parentWidget()
+    assert v.para_box.isVisible() and len(v._para_combos) == 2
+    assert v.erase_box.minimumSizeHint().width() <= viewport.width()
+    right = v.edit_text.mapTo(viewport, v.edit_text.rect().topRight()).x()
+    assert right <= viewport.width()
+    v.edit_text.setPlainText(v._edit["box0"])  # 닫을 때 저장을 묻지 않게
+    v.close()

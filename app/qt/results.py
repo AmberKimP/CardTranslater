@@ -226,6 +226,8 @@ class ResultViewer(QDialog):
         self.para_box = QWidget()
         self.para_form = QFormLayout(self.para_box)
         self.para_form.setContentsMargins(0, 0, 0, 0)
+        # 문단 이름(최대 28자)을 글꼴 칸 위 줄에: 옆에 두면 오른쪽 칸 폭(RIGHT_W)을 넘어 번역 칸까지 화면 밖으로 밀렸다
+        self.para_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         self._para_combos: list[QComboBox] = []
         self._para_picks: dict = {}
         self._fonts: list[tuple[str, str]] | None = None  # (파일, 이름): 창에서 한 번만 만든다
@@ -729,6 +731,8 @@ class ResultViewer(QDialog):
                   if f and all(f != x for x, _l in fonts)]
         for i, t in enumerate(paras):
             cb = QComboBox()
+            cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(8)  # 긴 글꼴 이름이 칸 폭을 넘지 않게 (펼치면 다 보인다)
             cb.addItem("(기준 카드 문단 설정대로)", "")
             for f, label in fonts:
                 cb.addItem(label, f)
@@ -737,6 +741,7 @@ class ResultViewer(QDialog):
             cb.setToolTip("이 카드의 이 문단만 쓸 글꼴. ‘기준 카드 문단 설정대로’는 글꼴 창에서 정한 문단 글꼴(없으면 영역 글꼴)")
             cb.currentIndexChanged.connect(lambda _i: self._mark_dirty())
             lab = QLabel(f"{i + 1}. {t[:28]}{'…' if len(t) > 28 else ''}")
+            lab.setWordWrap(True)
             lab.setToolTip(t)
             self.para_form.addRow(lab, cb)
             self._para_combos.append(cb)

@@ -198,3 +198,58 @@ def test_debug_mode_keeps_button_width(qapp):
     ui._unlabel(b)
     assert b.text() == "아주 긴 버튼 글자입니다 정말로"
     w.close()
+
+
+# ---------------------------------------------------------------- 디버그 모드: 입력칸·목록 딱지
+def test_debug_mode_badges_fields_lists_and_combos(ui):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import (QComboBox, QDialog, QLabel, QLineEdit, QListWidget, QPlainTextEdit, QSpinBox,
+                                   QTableWidget, QVBoxLayout)
+
+    from app.qt import ui_codes
+
+    class ResultViewer(QDialog):  # 9A
+        pass
+
+    d = ResultViewer()
+    lay = QVBoxLayout(d)
+    line, text, spin = QLineEdit(), QPlainTextEdit(), QSpinBox()
+    combo, lst, table = QComboBox(), QListWidget(), QTableWidget(2, 2)
+    combo.setEditable(True)  # 콤보 안 글자 칸은 따로 세지 않는다
+    for w in (line, text, spin, combo, lst, table):
+        lay.addWidget(w)
+    d.show()
+    ui.toggle()
+
+    def badge(w):
+        lab = w.findChild(QLabel, ui_codes.BADGE)
+        return lab.text() if lab is not None and lab.isVisible() else None
+
+    assert [badge(w) for w in (line, text, spin, combo, lst, table)] == \
+        ["9A-E01", "9A-E02", "9A-E03", "9A-C01", "9A-L01", "9A-L02"]
+    assert badge(spin.findChild(QLineEdit)) is None and badge(combo.lineEdit()) is None
+    lab = lst.findChild(QLabel, ui_codes.BADGE)
+    QTest.mouseClick(lab, Qt.MouseButton.LeftButton, pos=QPoint(2, 2))
+    assert QGuiApplication.clipboard().text() == "9A-L01"
+    late = QLineEdit()  # 디버깅 중에 새로 뜬 칸에도 붙는다
+    lay.addWidget(late)
+    late.show()
+    assert badge(late) == "9A-E04"
+    ui.toggle()
+    QGuiApplication.processEvents()
+    assert all(w.findChild(QLabel, ui_codes.BADGE) is None for w in (line, text, spin, combo, lst, table, late))
+    d.close()
+
+
+def test_field_code_outside_coded_window_is_none(qapp):
+    from PySide6.QtWidgets import QLineEdit, QVBoxLayout, QWidget
+
+    from app.qt import ui_codes
+
+    w = QWidget()
+    e = QLineEdit()
+    QVBoxLayout(w).addWidget(e)
+    assert ui_codes.field_code(e) is None and ui_codes.field_kind(e) == "E"
+    w.deleteLater()

@@ -1969,7 +1969,7 @@ def test_add_files_list_shows_names_but_keeps_paths(qapp, tmp_path):
     dlg = AddFilesDialog(info.dir, files=[pdf, pdf])
     assert dlg.files.count() == 1  # 같은 파일은 한 번만
     it = dlg.files.item(0)
-    assert it.text() == "cards.pdf" and it.toolTip() == pdf and dlg.all_files() == [pdf]
+    assert it.text().startswith("cards.pdf") and it.toolTip().startswith(pdf) and dlg.all_files() == [pdf]
     dlg.files.addItem(str(tmp_path / "in" / "other.pdf"))  # 경로를 글자로만 넣은 줄도 그대로 읽는다
     assert dlg.all_files()[1].endswith("other.pdf")
 

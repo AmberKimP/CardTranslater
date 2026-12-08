@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QMessageBox, QProgressDialog
 
 from app import service
 from app.qt.dialogs import show_problem
@@ -33,7 +34,82 @@ class RegionAlignPreviewMixin:
         return f"정렬: 자동 (점수 {score:.2f})"
 
     # ------------------------------------------------------------ 미리보기 (오른쪽 4×4)
+    def _watch_imports(self) -> None:
+        """파일 넣기가 아직 뒤에서 카드를 붙이는 파일이 있으면 끝날 때 쪽 수·미리보기를 새로 고친다 (bg_import)."""
+        from app.qt import bg_import
+
+        for fd in self.file_dirs:
+            run = bg_import.running(fd)
+            if run is not None:
+                run.finished.connect(lambda ok, msg, f=fd: self._import_done(f, ok, msg))
+
+    def _import_done(self, fd: "Path", ok: bool, msg: str) -> None:
+        from shiboken6 import isValid
+
+        if not isValid(self) or not self.isVisible():  # 창을 이미 닫았다 (다시 열면 새로 읽는다)
+            return
+        for cache in ("_count_cache", "_shown_cache"):
+            self.__dict__.get(cache, {}).pop(fd, None)
+        self._align_cache.pop(fd, None)
+        if fd == self.current_file():
+            self._load_page()  # ‘/ 쪽 수’와 이동 단추
+            self._sync_preview(force=True)
+        self.status.setText(f"{fd.name}: " + (msg or "나머지 카드를 다 넣었습니다") if ok
+                            else f"{fd.name}: 나머지 카드를 넣지 못했습니다 — {msg}")
+
+    def _wait_import(self) -> bool:
+        """미리보기를 켤 때 그 파일의 카드를 아직 뒤에서 넣는 중이면 진행 창을 띄워 끝나기를 기다린다.
+        다 넣었으면 True, 진행 창을 닫았으면(미리보기를 끔) False. 기다리는 동안 창의 다른 곳은 쓰지 않는다."""
+        from app.qt import bg_import
+
+        run = bg_import.running(self.current_file())
+        if run is None:
+            return True
+        dlg = QProgressDialog("나머지 카드를 넣는 중입니다. 다 넣으면 미리보기를 보입니다…", "미리보기 닫기", 0, 0, self)
+        dlg.setWindowTitle("미리보기 준비 중")
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumWidth(440)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+
+        def show(ev):
+            if ev is None:
+                return
+            dlg.setMaximum(max(int(ev.total), 1))
+            dlg.setValue(min(int(ev.done), int(ev.total)))
+            dlg.setLabelText(ev.message or "나머지 카드를 넣는 중입니다…")
+
+        def end(_ok, _m):
+            dlg.accept()
+
+        show(run.last)
+        run.progress.connect(show)
+        run.finished.connect(end)
+        dlg.canceled.connect(dlg.reject)
+        done = dlg.exec() == 1 or run.done
+        for sig, fn in ((run.progress, show), (run.finished, end)):  # 닫은 진행 창을 나중에 부르지 않게
+            try:
+                sig.disconnect(fn)
+            except (RuntimeError, TypeError):
+                pass
+        dlg.deleteLater()
+        return done
+
     def _toggle_preview(self, on: bool):
+        from app.qt import bg_import
+
+        waited = on and bg_import.running(self.current_file()) is not None
+        if on and not self._wait_import():
+            self.preview_btn.blockSignals(True)
+            self.preview_btn.setChecked(False)  # 기다리다 닫음: 미리보기는 켜지 않는다 (넣기는 뒤에서 계속)
+            self.preview_btn.blockSignals(False)
+            return
+        if waited:  # 다 넣었으면 쪽 수가 늘었다 (finished 신호보다 먼저 왔을 수 있어 여기서도 새로 읽는다)
+            fd = self.current_file()
+            for cache in ("_count_cache", "_shown_cache"):
+                self.__dict__.get(cache, {}).pop(fd, None)
+            self._load_page()
         self.side_scroll.setVisible(not on)
         self.preview.setVisible(on)
         w = max(800, self.split.width())

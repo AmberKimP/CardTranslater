@@ -81,26 +81,44 @@ def _page_scan_dpi(page) -> float | None:
     return best
 
 
-def pdf_to_images(pdf: Path | str, out_dir: Path | str) -> list[Path]:
+def pdf_sheet_dpi(page) -> int:
+    """PDF 쪽을 그림으로 바꿀 해상도: 쪽이 스캔 그림 한 장이면 그 해상도(최대 PDF_SHEET_MAX_DPI), 아니면 PDF_SHEET_DPI."""
+    dpi = _page_scan_dpi(page) or PDF_SHEET_DPI
+    return int(round(min(max(dpi, 72), PDF_SHEET_MAX_DPI)))
+
+
+def pdf_info(pdf: Path | str) -> tuple[int, float | None]:
+    """(쪽 수, 첫 쪽 스캔 그림 해상도 dpi 또는 None = 스캔 그림이 아님). 파일 넣기 창에 보이려고 (쪽을 그리지 않는다)."""
+    import pymupdf
+
+    with pymupdf.open(pdf) as doc:
+        return doc.page_count, (_page_scan_dpi(doc[0]) if doc.page_count else None)
+
+
+def pdf_to_images(pdf: Path | str, out_dir: Path | str, pages: list[int] | None = None) -> list[Path]:
     """PDF 쪽마다 PNG 한 장 (<PDF 이름>_p001.png …). 한 쪽에 카드가 여러 장인 PDF를 이미지 시트처럼 자르려고 쓴다.
     쪽이 스캔 그림 한 장이면 그 해상도로(최대 PDF_SHEET_MAX_DPI), 아니면 PDF_SHEET_DPI로 그린다. 해상도는 PNG에 적어 둔다
-    (카드 쪽 크기가 원래 PDF와 같게)."""
+    (카드 쪽 크기가 원래 PDF와 같게). pages: 그릴 쪽 번호(1부터)만 (None = 모든 쪽. 미리 보기는 첫 쪽만 그린다)."""
     import pymupdf
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     out = []
+    want = None if pages is None else {int(p) for p in pages}
     with pymupdf.open(pdf) as doc:
         for i, page in enumerate(doc):
-            dpi = _page_scan_dpi(page) or PDF_SHEET_DPI
-            dpi = int(round(min(max(dpi, 72), PDF_SHEET_MAX_DPI)))
+            if want is not None and i + 1 not in want:
+                continue
+            dpi = pdf_sheet_dpi(page)
             pix = page.get_pixmap(dpi=dpi, alpha=False)
             pix.set_dpi(dpi, dpi)
             p = out_dir / f"{Path(pdf).stem}_p{i + 1:03d}.png"
             pix.save(str(p))
             out.append(p)
-    if not out:
+    if not out and want is None:
         raise ValueError(f"{Path(pdf).name}: 쪽이 없는 PDF입니다")
+    if want and not out:
+        raise ValueError(f"{Path(pdf).name}: 없는 쪽입니다 ({', '.join(map(str, sorted(want)))})")
     return out
 
 

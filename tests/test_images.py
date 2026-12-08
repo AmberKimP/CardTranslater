@@ -476,6 +476,9 @@ def test_card_boxes_dialog_draw_inherit_and_add(tmp_path):
         add.accept()
     finally:
         W.QMessageBox.information = orig
+    from app.qt import bg_import
+
+    assert bg_import.wait(add.result_info["background"])  # 첫 이미지 카드만 먼저, 나머지는 뒤에서
     assert add.result_info["added"] and service.project_overview(info.dir)["groups"][0]["files"][0]["pages"] == 3
 
 
@@ -610,7 +613,13 @@ def test_add_files_dialog_cuts_pdf_pages_into_cards(tmp_path):
         dlg.accept()
     finally:
         W.QMessageBox.information = orig
-    assert dlg.result_info["added"] and "2쪽 → 카드 12장" in dlg.result_info["warnings"][0]
+    # 첫 쪽 카드만 먼저 넣고 창을 닫는다. 나머지 쪽은 뒤에서 (bg_import)
+    assert dlg.result_info["added"] and "첫 시트 카드 6장" in dlg.result_info["warnings"][0]
+    run = dlg.result_info["background"]
+    from app.qt import bg_import
+
+    assert run is not None and bg_import.wait(run) and run.ok, run.message
+    assert "나머지 카드 6장" in run.message
     f = service.project_overview(info.dir)["groups"][0]["files"][0]
     assert f["pages"] == 12
     fd = Path(f["dir"])
@@ -672,6 +681,9 @@ def test_add_files_dialog_manual_boxes_on_pdf_pages(tmp_path):
         dlg.accept()
     finally:
         W.QMessageBox.information = orig
+    from app.qt import bg_import
+
+    assert bg_import.wait(dlg.result_info["background"])
     f = service.project_overview(info.dir)["groups"][0]["files"][0]
     assert f["pages"] == 5
     assert workspace.file_settings(Path(f["dir"]))["from_images"]["manual"]
@@ -713,9 +725,12 @@ def test_add_files_dialog_pdf_runtime_error_mid_add(tmp_path, monkeypatch):
     dlg.new_name.setText("카드")
     dlg.accept()
     assert dlg.result_info and len(dlg.result_info["added"]) == 1
-    assert infos == []  # 알림 창 대신 부른 쪽(0B)이 알림 한 줄로 보인다: 못 넣은 것은 result_info["skipped"]에
-    assert any("나머지 파일을 넣지 못했습니다" in t and "broken" in t for t in dlg.result_info["skipped"])
-    assert problems == []
+    # 두 번째 PDF는 뒤에서 넣는다 (bg_import): 실패는 그 작업의 알림으로 (부른 쪽 0B가 알림 한 줄로 보인다)
+    from app.qt import bg_import
+
+    run = dlg.result_info["background"]
+    assert bg_import.wait(run) and not run.ok and "broken" in run.message
+    assert infos == [] and problems == []
     dlg.finished.emit(0)
 
     # 첫 파일부터 실패: 아무것도 넣지 않고 문제를 알린다 (창은 열린 채)

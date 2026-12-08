@@ -69,6 +69,7 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
             b.setDefault(False)
         self._load_page()
         self._load_regions()
+        self._watch_imports()  # 파일 넣기가 나머지 카드를 아직 뒤에서 붙이는 중이면 끝날 때 새로 고친다
         self.scene.selectionChanged.connect(self._on_selection)
         self.scene.changed_item.connect(self._on_geometry)
         self.scene.moving_item.connect(lambda _it: self.preview.schedule())

@@ -506,11 +506,23 @@ def pdf_page_count(pdf: Path | str) -> int:
         return 0
 
 
-def pdf_sheet_images(pdf: Path | str, out_dir: Path | str) -> list[Path]:
-    """한 쪽에 카드가 여러 장인 PDF: 쪽마다 PNG로 바꿔 out_dir에 둔다 (이미지 시트처럼 배열·수동으로 자르려고)."""
+def pdf_sheet_images(pdf: Path | str, out_dir: Path | str, pages: list[int] | None = None) -> list[Path]:
+    """한 쪽에 카드가 여러 장인 PDF: 쪽마다 PNG로 바꿔 out_dir에 둔다 (이미지 시트처럼 배열·수동으로 자르려고).
+    pages: 그 쪽(1부터)만 (None = 모든 쪽)."""
     from app import images
 
-    return images.pdf_to_images(pdf, out_dir)
+    return images.pdf_to_images(pdf, out_dir, pages=pages)
+
+
+def file_dpi(path: Path | str) -> tuple[float | None, int]:
+    """파일 넣기 창에 보일 해상도: (dpi 또는 None = 스캔 그림이 아닌 PDF, 쪽 수). 이미지는 파일에 적힌 dpi
+    (없거나 비정상이면 자를 때 쓰는 기본값), PDF는 첫 쪽이 스캔 그림 한 장이면 그 해상도."""
+    from app import images
+
+    if Path(path).suffix.lower() == ".pdf":
+        n, dpi = images.pdf_info(path)
+        return dpi, n
+    return images.image_dpi(path), 1
 
 
 def add_images(project_dir: Path | str, files: list, group: str, *, cols: int = 1, rows: int = 1,
@@ -571,6 +583,88 @@ def add_images(project_dir: Path | str, files: list, group: str, *, cols: int = 
     if fd is not None:
         _extract.back_to_extracting(workspace.load_project_info(project_dir))  # 새 카드: add_files와 같은 이유
     return ImageAddResult(group, fd, res.pages, res.warnings, skipped, r["has_regions"])
+
+
+def append_images(file_dir: Path | str, files: list, *, cols: int = 1, rows: int = 1, boxes: dict | None = None,
+                  card_mm: tuple[float, float] | None = None, progress=None, cancel=None) -> ImageAddResult:
+    """add_images로 넣은 파일에 시트 이미지를 더 잘라 카드를 뒤에 붙인다 (파일 넣기: 첫 시트만 먼저 넣어 영역 지정 창을
+    열고, 나머지 시트는 뒤에서 이것으로 붙인다). 모든 시트를 다 자른 뒤 카드 PDF를 한 번에 바꾼다: 중간에 취소하면
+    아무것도 붙이지 않는다 (반쯤 붙은 파일이 남지 않게). 원본 이미지 사본·원래 배열 정보(from_images)도 이어 적는다."""
+    import os
+    import tempfile
+    import time
+
+    import pymupdf
+
+    from app import images, workspace
+    from app.progress import noop
+
+    fd = Path(file_dir)
+    progress = progress or noop
+    imgs = [Path(f) for f in files if images.is_image(f)]
+    skipped = [f"{Path(f).name}: 이미지가 아님" for f in files if not images.is_image(f)]
+    group = workspace.read_json(fd.parents[1] / "group.json")["name"]
+    if not imgs:
+        return ImageAddResult(group, fd, 0, [], skipped)
+    src = sorted((fd / "source").glob("*.pdf"))
+    if not src:
+        raise ValueError(f"{fd.name}: 카드 PDF가 없습니다")
+    warnings: list[str] = []
+    sheets = []
+    with tempfile.TemporaryDirectory() as td:
+        parts = []
+        norm = {str(Path(k)): v for k, v in (boxes or {}).items()}
+        for i, f in enumerate(imgs):
+            if cancel is not None:
+                cancel.check()
+            if boxes is not None and norm.get(str(f)) == []:  # 수동: 카드 자리를 그리지 않은 시트는 넣지 않는다
+                continue
+            progress(_base.ProgressEvent("import", i, len(imgs), f"카드 자르는 중: {f.name} ({i + 1}/{len(imgs)})"))
+            res = images.images_to_pdf([f], Path(td) / f"part{i:04d}.pdf", cols, rows, boxes=boxes,
+                                       card_mm_size=card_mm if boxes is None else None)
+            parts.append(res.pdf)
+            sheets += res.sheets
+            warnings += res.warnings
+        if cancel is not None:
+            cancel.check()
+        progress(_base.ProgressEvent("import", len(imgs), len(imgs), "카드 PDF에 붙이는 중"))
+        tmp = Path(td) / "merged.pdf"
+        if not parts:
+            return ImageAddResult(group, fd, 0, warnings, skipped)
+        with pymupdf.open(src[0]) as doc:
+            before = doc.page_count
+            for p in parts:
+                with pymupdf.open(p) as part:
+                    doc.insert_pdf(part)
+            added = doc.page_count - before
+            doc.save(tmp, garbage=3, deflate=True)
+        for k in range(120):  # 화면이 그 쪽을 그리려고 잠깐 열고 있으면 바꾸지 못한다: 30초까지 기다려 다시
+            try:
+                os.replace(tmp, src[0])
+                break
+            except PermissionError:
+                if k == 119:
+                    raise
+                time.sleep(0.25)
+    keep = fd / "source" / "images"
+    keep.mkdir(parents=True, exist_ok=True)
+    settings = workspace.file_settings(fd)  # 붙이는 동안 화면이 쓴 값(뺄 쪽 등)을 덮지 않게 지금 다시 읽는다
+    fi = dict(settings.get("from_images") or {"files": [], "cols": cols, "rows": rows, "sheets": []})
+    names = list(fi.get("files") or [])
+    new_names = []
+    for f in imgs:
+        nm, k = f.name, 2
+        while nm.lower() in {x.lower() for x in names + new_names}:
+            nm, k = f"{f.stem}_{k}{f.suffix}", k + 1
+        new_names.append(nm)
+    fi["files"] = names + new_names
+    fi["sheets"] = list(fi.get("sheets") or []) + [c.layout() for c in sheets]
+    settings["from_images"] = fi
+    workspace.write_file_settings(fd, settings)
+    for f, nm in zip(imgs, new_names):
+        shutil.copyfile(f, keep / nm)
+    _extract.back_to_extracting(workspace.load_project_info(fd.parents[3]))  # 새 카드: add_images와 같은 이유
+    return ImageAddResult(group, fd, added, warnings, skipped)
 
 
 # ---------------------------------------------------------------- 이미지 시트 다시 자르기
@@ -746,7 +840,9 @@ __all__ = [
     "card_reading_order",
     "pdf_page_count",
     "pdf_sheet_images",
+    "file_dpi",
     "add_images",
+    "append_images",
     "RecutCheck",
     "recut_check",
     "recut_file",

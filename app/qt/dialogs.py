@@ -462,6 +462,8 @@ class AddFilesDialog(QDialog):
         self.project_dir = Path(project_dir)
         self.result_info = None
         self._pdf_pages: dict[str, list[str]] = {}  # PDF 경로 -> 쪽 그림 (배열·수동 자르기용, 임시 폴더)
+        self._pdf_first: dict[str, str] = {}  # PDF 경로 -> 첫 쪽 그림만 (미리 보기·넣기는 첫 쪽만 먼저 그린다)
+        self._pdf_dirs: dict[str, Path] = {}  # PDF 경로 -> 쪽 그림 폴더
         self._tmp = None
         self.finished.connect(lambda _r: self._cleanup())
         self.setWindowTitle("파일 넣기")
@@ -596,10 +598,22 @@ class AddFilesDialog(QDialog):
     def _add_path(self, f: str) -> None:
         if f in self.all_files():
             return
-        it = QListWidgetItem(f"{Path(f).name}")
+        res = self._dpi_text(f)
+        it = QListWidgetItem(f"{Path(f).name}" + (f"  ·  {res}" if res else ""))
         it.setData(Qt.ItemDataRole.UserRole, f)
-        it.setToolTip(f)
+        it.setToolTip(f + (f"\n해상도: {res}" if res else ""))
         self.files.addItem(it)
+
+    @staticmethod
+    def _dpi_text(f: str) -> str:
+        """목록에 보일 해상도: ‘600dpi’, PDF는 ‘12쪽 · 스캔 600dpi’ 또는 ‘12쪽 · 스캔 아님’ (파일을 못 읽으면 빈 글)."""
+        try:
+            dpi, n = service.file_dpi(f)
+        except Exception:  # noqa: BLE001 - 해상도는 보이기만 한다 (깨진 파일은 넣을 때 알린다)
+            return ""
+        if Path(f).suffix.lower() == ".pdf":
+            return f"{n}쪽 · " + (f"스캔 {round(dpi)}dpi" if dpi else "스캔 아님")
+        return f"{round(dpi)}dpi" if dpi else ""
 
     def image_files(self) -> list[str]:
         return [f for f in self.all_files() if Path(f).suffix.lower() in IMAGE_EXTS]
@@ -611,19 +625,38 @@ class AddFilesDialog(QDialog):
         if self._tmp is not None:
             self._tmp.cleanup()
             self._tmp = None
-            self._pdf_pages = {}
+            self._pdf_pages, self._pdf_first, self._pdf_dirs = {}, {}, {}
 
-    def pdf_pages(self, pdf: str) -> list[str]:
-        """PDF 쪽 그림 (처음 부를 때 만든다). 배열·수동으로 자를 때만 쓴다."""
-        if pdf not in self._pdf_pages:
+    def _pdf_dir(self, pdf: str) -> Path:
+        if pdf not in self._pdf_dirs:
             import tempfile
 
             if self._tmp is None:
                 self._tmp = tempfile.TemporaryDirectory(prefix="ct_pdf_sheets_")
-            out = Path(self._tmp.name) / str(len(self._pdf_pages))
+            self._pdf_dirs[pdf] = Path(self._tmp.name) / str(len(self._pdf_dirs))
+        return self._pdf_dirs[pdf]
+
+    def pdf_first_page(self, pdf: str) -> str:
+        """PDF 첫 쪽 그림만 (자를 자리 미리 보기·넣기의 첫 시트). 모든 쪽을 그리지 않는다 (큰 스캔 PDF는 오래 걸린다)."""
+        if pdf in self._pdf_pages:
+            return self._pdf_pages[pdf][0]
+        if pdf not in self._pdf_first:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                self._pdf_pages[pdf] = [str(p) for p in service.pdf_sheet_images(pdf, out)]
+                self._pdf_first[pdf] = str(service.pdf_sheet_images(pdf, self._pdf_dir(pdf), pages=[1])[0])
+            finally:
+                QApplication.restoreOverrideCursor()
+        return self._pdf_first[pdf]
+
+    def pdf_pages(self, pdf: str) -> list[str]:
+        """PDF 쪽 그림 (처음 부를 때 만든다. 첫 쪽을 이미 그렸으면 나머지만). 수동으로 자를 때 쓴다."""
+        if pdf not in self._pdf_pages:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                first = self._pdf_first.get(pdf)
+                rest = None if first is None else list(range(2, self._page_count(pdf) + 1))
+                out = [] if rest == [] else service.pdf_sheet_images(pdf, self._pdf_dir(pdf), pages=rest)
+                self._pdf_pages[pdf] = ([first] if first else []) + [str(p) for p in out]
             finally:
                 QApplication.restoreOverrideCursor()
         return self._pdf_pages[pdf]
@@ -743,9 +776,9 @@ class AddFilesDialog(QDialog):
         if not cands:
             return
         path = cands[0]
-        if path.lower().endswith(".pdf"):  # PDF는 첫 쪽으로 미리 본다
+        if path.lower().endswith(".pdf"):  # PDF는 첫 쪽으로 미리 본다 (첫 쪽만 그린다)
             try:
-                path = self.pdf_pages(path)[0]
+                path = self.pdf_first_page(path)
             except Exception as e:  # noqa: BLE001
                 show_problem(self, "PDF 쪽을 그림으로 바꾸지 못했습니다", str(e), "PDF가 열리는지 확인하세요.")
                 return
@@ -792,54 +825,68 @@ class AddFilesDialog(QDialog):
                 show_error(self, "카드 자리를 그리지 않았습니다", "‘수동으로 영역 지정’은 카드 자리를 직접 그려야 합니다.",
                            "‘카드 자리 그리기…’를 눌러 이미지·PDF 쪽 위에 카드마다 사각형을 그리세요.")
                 return
-        if cut_pdfs:  # 아무것도 넣기 전에 모든 PDF를 그림으로 (깨진 PDF 때문에 반만 넣지 않게)
-            try:
-                for pdf in pdfs:
-                    self.pdf_pages(pdf)
-            except Exception as e:  # noqa: BLE001 - pymupdf는 RuntimeError 계열을 낸다
-                show_problem(self, "PDF 쪽을 그림으로 바꾸지 못했습니다", f"{Path(pdf).name}: {e}", "PDF가 열리는지 확인하세요.")
-                return
+        cols, rows = self.layout_choice()
+        card_mm = self._card_mm_for(cols, rows)
+        # 넣을 단위: PDF 하나 = 파일 하나, 이미지 모두 = 파일 하나. 첫 단위의 첫 시트만 여기서 넣고(영역 지정 창을 빨리
+        # 열려고) 나머지 시트·파일은 뒤에서 (bg_import). 배열 PDF는 첫 쪽만 먼저 그림으로 바꾼다 (큰 스캔은 오래 걸린다)
+        units = []  # [(종류 "pdf"|"img", PDF 경로|None, 시트 목록|None(아직 안 그린 PDF), 수동 상자|None)]
         try:
             if cut_pdfs:
-                cols, rows = self.layout_choice()
-                for pdf in pdfs:  # PDF 하나 = 파일 하나 (쪽 그림을 이미지처럼 자른다)
-                    pages = self.pdf_pages(pdf)
-                    own = None if boxes is None else {p: boxes.get(p, []) for p in pages}  # 안 그린 쪽은 넣지 않음
-                    if own is not None and not any(own.values()):
-                        skipped.append(f"{Path(pdf).name}: 카드 자리를 그리지 않아 넣지 않음")
-                        continue
-                    if own is not None and not all(own.values()):
-                        warnings.append(f"{Path(pdf).name}: 카드 자리를 그리지 않은 "
-                                        f"{sum(1 for v in own.values() if not v)}쪽은 넣지 않았습니다")
-                    ri = service.add_images(self.project_dir, pages, group, cols=cols, rows=rows,
-                                            name=Path(pdf).stem, new_group=new, regions_from=regions_from,
-                                            boxes=own, origin_pdf=pdf, card_mm=self._card_mm_for(cols, rows))
-                    new, regions_from = False, None
-                    if ri.file_dir:
-                        added.append(ri.file_dir)
-                        warnings.insert(0, f"{Path(pdf).name}: {len(pages)}쪽 → 카드 {ri.pages}장")
-                    skipped += ri.skipped
-                    warnings += ri.warnings
-                    has_regions = ri.has_regions
-                pdfs = []
-            if pdfs:
+                for pdf in pdfs:
+                    if boxes is not None:  # 수동: 그리느라 모든 쪽을 이미 그렸다
+                        pages = self.pdf_pages(pdf)
+                        own = {p: boxes.get(p, []) for p in pages}  # 안 그린 쪽은 넣지 않음
+                        if not any(own.values()):
+                            skipped.append(f"{Path(pdf).name}: 카드 자리를 그리지 않아 넣지 않음")
+                            continue
+                        if not all(own.values()):
+                            warnings.append(f"{Path(pdf).name}: 카드 자리를 그리지 않은 "
+                                            f"{sum(1 for v in own.values() if not v)}쪽은 넣지 않았습니다")
+                        units.append(("pdf", pdf, [p for p in pages if own[p]], own))
+                    else:
+                        self._page_count(pdf)  # 아무것도 넣기 전에 PDF가 열리는지 (깨진 PDF 때문에 반만 넣지 않게)
+                        units.append(("pdf", pdf, None, None))
+            if imgs:
+                own = None if boxes is None else {p: boxes.get(p, []) for p in imgs}
+                units.append(("img", None, [p for p in imgs if own is None or own.get(p) != []] or imgs, own))
+            if units and units[0][2] is None:
+                kind, pdf, _s, own = units[0]
+                units[0] = (kind, pdf, [self.pdf_first_page(pdf)], own)  # 나머지 쪽은 뒤에서 그린다
+        except Exception as e:  # noqa: BLE001 - pymupdf는 RuntimeError 계열을 낸다
+            show_problem(self, "PDF 쪽을 그림으로 바꾸지 못했습니다", str(e), "PDF가 열리는지 확인하세요.")
+            return
+        first_fd, later = None, []
+        try:
+            for idx, (kind, pdf, sheets, own) in enumerate(units):
+                # 첫 시트를 넣을 단위: 앞 단위가 아무것도 넣지 못했으면(이미 있는 이름 등) 다음 단위로
+                label = Path(pdf).name if pdf else f"이미지 {len(imgs)}장"
+                if sheets is None:
+                    sheets = [self.pdf_first_page(pdf)]  # 나머지 쪽은 뒤에서 그린다
+                rest_n = (self._page_count(pdf) if pdf and own is None else len(sheets)) - 1
+                name = Path(pdf).stem if pdf else (self.img_name.text().strip() or None)
+                ri = service.add_images(self.project_dir, sheets[:1], group, cols=cols, rows=rows, name=name,
+                                        new_group=new, regions_from=regions_from, boxes=own, origin_pdf=pdf,
+                                        card_mm=card_mm)
+                new, regions_from = False, None
+                skipped += ri.skipped
+                warnings += ri.warnings
+                has_regions = ri.has_regions
+                if ri.file_dir:
+                    added.append(ri.file_dir)
+                    first_fd = ri.file_dir
+                    warnings.insert(0, f"{label}: 첫 시트 카드 {ri.pages}장" +
+                                    (f"을 넣었고 나머지 {rest_n}장은 뒤에서 넣는 중입니다" if rest_n > 0 else ""))
+                    if rest_n > 0:
+                        later.append(("append", ri.file_dir, pdf if own is None else None, sheets[1:], own, label))
+                    later += [("add", None, p, s, o, Path(p).name if p else f"이미지 {len(imgs)}장")
+                              for _k, p, s, o in units[idx + 1:]]
+                    break
+            if pdfs and not cut_pdfs:
                 r = service.add_files(self.project_dir, pdfs, group, new_group=new, regions_from=regions_from)
                 added += r["added"]
                 skipped += r["skipped"]
                 has_regions = r["has_regions"]
                 new, regions_from = False, None  # 그룹은 이미 만들어졌다
-            if imgs:
-                cols, rows = self.layout_choice()
-                ri = service.add_images(self.project_dir, imgs, group, cols=cols, rows=rows,
-                                        name=self.img_name.text().strip() or None, new_group=new,
-                                        regions_from=regions_from, boxes=boxes, card_mm=self._card_mm_for(cols, rows))
-                if ri.file_dir:
-                    added.append(ri.file_dir)
-                skipped += ri.skipped
-                warnings += ri.warnings
-                has_regions = ri.has_regions
-                if ri.file_dir:
-                    warnings.insert(0, f"이미지 {len(imgs)}장 → 카드 {ri.pages}장 ({ri.file_dir.name})")
         except (FileExistsError, KeyError, ValueError, OSError, RuntimeError) as e:  # pymupdf 오류는 RuntimeError 계열
             group_made = self.r_new.isChecked() and not new  # 새 그룹은 앞 파일에서 이미 만들어졌다 (다시 만들 수 없음)
             if not added and not group_made:
@@ -847,9 +894,64 @@ class AddFilesDialog(QDialog):
                 return
             # 앞 파일이 들어갔거나 새 그룹이 만들어졌다: 창을 닫아 목록을 새로 고치고, 못 넣은 것을 알린다
             skipped.append(f"나머지 파일을 넣지 못했습니다: {str(e).strip(chr(39))}")
+            if not first_fd:
+                later = []
+        run = self._start_rest(first_fd, later, group, cols, rows, card_mm) if first_fd and later else None
         self.result_info = {"group": group, "added": added, "skipped": skipped, "has_regions": has_regions,
-                            "warnings": warnings}
+                            "warnings": warnings, "background": run}
         super().accept()  # 경고(warnings)·못 넣은 것(skipped)은 부른 쪽(0B)이 알림 한 줄로 보인다
+
+    def _start_rest(self, first_fd: Path, later: list, group: str, cols: int, rows: int, card_mm):
+        """나머지 시트·파일을 뒤에서 넣는다 (쪽 그림 임시 폴더는 그 작업에 넘긴다). 끝나면 알림 한 줄을 돌려준다.
+        단위마다 따로: 한 단위가 실패해도 다른 단위는 넣고, 무엇이 들어가고 무엇이 빠졌는지 알린다."""
+        from app.qt import bg_import
+
+        project_dir = self.project_dir
+        dirs = {pdf: self._pdf_dir(pdf) for _k, _fd, pdf, _s, _o, _l in later if pdf}
+        counts = {pdf: self._page_count(pdf) for pdf in dirs}
+        img_name = self.img_name.text().strip() or None
+
+        def rest(progress, cancel):
+            ProgressEvent = service.ProgressEvent  # noqa: N806 (화면은 service만 부른다)
+            notes, failed = [], []
+            for kind, fd, pdf, sheets, own, label in later:
+                cancel.check()
+                try:
+                    sheets = list(sheets or [])
+                    want = (list(range(2 if kind == "append" else 1, counts[pdf] + 1))
+                            if pdf and own is None else [])  # 배열 PDF: 아직 안 그린 쪽 (첫 파일은 2쪽부터)
+                    steps = len(want) + len(sheets) + len(want) or 1  # 그리기 + 자르기 (진행 막대가 되돌아가지 않게)
+                    for i, p in enumerate(want):
+                        cancel.check()
+                        progress(ProgressEvent("import", i, steps,
+                                               f"{Path(pdf).name}: 쪽을 그림으로 바꾸는 중 ({i + 1}/{len(want)})"))
+                        sheets += [str(x) for x in service.pdf_sheet_images(pdf, dirs[pdf], pages=[p])]
+
+                    def cut_progress(ev, base=len(want)):
+                        progress(ProgressEvent(ev.stage, base + ev.done, steps, ev.message))
+                    if kind == "append":
+                        r = service.append_images(fd, sheets, cols=cols, rows=rows, boxes=own, card_mm=card_mm,
+                                                  progress=cut_progress, cancel=cancel)
+                        notes.append(f"{label}: 나머지 카드 {r.pages}장을 넣었습니다")
+                    else:
+                        r = service.add_images(project_dir, sheets, group, cols=cols, rows=rows,
+                                               name=Path(pdf).stem if pdf else img_name, boxes=own, origin_pdf=pdf,
+                                               card_mm=card_mm)
+                        notes.append(f"{label}: 카드 {r.pages}장을 넣었습니다" if r.file_dir
+                                     else f"{label}: 넣지 못함")
+                    notes += list(r.warnings) + list(r.skipped)
+                except service.Cancelled:
+                    raise
+                except Exception as e:  # noqa: BLE001 - 다른 단위는 계속 넣는다
+                    failed.append(f"{label}: " + ("나머지 카드를 넣지 못해 첫 시트의 카드만 들어 있습니다 (파일을 삭제하고 "
+                                                  "다시 넣으세요)" if kind == "append" else "넣지 못했습니다")
+                                  + f" — {e}")
+            if failed:
+                raise RuntimeError(" · ".join(failed + notes))
+            return " · ".join(notes)
+
+        tmp, self._tmp = self._tmp, None  # 창을 닫아도 쪽 그림을 지우지 않게 (작업이 끝나면 지운다)
+        return bg_import.start(first_fd, rest, tmp)
 
 
 class ExcludePagesDialog(QDialog):
