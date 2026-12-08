@@ -236,3 +236,55 @@ def test_paragraph_font_rows_fit_right_panel(qapp, tmp_path, monkeypatch):
     assert right <= viewport.width()
     v.edit_text.setPlainText(v._edit["box0"])  # 닫을 때 저장을 묻지 않게
     v.close()
+
+
+# ---------------------------------------------------------------- 9A: 비교 그림 좌우 ↔ 위아래
+def test_stack_compare_splits_side_by_side_at_separator(qapp):
+    import tempfile
+    from pathlib import Path
+
+    import numpy as np
+    from PySide6.QtGui import QPixmap
+
+    from app import report
+    from app.qt.results import stack_compare
+
+    left = np.full((40, 60, 3), 200, np.uint8)
+    right = np.full((30, 60, 3), 100, np.uint8)  # 짧은 쪽 아래는 분홍으로 채워진다
+    path = report.save(report.side_by_side(left, right), Path(tempfile.mkdtemp()) / "c.png")
+    pm = QPixmap(str(path))
+    out = stack_compare(pm)
+    bar = 18  # 이름 띠
+    assert (out.width(), out.height()) == (60, (40 + bar) + report.SEP + (30 + bar))
+    img = out.toImage()
+    assert img.pixelColor(5, bar + 5).red() == 200 and img.pixelColor(5, 40 + bar + report.SEP + bar + 5).red() == 100
+    plain = QPixmap(20, 10)
+    plain.fill()
+    assert stack_compare(plain).size() == plain.size()  # 비교 그림이 아니면 그대로
+
+
+def test_result_viewer_compare_layout_defaults_and_toggle(qapp, tmp_path):
+    from app.qt import ui_codes
+    from app.qt.results import ResultViewer
+    from tests.test_qt import _translated_project
+
+    info, fd = _translated_project(tmp_path)
+    service.erase_project(info.dir)
+    service.compose_project(info.dir)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.resize(1400, 900)
+    v.show()
+    wide = v.image.pixmap()
+    assert v.layout_btn.text() == "위아래로 보기" and wide.width() > wide.height()  # 카드 전체: 좌우
+    v.layout_btn.click()
+    tall = v.image.pixmap()
+    assert v.layout_btn.text() == "좌우로 보기" and tall.height() > tall.width()
+    v.regions.setCurrentRow(1)  # 영역: 기본 위아래
+    assert v.layout_btn.text() == "좌우로 보기"
+    v.layout_btn.click()
+    assert v.layout_btn.text() == "위아래로 보기"
+    v.regions.setCurrentRow(0)  # 카드 전체는 바꾼 대로(위아래) 기억
+    assert v.layout_btn.text() == "좌우로 보기"
+    assert ui_codes.button_code(v.layout_btn) == "9A-22"  # 다른 버튼 코드를 밀지 않는다
+    v._edit = None
+    v.close()

@@ -6,7 +6,7 @@ import html as _html
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QVBoxLayout,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 
 from app import service
 from app.qt.step_common import KEEP_LABEL, KEEP_UNDO_LABEL, ask_save_discard
-from app.qt import bg_erase, worker
+from app.qt import bg_erase, ui_codes, worker
 from app.qt.dialogs import (
     allow_maximize,
     ask_choice, card, erase_modes, file_label, fit_to_screen, grey_note, hint_bar, make_primary, page_title, section_title, set_hint, set_ok_text,
@@ -64,6 +64,70 @@ def _open(p: Path):
     from app.qt.main import open_path
 
     open_path(p)
+
+
+class SizeSpinBox(QSpinBox):
+    """글자 크기 % 칸 (9A-E02). 맨 아래 값(minimum)은 ‘영역 설정대로 (N %)’라는 표시일 뿐이라, 그대로 두면 Qt가
+    그 값(45)에서 한 칸 움직여 크게는 늘 50 %가 되었다. ‘영역 설정대로’에서 크게·작게를 누르면 영역 크기(base)에서
+    한 칸 움직인다 (작게도 누를 수 있게 한다)."""
+
+    base = 100  # 영역 설정 크기 (%): 화면이 칸을 고를 때 맞춘다
+
+    def stepBy(self, steps: int) -> None:
+        if self.value() != self.minimum():
+            super().stepBy(steps)
+            return
+        step = self.singleStep()
+        start = step * round(self.base / step)
+        self.setValue(max(self.minimum() + step, min(self.maximum(), start + steps * step)))
+
+    def stepEnabled(self):
+        if self.value() == self.minimum():
+            return QSpinBox.StepEnabledFlag.StepUpEnabled | QSpinBox.StepEnabledFlag.StepDownEnabled
+        return super().stepEnabled()
+
+
+def stack_compare(pm: QPixmap) -> QPixmap:
+    """‘원본 | 결과’를 좌우로 붙인 비교 그림(report.side_by_side)을 위아래로 다시 붙인다.
+    두 그림 사이 구분선(SEP_COLOR 세로 띠)은 맨 위 줄에서 찾는다: 그림 위의 이름 띠는 어두운 색이라 그 줄의 분홍은
+    구분선뿐이다. 구분선이 없으면(좌우 비교 그림이 아님) 그대로 돌려준다. 짧은 쪽 아래를 채운 분홍 줄은 잘라 낸다."""
+    import numpy as np
+
+    SEP, SEP_COLOR = service.COMPARE_SEP, service.COMPARE_SEP_COLOR
+
+    img = pm.toImage().convertToFormat(QImage.Format.Format_RGB888)
+    w, h = img.width(), img.height()
+    if w < 3 or h < 2:
+        return pm
+    a = np.frombuffer(img.constBits(), np.uint8, count=img.bytesPerLine() * h).reshape(h, img.bytesPerLine())
+    a = a[:, : w * 3].reshape(h, w, 3)
+    sep = np.all(a[0] == np.array(SEP_COLOR, np.uint8), axis=1)
+    xs = np.nonzero(sep)[0]
+    if not len(xs):
+        return pm
+    x0 = int(xs[0])
+    x1 = x0
+    while x1 < w and sep[x1]:
+        x1 += 1
+    if x0 == 0 or x1 >= w:
+        return pm
+
+    def content_h(part: np.ndarray) -> int:
+        filled = np.all(part == np.array(SEP_COLOR, np.uint8), axis=(1, 2))  # 줄 전체가 분홍 = 채움
+        hh = part.shape[0]
+        while hh > 1 and filled[hh - 1]:
+            hh -= 1
+        return hh
+
+    left, right = a[:, :x0], a[:, x1:]
+    lh, rh = content_h(left), content_h(right)
+    out = QPixmap(max(x0, w - x1), lh + SEP + rh)
+    out.fill(QColor(*SEP_COLOR))
+    painter = QPainter(out)
+    painter.drawPixmap(0, 0, pm, 0, 0, x0, lh)
+    painter.drawPixmap(0, lh + SEP, pm, x1, 0, w - x1, rh)
+    painter.end()
+    return out
 
 
 class ResultViewer(QDialog):
@@ -136,6 +200,14 @@ class ResultViewer(QDialog):
         self.regions.currentRowChanged.connect(lambda _r: self._show_region())
         self.image = QLabel()
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # 비교 그림을 좌우·위아래로 바꿔 보기. 기본: 카드 전체는 좌우, 영역은 위아래 (바꾸면 이 창에서 그 종류에 계속)
+        self._stacked = {"card": False, "region": True}
+        self._raw_pm: QPixmap | None = None  # 지금 보이는 비교 그림 (바꾸기 전 좌우 그대로)
+        self.layout_btn = QPushButton()
+        self.layout_btn.setObjectName("compare_layout_btn")  # 클릭 기록 이름
+        self.layout_btn.setAutoDefault(False)
+        self.layout_btn.setProperty(ui_codes.LAST, True)  # 버튼 코드를 밀지 않게 맨 뒤에 센다
+        self.layout_btn.clicked.connect(self.toggle_compare_layout)
         self.scroll = QScrollArea()
         self.scroll.setWidget(self.image)
         self.scroll.setWidgetResizable(True)
@@ -161,8 +233,8 @@ class ResultViewer(QDialog):
         self.erase_mode = QComboBox()
         self.erase_mode.setToolTip("이 카드의 고른 영역만 다른 방식으로 지웁니다. 다른 카드는 영역 설정대로입니다.")
         # 글자 크기·정렬: 이 카드만 (맨 아래 값 = 글꼴 창의 영역 설정대로)
-        self.edit_size = QSpinBox()
-        self.edit_size.setRange(45, 200)  # 맨 아래(45) = 영역 설정대로, 올리면 50·55·…
+        self.edit_size = SizeSpinBox()
+        self.edit_size.setRange(45, 200)  # 맨 아래(45) = 영역 설정대로, 크게·작게는 영역 크기에서 5씩
         self.edit_size.setSingleStep(5)
         self.edit_size.setSuffix(" %")
         self.edit_size.setMinimumWidth(190)  # ‘영역 설정대로 (100 %)’가 잘리지 않게
@@ -194,9 +266,7 @@ class ResultViewer(QDialog):
         self._offset_timer.timeout.connect(self._offset_preview)
         orow = QHBoxLayout()
         orow.setSpacing(4)
-        orow.addWidget(self.off_x)
-        orow.addWidget(self.off_y)
-        self.nudge_btns = []
+        self.nudge_btns = []  # 만드는 순서 ← → ↑ ↓ 그대로 (버튼 코드 9A-06~09)
         for txt, dx, dy, tip in (("←", -1, 0, "왼쪽으로 1pt"), ("→", 1, 0, "오른쪽으로 1pt"),
                                  ("↑", 0, -1, "위로 1pt"), ("↓", 0, 1, "아래로 1pt")):
             b = QPushButton(txt)
@@ -205,8 +275,14 @@ class ResultViewer(QDialog):
             b.setAutoDefault(False)
             b.setToolTip(tip + " (Shift를 누른 채면 5pt)")
             b.clicked.connect(lambda _c=False, a=dx, c=dy: self.nudge_text(a, c))
-            orow.addWidget(b)
             self.nudge_btns.append(b)
+        left, right, up, down = self.nudge_btns
+        # 놓는 자리: ← 가로 →  ↑ 세로 ↓ (가로 칸은 좌우 단추 사이, 세로 칸은 위아래 단추 사이)
+        for w in (left, self.off_x, right):
+            orow.addWidget(w)
+        orow.addSpacing(10)
+        for w in (up, self.off_y, down):
+            orow.addWidget(w)
         self.off_zero = QPushButton("원래 자리")
         self.off_zero.setAutoDefault(False)
         self.off_zero.setToolTip("옮긴 것을 0으로 (저장하면 원래 자리에 다시 넣습니다)")
@@ -334,7 +410,7 @@ class ResultViewer(QDialog):
         self.redo_hint = shortcut_hint("Ctrl+Enter 저장하고 다음 문제 쪽 · " + NAV_HINT)
         pages_title, regions_title = QLabel("<b>쪽</b>"), QLabel("<b>이 쪽 영역</b>")
         body = QWidget()
-        adopt(body, (self.run, self.info, *header_btns, self.region_head, self.scroll, self.footer, right, self.redo_btn,
+        adopt(body, (self.run, self.info, *header_btns, self.region_head, self.layout_btn, self.scroll, self.footer, right, self.redo_btn,
                      self.redo_hint, self.only, pages_title, self.pages, regions_title, self.regions, close, self.title,
                      self.state_chip, self.flash_label))
         self.nav = NavBox(self, NAV_SPEC, self._nav_go, self.flash_label, NO_TARGET)
@@ -368,7 +444,10 @@ class ResultViewer(QDialog):
         ll.addWidget(nav_w)
         cl = QVBoxLayout()
         cl.setSpacing(6)
-        cl.addWidget(self.region_head)
+        head_row = QHBoxLayout()
+        head_row.addWidget(self.region_head, 1)
+        head_row.addWidget(self.layout_btn)
+        cl.addLayout(head_row)
         cl.addWidget(self.scroll, 1)
         cl.addWidget(self.footer)
         rl = QVBoxLayout()
@@ -527,22 +606,47 @@ class ResultViewer(QDialog):
     def _set_pixmap(self, pm: QPixmap):
         """파일이 아닌 그림(저장 전 미리 보기)을 보여 준다."""
         self._img_path = None
+        self._show_compare(pm)
+
+    def _set_image(self, path: Path | None):
+        self._img_path = path
+        if not path:
+            self._raw_pm = None
+            self._sync_layout_btn()
+            self.image.setPixmap(QPixmap())
+            self.image.setText("비교 이미지가 없습니다")
+            return
+        self._show_compare(QPixmap(str(path)))
+
+    def _layout_kind(self) -> str:
+        return "card" if self.regions.currentRow() <= 0 else "region"
+
+    def _show_compare(self, pm: QPixmap) -> None:
+        """비교 그림을 지금 고른 배치(좌우·위아래)로 창에 맞춰 보여 준다 (원본보다 크게 키우지 않는다)."""
+        self._raw_pm = pm
+        self._sync_layout_btn()
+        if self._stacked[self._layout_kind()] and not pm.isNull():
+            pm = stack_compare(pm)
         room = self.scroll.viewport().size() - QSize(10, 10)
         if room.width() > 50 and room.height() > 50 and (pm.width() > room.width() or pm.height() > room.height()):
             pm = pm.scaled(room, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         self.image.setPixmap(pm)
 
-    def _set_image(self, path: Path | None):
-        self._img_path = path
-        if not path:
-            self.image.setPixmap(QPixmap())
-            self.image.setText("비교 이미지가 없습니다")
-            return
-        pm = QPixmap(str(path))
-        room = self.scroll.viewport().size() - QSize(10, 10)
-        if room.width() > 50 and room.height() > 50 and (pm.width() > room.width() or pm.height() > room.height()):
-            pm = pm.scaled(room, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        self.image.setPixmap(pm)  # 원본보다 크게 키우지 않는다
+    def _sync_layout_btn(self) -> None:
+        stacked = self._stacked[self._layout_kind()]
+        self.layout_btn.setText("좌우로 보기" if stacked else "위아래로 보기")
+        self.layout_btn.setToolTip("원본과 결과를 " + ("좌우로" if stacked else "위아래로") + " 놓아 봅니다"
+                                   " (카드 전체·영역마다 따로 기억합니다. 기본: 카드 전체는 좌우, 영역은 위아래)")
+        self.layout_btn.setEnabled(self._raw_pm is not None and not self._raw_pm.isNull())
+
+    def toggle_compare_layout(self) -> None:
+        """9A 비교 그림 좌우 ↔ 위아래."""
+        kind = self._layout_kind()
+        self._stacked[kind] = not self._stacked[kind]
+        if self._raw_pm is not None:
+            self._show_compare(self._raw_pm)
+        else:
+            self._sync_layout_btn()
 
     def _leave_ok(self, closing: bool = False) -> bool:
         """저장하지 않은 고침이 있으면 저장 / 버리기 / 취소를 묻는다 (기본 = 저장). 넘어가도 되면 True.
@@ -652,6 +756,7 @@ class ResultViewer(QDialog):
                 if info["paragraph_mode"] else info["ko"])
         self.edit_text.setPlainText(box0)
         self.edit_size.setSpecialValueText(f"영역 설정대로 ({round(info['region_size'] * 100)} %)")
+        self.edit_size.base = round(info["region_size"] * 100)
         self.edit_size.setValue(round(info["size"] * 100) if info["size"] else self.edit_size.minimum())
         self.edit_align.clear()
         ra = dict(ALIGN_TEXT).get(info["region_align"], "원문 줄을 따라감")
@@ -867,7 +972,7 @@ class ResultViewer(QDialog):
                                        self.edit_font.currentData() or None, self._size_value(),
                                        self.edit_align.currentData() or "",
                                        self._para_fonts() if e["info"]["paragraph_mode"] else None,
-                                       offset=self._offset(), paragraph_breaks=br)
+                                       offset=self._offset(), paragraph_breaks=br, compare=True)
         except Exception as ex:  # noqa: BLE001
             if silent:
                 self.edit_note.setText(f"미리 보기를 만들지 못했습니다: {ex}")
@@ -884,7 +989,7 @@ class ResultViewer(QDialog):
         pm = QPixmap()
         pm.loadFromData(png, "PNG")
         self._set_pixmap(pm)
-        self.edit_note.setText("위 그림은 저장 전 미리 보기입니다 (지우기 방식을 바꾼 것은 저장해야 보입니다)")
+        self.edit_note.setText("위 그림은 원본 | 저장 전 미리 보기입니다 (지우기 방식을 바꾼 것은 저장해야 보입니다)")
 
     def _advance_to_next_problem(self, page: int) -> None:
         """다시 넣은 뒤: page 뒤쪽에서 문제 있는 첫 쪽으로 (없으면 알린다). ‘문제 쪽만’ 보기에서 고친 쪽이 빠져도 맞게 센다."""
@@ -992,7 +1097,7 @@ class ResultViewer(QDialog):
             self.region_head.setText("카드 전체")
         elif r < len(p["regions"]):
             self._set_image(p["regions"][r]["png"])
-            self.region_head.setText(f"영역: {p['regions'][r]['name']} — 원본 | 결과 크게 비교")
+            self.region_head.setText(f"영역: {p['regions'][r]['name']} — 원본·결과 크게 비교")
 
     def sheet_images(self) -> list[Path]:
         d = self.run_dir()

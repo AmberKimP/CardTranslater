@@ -382,8 +382,9 @@ def _sync_source_breaks(fd: Path, page: int, region: str, ko: str, breaks: list[
 def card_preview(file_dir: Path | str, page: int, region: str, text: str | None, font: str | None,
                  size: float | None = None, align: str | None = None,
                  paragraph_fonts: dict | None = None, offset: tuple[float, float] | None = None,
-                 paragraph_breaks: list[int] | None = None) -> bytes | None:
+                 paragraph_breaks: list[int] | None = None, compare: bool = False) -> bytes | None:
     """결과 보기에서 저장 전에 그 칸을 한글 넣기와 똑같이 그려 본 PNG (지금 지운 카드 위). 못 그리면 None.
+    compare: 원본 칸을 같은 배율로 왼쪽에 붙인 ‘원본 | 미리 보기’ 그림 (결과 보기의 평소 비교 그림처럼).
     offset: 화면에서 옮기는 중인 글 위치 (dx, dy) pt (None이면 저장된 위치).
     화면에서 고른 그대로 그린다: font·size가 None이면 영역 글꼴·영역 크기, align ''이면 영역 정렬
     (None이면 저장된 정렬), paragraph_fonts: 이 카드의 문단마다 글꼴 (None이면 저장된 것)."""
@@ -410,8 +411,34 @@ def card_preview(file_dir: Path | str, page: int, region: str, text: str | None,
     paras = paragraph_fonts if paragraph_fonts is not None else \
         {int(i): v for i, v in ((((data.get("sentences") or {}).get(str(int(page))) or {}).get(region)) or {}).items()}
     off = tuple(offset) if offset is not None else tuple(card_text_offset(fd, page, region))
-    return font_plan.preview_render(fd, page, region, f, scale, al or None, None, ko, slots=slots, para_fonts=paras,
-                                    offset=off, para_breaks=paragraph_breaks)
+    png = font_plan.preview_render(fd, page, region, f, scale, al or None, None, ko, slots=slots, para_fonts=paras,
+                                   offset=off, para_breaks=paragraph_breaks)
+    if not (compare and png):
+        return png
+    src = font_plan.preview_source(fd, page, region)
+    if not src or not src.get("original_png"):
+        return png
+    return _side_by_side_png(src["original_png"], png)
+
+
+# 비교 그림(원본 | 결과)의 구분선: 화면이 좌우 그림을 위아래로 다시 붙일 때 쓴다 (app.report와 같은 값)
+from app.report import SEP as COMPARE_SEP, SEP_COLOR as COMPARE_SEP_COLOR  # noqa: E402
+
+
+def _side_by_side_png(left: bytes, right: bytes) -> bytes:
+    """PNG 둘을 ‘ORIGINAL | PREVIEW’로 나란히 (결과 보기의 원본 | 결과 비교 그림과 같은 모양)."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    from app import report
+
+    a = np.asarray(Image.open(io.BytesIO(left)).convert("RGB"))
+    b = np.asarray(Image.open(io.BytesIO(right)).convert("RGB"))
+    buf = io.BytesIO()
+    report.side_by_side(a, b, ("ORIGINAL", "PREVIEW (not saved)")).save(buf, "PNG")
+    return buf.getvalue()
 
 
 # ---------------------------------------------------------------- 화면용: 번역 검수
@@ -715,6 +742,8 @@ def redo_file(file_dir: Path | str, progress: _base.ProgressFn | None = None,
 
 # app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
 __all__ = [
+    "COMPARE_SEP",
+    "COMPARE_SEP_COLOR",
     "result_pages",
     "card_erase_info",
     "set_card_erase_mode",

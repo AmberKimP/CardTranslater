@@ -2426,7 +2426,11 @@ def test_result_viewer_keeps_each_cells_paragraph_fonts_and_preview_uses_region(
     assert v._para_combos[0].currentData() == GAEGU and not v.redo_btn.isEnabled()
     v.edit_size.setValue(v.edit_size.minimum())
     v.edit_size.stepUp()
-    assert v.edit_size.value() == 50  # 영역 설정대로 다음은 50 %
+    base = v.edit_size.base
+    assert v.edit_size.value() == base + 5  # 영역 설정대로에서 크게: 영역 크기에서 한 칸 (예전에는 늘 50 %)
+    v.edit_size.setValue(v.edit_size.minimum())
+    v.edit_size.stepDown()
+    assert v.edit_size.value() == max(50, base - 5)  # 작게도 영역 크기에서 한 칸
     # 미리 보기: font·size None = 영역 글꼴·크기 (저장된 이 카드 값이 아님)
     font_plan.save(fd, {"이름": SANS})
     service.save_card_edit(fd, 2, "이름", font=GAEGU, set_font=True, size=1.6, set_size=True)
