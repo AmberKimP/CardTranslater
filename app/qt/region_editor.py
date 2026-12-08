@@ -319,8 +319,8 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
         self.f_font_mode.addItem("한 칸 모두 같은 글꼴", "cell")
         self.f_font_mode.addItem("문단마다 글꼴 지정", "sentence")
         self.f_font_mode.setToolTip("한글 넣기 전 글꼴 창에서 글꼴을 고르는 단위\n"
-                                    "한 칸 모두 같은 글꼴: 카드의 이 칸 전체를 한 글꼴로 (기본)\n"
-                                    "문단마다 글꼴 지정: 칸 안의 문단(효과·설명·말한 사람 등)마다 다른 글꼴을 고를 수 있음")
+                                    "한 칸 모두 같은 글꼴: 카드의 이 칸 전체를 한 글꼴로\n"
+                                    "문단마다 글꼴 지정: 칸 안의 문단(효과·설명·말한 사람 등)마다 다른 글꼴을 고를 수 있음 (새로 그린 글자 영역의 기본)")
         self.f_keep_tall = QDoubleSpinBox()
         self.f_keep_tall.setRange(0, 200)
         self.f_keep_tall.setDecimals(1)
@@ -1140,6 +1140,8 @@ class RegionEditor(RegionFormMixin, RegionAlignPreviewMixin, QDialog):
     def _on_created(self, it: RegionItem):
         if it not in self._order:
             self._order.append(it)
+        if it.kind == "text":  # 새 글자 영역의 글꼴 단위(0F-C06) 기본: 문단마다 글꼴 지정 (예전 영역은 그대로)
+            it.data.setdefault("style", {}).setdefault("font_mode", "sentence")
         if it.kind == "ocr_exclude":  # 읽기 제외 = 보호 영역 + 글자 읽기에서도 빼기
             it.kind = "protect"
             it.data["ocr_exclude"] = True
