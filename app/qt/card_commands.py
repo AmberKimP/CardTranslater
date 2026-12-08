@@ -109,20 +109,10 @@ class CardCommands:
         return rn["name"], notes
 
     @staticmethod
-    def name_rows(targets: list[dict], name: str, ko: str, known: set | list) -> list[dict]:
-        """service.stage_icon_names에 넘길 줄. 이름이 비면 지우기. 새 이름이면 예전 한국어 이름을 끌고 가지 않는다."""
-        rows = []
-        for x in targets:
-            if not name:
-                rows.append({"group": x["group"], "clear": True})
-                continue
-            v = {"group": x["group"], "name": name}
-            if ko:
-                v["ko"] = ko
-            elif name not in known:
-                v["ko"] = ""
-            rows.append(v)
-        return rows
+    def name_rows(targets: list[dict], name: str) -> list[dict]:
+        """service.stage_icon_names에 넘길 줄. 이름이 비면 지우기."""
+        return [{"group": x["group"], "clear": True} if not name else {"group": x["group"], "name": name}
+                for x in targets]
 
     def stage_names(self, rows: list[dict]) -> None:
         self.svc.stage_icon_names(self.project_dir, rows)

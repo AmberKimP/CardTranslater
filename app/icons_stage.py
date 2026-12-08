@@ -6,7 +6,7 @@
 - 찾기 결과를 지우지 않는다. 영역을 확정하면 icons_review.import_rows(partial=True)가 그 자리만 이름 있는 자리로 고친다.
 - 원문의 아이콘 토큰이 찾기 결과와 달라진 칸(다시 추출·사람이 고친 원문 등)만 그 칸만 다시 찾아 합친다
   (stale_regions → rescan_regions). 다른 칸의 자리·줄 번호는 그대로다.
-- 아직 확정하지 않은 이름·한국어 이름·아이콘 아님은 그 줄(groups)에 "staged"로 적어 둔다 (확정 전).
+- 아직 확정하지 않은 이름·아이콘 아님은 그 줄(groups)에 "staged"로 적어 둔다 (확정 전).
 """
 
 from __future__ import annotations
@@ -139,7 +139,7 @@ def rescan_regions(info, work: Path, keys: set[tuple]):
 
 
 def stage(res, group: str, values: dict | None) -> None:
-    """줄의 확정 전 값 적기 (values None이면 지움). 키: name, ko, meaning, scale, not_icon, text."""
+    """줄의 확정 전 값 적기 (values None이면 지움). 키: name, meaning, scale, not_icon, text."""
     gi = res.groups.get(group)
     if gi is None:
         return
@@ -147,5 +147,5 @@ def stage(res, group: str, values: dict | None) -> None:
         gi.pop("staged", None)
         return
     st = dict(gi.get("staged") or {})
-    st.update({k: v for k, v in values.items() if k in ("name", "ko", "meaning", "scale", "not_icon", "text")})
+    st.update({k: v for k, v in values.items() if k in ("name", "meaning", "scale", "not_icon", "text")})
     gi["staged"] = st

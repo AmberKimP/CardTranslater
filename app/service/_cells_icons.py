@@ -265,7 +265,7 @@ class RereadResult:
     equiv_usd: float = 0.0  # Claude Code 요금제로 읽은 분량의 API 정가 환산 (청구되지 않음)
     reason: str = ""  # 멈춘·못 한 이유
     retry_after: str | None = None
-    # 아이콘이 바뀐 칸을 보통·정밀 읽기로 두 번 읽어(double=True) 두 결과가 같고 지금 원문과도 같아 확인이 끝남
+    # 아이콘이 바뀐 칸을 정밀 읽기로 읽어(double=True) 그 결과를 원문으로 씀 (아이콘 수가 원문과 같을 때)
     settled: bool = False
 
 
@@ -275,8 +275,9 @@ CELL_BLOCKED = ("다시 읽지 못했습니다", "응답에 이 칸의 결과가
 def reread_cells(cells: list[dict], *, model: str | None = None, engine: str | None = None, client=None,
                  progress: _base.ProgressFn | None = None, cancel: _base.CancelToken | None = None) -> dict:
     """② 원문 확인에서 아이콘 자리가 바뀐 칸을 차례로 다시 읽는다. cells: [{"file_dir", "page", "region"}].
-    model=None(기본): 원문 추출의 꼼꼼히 모드와 같은 두 모델(보통·정밀 읽기)로 모두 읽어, 두 결과가 같고 지금 원문과도
-    같으면 확인을 끝내고(icon_changed가 풀림) 아니면 ‘아이콘 고침 · 확인 필요’로 둔다 (비용은 한 번 읽기의 약 두 배).
+    model=None(기본): 정밀 읽기(원문 추출 꼼꼼히 모드의 다시 확인 모델) 하나로만 읽어 그 결과를 원문으로 쓴다
+    (확정한 [[이름]]·그림에 넣은 옆 숫자는 옮김, icon_changed가 풀림). 아이콘 수가 원문과 다르면 쓰지 않고
+    ‘아이콘 고침 · 확인 필요’로 둔다 (사용자 요청: 보통 읽기와 견주지 않는다).
     model을 주면 그 모델로 한 번만 읽어 rereads에 덧붙인다 (예전 동작, 원문·상태는 그대로).
     {"done": 읽은 수, "settled": 확인이 끝난 수, "failed": [(칸, 이유)], "state": done|paused|blocked, "reason",
     "retry_after", "spent_usd"}.
@@ -316,8 +317,8 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
                   engine: str | None = None, client=None, double: bool = False) -> RereadResult:
     """원문 확인 화면에서 고른 칸 하나만 다시 읽는다. 결과는 그 칸의 rereads에 덧붙이고, 원문(source)·
     readings(두 번 읽기 결과)·확인 필요는 바꾸지 않는다 — 칸 상태는 사람이 보고 저장할 때 바뀐다.
-    double=True: ② 원문 확인에서 아이콘 자리가 바뀐 칸 — 보통·정밀 읽기(원문 추출 꼼꼼히 모드의 두 모델)로 모두 읽어
-    readings에 둘을 남긴다 (_settle_icon_cell). model은 쓰지 않는다.
+    double=True: ② 원문 확인에서 아이콘 자리가 바뀐 칸 — 정밀 읽기(원문 추출 꼼꼼히 모드의 다시 확인 모델) 하나로만 읽어
+    그 결과를 원문으로 쓴다 (_adopt_precise, 사용자 요청: 보통 읽기와 견주지 않는다). model은 쓰지 않는다.
     시험 모드·뺀 쪽이어도 읽는다(사람이 고른 칸).
     한도·로그인 문제는 state="paused"·"blocked"로 돌려준다 (예외 아님)."""
     from app.extract import make_client, resolve_model
@@ -326,7 +327,7 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
     log = logging.getLogger("cardtranslater.extract")
     fd = Path(file_dir)
     try:
-        model_ids = ([resolve_model(m) for m in _extract.EXTRACT_MODES["double-check"]] if double
+        model_ids = ([resolve_model(_extract.EXTRACT_MODES["double-check"][1])] if double
                      else [resolve_model(model)])
     except ValueError as e:
         return RereadResult("blocked", reason=str(e))
@@ -342,7 +343,7 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
             return RereadResult("blocked", reason=f"Claude에 연결할 수 없습니다: {e}")
     entries: list[dict] = []
     spent = equiv = 0.0
-    for model_id in model_ids:  # 보통 읽기 먼저 (싸다): 그것이 한도에 걸리면 정밀 읽기에 돈을 쓰지 않는다
+    for model_id in model_ids:
         got = _read_cell(client, proj, page, reg, model_id, fd / "extract")
         if isinstance(got, RereadResult):  # 멈춤·실패: 먼저 읽은 결과는 ‘이 칸 다시 읽기’ 결과로 남긴다 (쓴 돈을 버리지 않게)
             if entries:
@@ -354,10 +355,10 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
         entries.append(entry)
         spent, equiv = spent + s, equiv + e
     if double:
-        a, b = entries
-        settled = _update_cell(fd, page, region, lambda cell: _settle_icon_cell(cell, a, b))
-        log.info("아이콘 고친 칸 두 번 읽음: %d쪽 %s (%s)", page, region,
-                 "같음 — 확인 끝" if settled else "확인 필요")
+        b = entries[0]
+        settled = _update_cell(fd, page, region, lambda cell: _adopt_precise(cell, b))
+        log.info("아이콘 고친 칸 정밀 읽기: %d쪽 %s (%s)", page, region,
+                 "원문으로 씀" if settled else "아이콘 수가 달라 확인 필요")
         return RereadResult("done", b["source"], b["uncertain"], b["note"], spent, equiv, settled=bool(settled))
 
     # 이미 읽은 칸에만 덧붙인다 (아직 읽지 않은 칸은 편집 칸에 넣어 주고, 저장할 때 원문이 생긴다)
@@ -467,6 +468,76 @@ def _icon_core(text, numbers: list | None = None, sets: bool = False) -> str:
 
 
 MARK = "\x00"  # 견줄 때 아이콘 하나 (글자로 나올 일이 없는 표시)
+
+
+def _reading_with_icons(cell: dict, reading: str, sets: bool = False) -> str | None:
+    """정밀 읽기 결과(reading, 아이콘은 [[?]])에 지금 원문의 아이콘 토큰([[이름]])을 순서대로 옮기고, ②가 아이콘
+    그림에 넣어 원문에서 뺀 옆 숫자(icon_numbers)도 같은 자리에서 뺀다. 아이콘 수가 원문과 다르면 None (옮길 수 없다).
+    sets: ②에서 세트로 합친 칸 — 붙어 있는 [[?]] 여럿을 원문의 토큰 하나로 본다."""
+    from app.icons import TOKEN_RE, number_near
+
+    src = cell.get("source")
+    src = "\n".join(src) if isinstance(src, list) else (src or "")
+    text = reading if isinstance(reading, str) else "\n".join(reading or [])
+    if sets:
+        text = re.sub(r"(\[\[[^\[\]]*\]\])(?:\s*\[\[[^\[\]]*\]\])+", r"\1", text)
+    names = [m.group(0) for m in TOKEN_RE.finditer(src)]
+    toks = list(TOKEN_RE.finditer(text))
+    if len(toks) != len(names):
+        return None
+    strip = {e["index"]: e for e in (cell.get("icon_numbers") or [])
+             if isinstance(e, dict) and isinstance(e.get("index"), int) and e.get("text")}
+    out, last = [], 0
+    for ti, t in enumerate(toks):
+        start, end = t.start(), t.end()
+        e = strip.get(ti)
+        hit = number_near(text, start, end) if e else None
+        cut_before = cut_after = None
+        if hit is not None and hit[0] == e.get("side", hit[0]) and text[hit[1]:hit[2]] == e["text"]:
+            if hit[0] == "before" and hit[1] >= last:
+                cut_before = hit[1]
+            elif hit[0] == "after":
+                cut_after = hit[2]
+        # 숫자와 아이콘 사이 빈칸은 숫자와 함께 빠진다 (그 사이 글을 넣지 않으므로)
+        out.append(text[last:cut_before if cut_before is not None else start])
+        out.append(names[ti])
+        last = cut_after if cut_after is not None else end
+    out.append(text[last:])
+    return "".join(out)
+
+
+def _adopt_precise(cell: dict, b: dict) -> bool:
+    """아이콘이 바뀐 칸을 정밀 읽기(b) 하나로 읽은 결과를 원문으로 쓴다. 썼으면 True.
+    - 원문의 [[이름]]·그림에 넣은 옆 숫자는 _reading_with_icons로 옮긴다 (② 원문 확인에서 정한 이름을 지킨다).
+    - 정밀 읽기의 아이콘 수가 원문과 다르면 쓰지 않고 ‘아이콘 고침 · 확인 필요’로 둔다 (사람이 ②에서 고른다).
+    결과는 readings에 둔다. 예전 readings·rereads는 아이콘을 고치기 전 결과라 before_icon_reread에 기록만 남긴다."""
+    from app.extract import prefer_punct
+    from app.icons import ICON_CHANGED_NOTE
+
+    sets = any("세트" in str(w) for w in (cell.get("icon_changed") or []))
+    new = _reading_with_icons(cell, b["source"], sets=sets)
+    prev = {k: cell[k] for k in ("readings", "rereads") if cell.get(k)}
+    if prev:
+        cell.setdefault("before_icon_reread", []).append({**prev, "at": b["at"]})
+    cell.pop("rereads", None)
+    cell["readings"] = [b]
+    cell.pop("icon_reread", None)  # ② 원문 확인 뒤 다시 읽기를 마침
+    notes = [s for s in (cell.get("note") or "").split(" / ") if s]
+    if new is not None:
+        cell.pop("icon_changed", None)
+        cell["icon_settled"] = True  # ‘아이콘 고침’ 알림 (확인할 칸 아님)
+        cell["source"] = prefer_punct(new, b["source"])
+        cell["uncertain"] = bool(b.get("uncertain"))
+        cell["note"] = " / ".join([s for s in notes if not s.startswith((ICON_CHANGED_NOTE, "아이콘 고친 뒤"))]
+                                 + [ICON_SETTLED_NOTE] + ([b["note"]] if b.get("note") else []))
+        return True
+    cell["uncertain"] = True
+    cell.pop("icon_settled", None)
+    cell["icon_changed"] = cell.get("icon_changed") or ["다시 읽어 확인 필요"]
+    cell["note"] = " / ".join([s for s in notes if not s.startswith("아이콘 고친 뒤")]
+                              + ["아이콘 고친 뒤 정밀 읽기의 아이콘 수가 원문과 다름"
+                                 + (f". {b['note']}" if b.get("note") else "")])
+    return False
 
 
 def _settle_icon_cell(cell: dict, a: dict, b: dict) -> bool:
@@ -580,12 +651,12 @@ def icons_pending(project_dir: Path | str) -> int:
 
 def icon_review(project_dir: Path | str) -> dict | None:
     """find_icons 뒤 ② 원문 확인 표: 카드의 아이콘 하나 = 한 줄 (세트에 포함된 자리는 빼고).
-    {"groups": [{"group", "occ", "image", "dict_image", "suggest"(이름 칸에 처음 보일 이름), "meaning", "ko", "scale",
+    {"groups": [{"group", "occ", "image", "dict_image", "suggest"(이름 칸에 처음 보일 이름), "meaning", "scale",
     "named"(원문에 이미 있는 이름), "dict", "dict_how", "how_label", "shape", "shape_count"(같은 모양 줄 수), "count"(1),
     "card": (파일 폴더, 쪽), "card_label", "region", "line", "order", "examples", "where": [자리 하나], "not_icon",
     "absorbed_group", "absorbed_name", "reason", "first", "set_size", "issue"}], "known": [사전 이름]}.
     줄은 카드 순서(파일·쪽, 그 안에서는 원문 순서). 찾기 결과가 없으면 None.
-    이름 칸: 확정된 이름 → 사전과 모양이 같은 이름 → 모델 제안. 그 이름이 사전에 있으면 뜻·한국어 이름·크기는 사전 값."""
+    이름 칸: 확정된 이름 → 사전과 모양이 같은 이름 → 모델 제안. 그 이름이 사전에 있으면 뜻·크기는 사전 값."""
     from app import icons, workspace
 
     info = workspace.load_project_info(project_dir)
@@ -626,7 +697,6 @@ def icon_review(project_dir: Path | str) -> dict | None:
             "dict_image": str(dimg) if dimg is not None and dimg.exists() else None,
             "suggest": name,
             "meaning": (e.get("meaning", "") if e else gi.get("meaning", "")) or "",
-            "ko": (e.get("ko", "") if e else gi.get("ko", "")) or "",
             "scale": float(e.get("scale", icons.DEFAULT_SCALE)) if e else icons.DEFAULT_SCALE,
             "named": o.named, "dict": gi.get("dict", ""), "dict_how": gi.get("dict_how", ""),
             "how_label": ICON_HOW_LABEL.get(gi.get("dict_how", ""), ""),
@@ -644,10 +714,9 @@ def icon_review(project_dir: Path | str) -> dict | None:
             "absorbed_name": gi.get("absorbed_name", ""),  # (예전) 세트 첫 자리가 사전 이름으로 바로 바뀐 경우
             "reason": o.reason if not gi.get("rep") else "",
             "first": min(order[x.id] for x in members)})
-    for g in groups:  # 사람이 봐야 하는 것 (창에서 노랑): 위치 못 찾음·이름 빈 칸·한국어 이름 빈 칸 (아이콘 아님이면 없음)
+    for g in groups:  # 사람이 봐야 하는 것 (창에서 노랑): 위치 못 찾음·이름 빈 칸 (아이콘 아님이면 없음)
         g["issue"] = "" if g["not_icon"] else (
-            "위치 못 찾음" if not (g["image"] or g["named"]) else "이름 없음" if not g["suggest"].strip()
-            else "한국어 이름 없음" if not g["ko"].strip() else "")
+            "위치 못 찾음" if not (g["image"] or g["named"]) else "이름 없음" if not g["suggest"].strip() else "")
     # 카드 순서 (문제 카드를 위로 올리는 것은 화면이 한다: 사람이 적는 값에 따라 바뀌므로)
     groups.sort(key=lambda g: g["first"])
     return {"groups": groups, "known": sorted(dic)}
@@ -1248,8 +1317,8 @@ def restore_icon(project_dir: Path | str, occ_id: str) -> dict:
 
 
 def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None = None, client=None) -> dict:
-    """한 묶음(직접 잡아 새로 생긴 줄)만 이름·뜻·한국어 이름을 제안 받아 저장한다.
-    {"suggest", "meaning", "ko"} (못 받으면 빈 값과 "note")."""
+    """한 묶음(직접 잡아 새로 생긴 줄)만 이름·뜻을 제안 받아 저장한다.
+    {"suggest", "meaning"} (못 받으면 빈 값과 "note")."""
     from app import icons, workspace
     from app.extract import make_client
     from app.extract_cc import ClaudeCodeClient
@@ -1259,7 +1328,7 @@ def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None
     res = icons.load_scan(work)
     gi = res.groups.get(group)
     if not gi or not gi.get("rep"):
-        return {"suggest": "", "meaning": "", "ko": "", "note": "그림이 없는 줄"}
+        return {"suggest": "", "meaning": "", "note": "그림이 없는 줄"}
     one = icons.ScanResult([o for o in res.occurrences if o.id == gi["rep"]], {group: dict(gi)})
     try:
         if client is None:
@@ -1267,22 +1336,22 @@ def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None
             client = ClaudeCodeClient() if eng == "claude-code" else make_client()
         icons.suggest_names(one, client, _extract.ICON_SUGGEST_MODEL, work / "suggest")
     except Exception as e:  # noqa: BLE001 - 제안 없이도 직접 적으면 된다
-        return {"suggest": "", "meaning": "", "ko": "", "note": f"이름 제안을 받지 못함: {getattr(e, 'reason', e)}"}
+        return {"suggest": "", "meaning": "", "note": f"이름 제안을 받지 못함: {getattr(e, 'reason', e)}"}
     res = icons.load_scan(work)  # 그사이 바뀌었을 수 있어 다시 읽고 이 줄만 고친다
     how = ""
     if group in res.groups:
-        for k in ("suggest", "meaning", "ko"):
+        for k in ("suggest", "meaning"):
             if one.groups[group].get(k):
                 res.groups[group][k] = one.groups[group][k]
         how = icons.resolve_suggested_name(info, res, group)  # 이미 있는 이름과 겹치면 같은 아이콘 / 다른 이름
         icons.save_scan(work, res)
     g = res.groups.get(group) or one.groups[group]
-    return {"suggest": g.get("suggest", ""), "meaning": g.get("meaning", ""), "ko": g.get("ko", ""),
+    return {"suggest": g.get("suggest", ""), "meaning": g.get("meaning", ""),
             "dict": g.get("dict", ""), "name_clash": how}
 
 
 def icon_dictionary(project_dir: Path | str) -> list[dict]:
-    """게임 아이콘 사전: [{"name", "image", "ko", "meaning", "scale", "uses"}] (이름 순)."""
+    """게임 아이콘 사전: [{"name", "image", "meaning", "scale", "uses"}] (이름 순)."""
     from app import icons, workspace
 
     info = workspace.load_project_info(project_dir)
@@ -1291,15 +1360,14 @@ def icon_dictionary(project_dir: Path | str) -> list[dict]:
     out = []
     for name, e in sorted(d.items()):
         png = icons.icons_dir(info) / e.get("file", f"{name}.png")
-        out.append({"name": name, "image": str(png) if png.exists() else None, "ko": e.get("ko", ""),
-                    "meaning": e.get("meaning", ""), "scale": float(e.get("scale", icons.DEFAULT_SCALE)),
+        out.append({"name": name, "image": str(png) if png.exists() else None, "meaning": e.get("meaning", ""), "scale": float(e.get("scale", icons.DEFAULT_SCALE)),
                     "uses": uses.get(name, 0)})
     return out
 
 
 @_locked
 def update_icon_dictionary(project_dir: Path | str, rows: list[dict]) -> dict:
-    """사전 고치기. rows: [{"name", "ko", "meaning", "scale", "reset"}].
+    """사전 고치기. rows: [{"name", "meaning", "scale", "reset"}].
     reset이면 그 아이콘을 원문에서 [[?]]로 되돌리고 사전에서 뺀다 (다시 ‘아이콘 이름’으로 정한다).
     돌려줌 {"updated": [이름], "reset": {이름: 되돌린 곳 수}}."""
     from app import icons, workspace
@@ -1312,7 +1380,7 @@ def update_icon_dictionary(project_dir: Path | str, rows: list[dict]) -> dict:
         e = d["icons"].get(name)
         if e is None or r.get("reset"):
             continue
-        new = {"ko": r.get("ko", e.get("ko", "")), "meaning": r.get("meaning", e.get("meaning", "")),
+        new = {"meaning": r.get("meaning", e.get("meaning", "")),
                "scale": float(r.get("scale") or e.get("scale", icons.DEFAULT_SCALE))}
         if any(e.get(k) != v for k, v in new.items()):
             e.update(new)
@@ -1327,7 +1395,7 @@ def update_icon_dictionary(project_dir: Path | str, rows: list[dict]) -> dict:
 @_locked
 def confirm_icons(project_dir: Path | str, rows: list[dict], partial: bool = False) -> _extract.IconImportResult:
     """화면에서 정한 아이콘 이름을 사전에 넣고 원문을 바꾼다.
-    rows: [{"group", "name", "meaning", "ko", "scale", "not_icon"}].
+    rows: [{"group", "name", "meaning", "scale", "not_icon"}].
     partial: 넘긴 줄만 확정하고 찾기 결과를 남긴다 (② 원문 확인의 영역 확정, icons_review.import_rows)."""
     from app import icons, workspace
 
@@ -1336,9 +1404,9 @@ def confirm_icons(project_dir: Path | str, rows: list[dict], partial: bool = Fal
     if not (work / "scan.json").exists():
         return _extract.IconImportResult("blocked", blocking=["아이콘 찾기 결과가 없습니다"])
     xl = [{"묶음": r["group"], "이름": r.get("name", ""), "뜻(원문)": r.get("meaning", ""),
-           "한국어 이름": r.get("ko", ""), "처리": icons.NOT_ICON if r.get("not_icon") else "",
+           "처리": icons.NOT_ICON if r.get("not_icon") else "",
            "글자": r.get("text", ""),
-           # keep_dict: 사전에 있는 아이콘과 같다고 고른 줄 — 사전의 한국어 이름·뜻·크기를 덮어쓰지 않는다
+           # keep_dict: 사전에 있는 아이콘과 같다고 고른 줄 — 사전의 뜻·크기를 덮어쓰지 않는다
            "표시 크기": "" if r.get("keep_dict") else (r.get("scale") or icons.DEFAULT_SCALE)} for r in rows]
     r = icons.import_rows(info, xl, work, partial=partial)
     if r.blocking:

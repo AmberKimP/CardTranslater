@@ -56,12 +56,12 @@ def test_rows_with_same_name_become_one_dictionary_entry_with_first_row_picture(
     info, fd = _project(tmp_path, "1차", pages=2)
     service.find_icons(info.dir, suggest=False)
     g1, g2 = service.icon_review(info.dir)["groups"]
-    r = service.confirm_icons(info.dir, [{"group": g1["group"], "name": "coin", "ko": "금화", "meaning": "Gold"},
-                                         {"group": g2["group"], "name": "coin", "ko": "동전"}])
+    r = service.confirm_icons(info.dir, [{"group": g1["group"], "name": "coin", "meaning": "Gold"},
+                                         {"group": g2["group"], "name": "coin", "meaning": "Coin"}])
     assert r.state == "confirmed" and r.added == ["coin"] and r.replaced == 2
     e = icons.load_dictionary(info)["icons"]["coin"]
-    assert e["ko"] == "금화" and e["meaning"] == "Gold"  # 적힌 첫 값
-    assert any("금화" in n and "동전" in n for n in r.notes)  # 서로 다르면 알린다 (막지는 않음)
+    assert e["meaning"] == "Gold" and "ko" not in e  # 적힌 첫 값 (한국어 이름은 저장하지 않는다)
+    assert any("Gold" in n and "Coin" in n for n in r.notes)  # 서로 다르면 알린다 (막지는 않음)
 
 
 # ---------------------------------------------------------------- 사전 이름은 미리 채우기만
@@ -73,7 +73,7 @@ def test_dictionary_match_prefills_name_without_changing_source(tmp_path):
     assert _source(fd, 2) == "AB[[?]]CD" and "자동" not in _cell(fd, 2).get("icon_note", "")
     row = next(g for g in service.icon_review(info.dir)["groups"] if g["where"][0]["page"] == 2)
     assert row["suggest"] == "coin" and row["dict_how"] == "same" and row["how_label"] == "사전과 모양 같음"
-    assert row["ko"] == "금화" and not row["issue"]
+    assert not row["issue"]  # 한국어 이름이 없어도 이슈가 아니다
     # 사람이 확정하면 그때 바뀐다
     rows = [{"group": g["group"], "name": g["suggest"], "keep_dict": True} for g in service.icon_review(info.dir)["groups"]]
     out = service.confirm_icons(info.dir, rows)
@@ -104,14 +104,14 @@ def test_confirmed_icon_rename_and_not_icon(tmp_path):
     service.find_icons(info.dir, suggest=False)
     rows = {g["where"][0]["page"]: g for g in service.icon_review(info.dir)["groups"]}
     out = service.confirm_icons(info.dir, [
-        {"group": rows[1]["group"], "name": "gold", "ko": "금"},  # 이름 바꿈 -> 새 사전 항목 (그 줄 그림)
+        {"group": rows[1]["group"], "name": "gold", "meaning": "Gold"},  # 이름 바꿈 -> 새 사전 항목 (그 줄 그림)
         {"group": rows[2]["group"], "not_icon": True},  # 아이콘 아님 -> 원문에서 뺌
         {"group": rows[3]["group"], "not_icon": True, "text": "●"}])  # 글자로
     assert out.state == "confirmed", out.blocking
     assert [_source(fd, p) for p in (1, 2, 3)] == ["AB[[gold]]CD", "ABCD", "AB●CD"]
     assert out.added == ["gold"] and out.removed == 1
     d = icons.load_dictionary(info)["icons"]
-    assert d["gold"]["ko"] == "금" and (icons.icons_dir(info) / "gold.png").exists()
+    assert d["gold"]["meaning"] == "Gold" and (icons.icons_dir(info) / "gold.png").exists()
     # 아이콘 아님으로 뺀 칸은 ② 원문 확인에서 다시 읽을 칸
     assert {c["page"] for c in out.changed_cells} == {2, 3}
 

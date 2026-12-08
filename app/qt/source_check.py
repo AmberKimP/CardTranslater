@@ -37,7 +37,7 @@ DOT = {"fix": "#E5484D", "check": "#F5A623", "reading": "#4A90D9", "todo": "#C7C
 ROW_BG = {"fix": "#FDECEC", "check": "#FFF8DB", "reading": "#EEF5FD", "keep": "#F7F7F9"}
 PENDING_BG, PENDING_FG = "#EFE6FA", "#5A2D91"
 PROBLEM = ("fix", "check", "reading")
-KIND_STATE = {"lost": "위치 못 찾음", "unnamed": "이름 없음", "no_ko": "한국어 이름 없음", "pending": "확정 전",
+KIND_STATE = {"lost": "위치 못 찾음", "unnamed": "이름 없음", "pending": "확정 전",
               "ok": "확정됨"}
 
 GO_GLOSSARY_TEXT = "닫고 ③ 용어집으로"
@@ -242,7 +242,7 @@ class SourceCheckDialog(QDialog):
         cl.addLayout(body, 1)
 
         # ---- 아이콘 종류 탭
-        self.kind_cols = ["그림", "이름", "한국어 이름", "표시 크기", "쓰인 곳", "상태", "아이콘 아님"]
+        self.kind_cols = ["그림", "이름", "표시 크기", "쓰인 곳", "상태", "아이콘 아님"]
         self.kind_table = QTableWidget(0, len(self.kind_cols))
         self.kind_table.setHorizontalHeaderLabels(self.kind_cols)
         self.kind_table.verticalHeader().setVisible(False)
@@ -254,12 +254,11 @@ class SourceCheckDialog(QDialog):
         kh = self.kind_table.horizontalHeader()
         kh.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         kh.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        kh.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
-        kh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        kh.setSectionResizeMode(4, QHeaderView.ResizeMode.Interactive)
-        kh.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
-        kh.setSectionResizeMode(6, QHeaderView.ResizeMode.Fixed)
-        for col, w in ((0, 90), (1, 200), (2, 200), (3, 110), (4, 170), (6, 100)):
+        kh.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        kh.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        kh.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        kh.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
+        for col, w in ((0, 90), (1, 200), (2, 110), (3, 170), (5, 100)):
             self.kind_table.setColumnWidth(col, w)
         self.kind_widgets: list[dict] = []
         kinds_tab = QWidget()
@@ -276,7 +275,7 @@ class SourceCheckDialog(QDialog):
         self.dict_layout.setContentsMargins(8, 10, 8, 8)
         self.dict_panel: IconDictionaryPanel | None = None
         self.dict_save = QPushButton("사전 저장")
-        self.dict_save.setToolTip("이 탭에서 고친 한국어 이름·뜻·표시 크기를 게임 아이콘 사전에 저장합니다")
+        self.dict_save.setToolTip("이 탭에서 고친 뜻·표시 크기를 게임 아이콘 사전에 저장합니다")
         self.dict_save.clicked.connect(self.save_dictionary)
 
         self.tabs = QTabWidget()
@@ -291,7 +290,7 @@ class SourceCheckDialog(QDialog):
         self.tabs.setCornerWidget(self.rescan_btn, Qt.Corner.TopRightCorner)
 
         # ---- 아래
-        self.note = grey_note("확정한 영역 중 아이콘이 모두 끝난 영역은 바로 다시 읽습니다 (보통·정밀 두 번)")
+        self.note = grey_note("확정한 영역 중 아이콘이 모두 끝난 영역은 바로 정밀 읽기로 다시 읽어 그 결과를 원문으로 씁니다")
         self.reading_label = QLabel()
         self.reading_label.setStyleSheet(f"background: {CHIP_BG['reading']}; border-radius: 10px; padding: 3px 12px;")
         self.reading_label.setVisible(False)
@@ -496,7 +495,7 @@ class SourceCheckDialog(QDialog):
         return "reading" if _nk(r["key"]) in self.reading else r["status"]
 
     def _is_problem_card(self, card: dict) -> bool:
-        # 확정 전만으로는 문제가 아니다 (모두 확정으로 넣는다). 추측한 이름은 region_status가 ‘볼 것’으로 만든다
+        # 확정 전만으로는 문제가 아니다 (모두 확정으로 넣는다). 사전과 비슷한 모양으로 채운 이름은 region_status가 ‘볼 것’으로 만든다
         return any(self._status(r) in PROBLEM for r in card["regions"])
 
     def _worst(self, card: dict) -> str:
@@ -598,7 +597,7 @@ class SourceCheckDialog(QDialog):
             return True
         src = r.get("source")
         text = "\n".join(src) if isinstance(src, list) else (src or "")
-        hay = [text, str(r.get("region", ""))] + [e["name"] for e in r["icons"]] + [e.get("ko", "") for e in r["icons"]]
+        hay = [text, str(r.get("region", ""))] + [e["name"] for e in r["icons"]]
         return any(q in h.lower() for h in hay)
 
     def _filtered_cards(self) -> list[dict]:
@@ -954,10 +953,9 @@ class SourceCheckDialog(QDialog):
             else:
                 img.setText("그림 없음")
             t.setItem(i, 0, img)
-            name, ko = QLineEdit(), QLineEdit()
+            name = QLineEdit()
             name.setPlaceholderText("영문·숫자·_")
             name.setCompleter(self._completer)
-            ko.setPlaceholderText("한국어 이름")
             scale = NoWheelSpinBox()
             scale.setRange(0.3, 4.0)
             scale.setSingleStep(0.05)
@@ -978,18 +976,16 @@ class SourceCheckDialog(QDialog):
             state = QTableWidgetItem()
             state.setFlags(Qt.ItemFlag.ItemIsEnabled)
             t.setCellWidget(i, 1, name)
-            t.setCellWidget(i, 2, ko)
-            t.setCellWidget(i, 3, scale)
-            t.setCellWidget(i, 4, uses)
-            t.setItem(i, 5, state)
-            t.setCellWidget(i, 6, not_icon)
+            t.setCellWidget(i, 2, scale)
+            t.setCellWidget(i, 3, uses)
+            t.setItem(i, 4, state)
+            t.setCellWidget(i, 5, not_icon)
             t.setRowHeight(i, 56)
-            w = {"name": name, "ko": ko, "scale": scale, "not_icon": not_icon, "uses": ul_label, "state": state,
+            w = {"name": name, "scale": scale, "not_icon": not_icon, "uses": ul_label, "state": state,
                  "img": img}
             self.kind_widgets.append(w)
             self._sync_kind(i)
             name.editingFinished.connect(lambda r=i: self._edited(r, "name"))
-            ko.editingFinished.connect(lambda r=i: self._edited(r, "ko"))
             scale.editingFinished.connect(lambda r=i: self._edited(r, "scale"))
             not_icon.toggled.connect(lambda _v, r=i: self._edited(r, "not_icon"))
 
@@ -1007,13 +1003,12 @@ class SourceCheckDialog(QDialog):
     def _sync_kind(self, i: int):
         """한 줄의 칸들을 데이터에 맞춘다 (치고 있는 칸은 건드리지 않는다)."""
         k, w = self._kinds[i], self.kind_widgets[i]
-        for key, val in (("name", k["name"]), ("ko", k["ko"])):
-            ed = w[key]
-            if not ed.hasFocus() and ed.text() != val:
-                ed.blockSignals(True)
-                ed.setText(val)
-                ed.blockSignals(False)
-            ed.setProperty("last", ed.text())
+        ed = w["name"]
+        if not ed.hasFocus() and ed.text() != k["name"]:
+            ed.blockSignals(True)
+            ed.setText(k["name"])
+            ed.blockSignals(False)
+        ed.setProperty("last", ed.text())
         sc = w["scale"]
         if not sc.hasFocus():
             sc.blockSignals(True)
@@ -1025,10 +1020,9 @@ class SourceCheckDialog(QDialog):
         ni.setChecked(bool(k["not_icon"]))
         ni.blockSignals(False)
         off = bool(k["not_icon"])
-        for key in ("name", "ko", "scale"):
+        for key in ("name", "scale"):
             w[key].setEnabled(not off)
         w["name"].setStyleSheet("" if off or w["name"].text().strip() else f"border: 1px solid {DOT['fix']};")
-        w["ko"].setStyleSheet("" if off or w["ko"].text().strip() else "background: #FFE066;")
         names = k.get("names") or []
         multi = len(names) > 1
         if multi:
@@ -1041,7 +1035,7 @@ class SourceCheckDialog(QDialog):
         if off:
             text = "아이콘 아님"
         w["state"].setText(text)
-        color = {"lost": CHIP_BG["fix"], "unnamed": CHIP_BG["fix"], "no_ko": "#FFF0B3", "pending": PENDING_BG,
+        color = {"lost": CHIP_BG["fix"], "unnamed": CHIP_BG["fix"], "pending": PENDING_BG,
                  "ok": "#FFFFFF"}.get(k["state"], "#FFFFFF")
         w["state"].setBackground(QBrush(QColor("#FFF0B3" if multi and not off else color)))
 
@@ -1052,10 +1046,6 @@ class SourceCheckDialog(QDialog):
         if field == "name":
             val = w["name"].text().strip()
             if val == (w["name"].property("last") or "").strip():
-                return
-        elif field == "ko":
-            val = w["ko"].text().strip()
-            if val == (w["ko"].property("last") or "").strip():
                 return
         elif field == "scale":
             val = float(w["scale"].value())
@@ -1192,7 +1182,7 @@ class SourceCheckDialog(QDialog):
         self.saved = True
         if not self._closed:
             self.refresh()
-        v = self._viewer  # 열린 카드 보기도: ‘읽는 중’을 풀고 새 읽은 결과(보통·정밀)를 보인다
+        v = self._viewer  # 열린 카드 보기도: ‘읽는 중’을 풀고 새 읽은 결과(정밀 읽기)를 보인다
         if v is not None:
             try:
                 if v.isVisible():

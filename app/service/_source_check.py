@@ -176,7 +176,7 @@ def _copy_same_shape(res, groups: set[str]) -> set[str]:
             left.add(g)
             continue
         gi["suggest"] = _staged_name(src) or firm_dict(src) or src.get("suggest")
-        for k in ("meaning", "ko"):
+        for k in ("meaning",):
             v = (src.get("staged") or {}).get(k) or src.get(k)
             if v:
                 gi[k] = v
@@ -274,7 +274,6 @@ def _icon_entries(info, res, dic: dict) -> dict[tuple, list[dict]]:
             dimg = str(p) if p.exists() else None
         out.setdefault((_norm(icons.occ_dir(info, o.file)), o.page, o.region), []).append({
             "occ": o.id, "group": g, "name": name, "named": o.named, "shape": gi.get("shape", ""),
-            "ko": str(st.get("ko") or e.get("ko") or gi.get("ko") or ""),
             "meaning": str(st.get("meaning") or e.get("meaning") or gi.get("meaning") or ""),
             "scale": float(st.get("scale") or e.get("scale") or icons.DEFAULT_SCALE),
             "text": str(st.get("text") or ""), "not_icon": not_icon, "in_dict": name in dic,
@@ -458,13 +457,11 @@ def region_status(cell: dict, icons_: list[dict]) -> tuple[str, list[str]]:
     elif cell.get("uncertain"):
         reasons.append("확실하지 않음")
         check = True
-    # 아무도 보지 않은 확정 전 이름 (원본 그대로 칸은 위에서 끝남: 그 칸의 아이콘 이름은 쓰이지 않는다).
-    # 확정하면 이 이름이 원문에 들어가 번역(뜻)과 한글 넣기(그림)에 쓰인다: 확정 전에 한 번 본다
-    n_suggest = sum(1 for i in icons_ if i.get("guess") == "suggest")
+    # 사전과 모양이 비슷하기만 한 이름 (원본 그대로 칸은 위에서 끝남: 그 칸의 아이콘 이름은 쓰이지 않는다).
+    # 확정하면 그 사전 그림이 한글 넣기에 그대로 들어가므로 확정 전에 한 번 본다.
+    # Claude가 지은 새 이름(guess "suggest")은 보지 않는다 (사용자 결정): 이름은 열쇠일 뿐이고, 이미 있는 이름과 겹치면
+    # 제안을 받을 때 resolve_suggested_name이 그림을 견줘 같은 아이콘이거나 _2를 붙인 다른 이름으로 바꾼다
     n_similar = sum(1 for i in icons_ if i.get("guess") == "similar")
-    if n_suggest:
-        reasons.append(f"이름 추측 {n_suggest}개")
-        check = True
     if n_similar:
         reasons.append(f"사전과 비슷한 모양 이름 {n_similar}개")
         check = True
@@ -510,7 +507,7 @@ def source_check_rows(project_dir: Path | str, files: list[dict]) -> list[dict]:
 
 def icon_kinds(project_dir: Path | str) -> list[dict]:
     """‘아이콘 종류’ 탭: 같은 모양 = 한 줄 (모양이 없는 줄 — 위치 못 찾음 — 은 줄마다 따로).
-    [{"shape", "groups": [줄], "image", "name", "names"(서로 다른 이름들), "ko", "scale", "uses", "state", "pending"}]."""
+    [{"shape", "groups": [줄], "image", "name", "names"(서로 다른 이름들), "scale", "uses", "state", "pending"}]."""
     from app import icons
 
     info, _work, res = _scan(project_dir)
@@ -537,16 +534,14 @@ def icon_kinds(project_dir: Path | str) -> list[dict]:
             state = "lost"
         elif any(e["state"] == "unnamed" for e in live):
             state = "unnamed"
-        elif not first["ko"].strip() and first["state"] != "not_icon":
-            state = "no_ko"
         elif any(e["pending"] for e in es):
             state = "pending"
         else:
             state = "ok"
-        out.append({**d, "name": first["name"], "names": names, "ko": first["ko"], "meaning": first["meaning"],
+        out.append({**d, "name": first["name"], "names": names, "meaning": first["meaning"],
                     "scale": first["scale"], "uses": len(es), "state": state, "in_dict": first["in_dict"],
                     "not_icon": all(e["not_icon"] for e in es), "pending": any(e["pending"] for e in es)})
-    rank = {"lost": 0, "unnamed": 1, "no_ko": 2, "pending": 3, "ok": 4}
+    rank = {"lost": 0, "unnamed": 1, "pending": 2, "ok": 3}
     out.sort(key=lambda x: (rank[x["state"]], -x["uses"]))
     return out
 
@@ -614,7 +609,7 @@ def resolve_icon_name(project_dir: Path | str, group: str, name: str, exclude_gr
 
 
 def stage_icon_names(project_dir: Path | str, entries: list[dict]) -> None:
-    """확정 전 값 적기: [{"group", "name"?, "ko"?, "meaning"?, "scale"?, "not_icon"?, "text"?}] 또는 {"group", "clear": True}.
+    """확정 전 값 적기: [{"group", "name"?, "meaning"?, "scale"?, "not_icon"?, "text"?}] 또는 {"group", "clear": True}.
     원문은 바꾸지 않는다 (영역 확정 때)."""
     from app import icons, icons_stage
 
@@ -636,13 +631,13 @@ def _rows_for(info, res, dic: dict, keys: set[tuple]) -> list[dict]:
             if not e["pending"]:
                 continue
             if e["state"] in ("not_icon", "absorbed"):
-                out.append({"group": e["group"], "name": "", "meaning": "", "ko": "", "not_icon": True,
+                out.append({"group": e["group"], "name": "", "meaning": "", "not_icon": True,
                             "text": e["text"], "scale": None})
             elif e["in_dict"]:
-                out.append({"group": e["group"], "name": e["name"], "meaning": "", "ko": "", "not_icon": False,
+                out.append({"group": e["group"], "name": e["name"], "meaning": "", "not_icon": False,
                             "text": "", "scale": None, "keep_dict": True})
             else:
-                out.append({"group": e["group"], "name": e["name"], "meaning": e["meaning"], "ko": e["ko"],
+                out.append({"group": e["group"], "name": e["name"], "meaning": e["meaning"],
                             "not_icon": False, "text": "", "scale": e["scale"]})
     return out
 

@@ -293,7 +293,7 @@ def order_conflicts(res: "ScanResult", o: "Occurrence") -> list[str]:
     return out
 
 
-SUGGEST_KEYS = ("suggest", "meaning", "ko")  # 줄(그림)에 붙은 모델 이름 제안
+SUGGEST_KEYS = ("suggest", "meaning")  # 줄(그림)에 붙은 모델 이름 제안
 MOVED_IOU = 0.3  # 다시 잡은 상자가 예전 상자와 이만큼도 안 겹치면 다른 그림으로 본다
 
 
@@ -651,7 +651,7 @@ def reopen_icon(info, work: Path, anchor_occ: str, ti: int) -> dict:
     en = _ic.entry_number(e)
     # 사전 항목과 숫자가 맞을 때만 그 이름을 쓴다 (예전 항목은 자리에 숫자가 없을 때만): 맞지 않으면 확정이 막힌다
     fits = not (restored_num and not o.number) and (en == o.num if en is not None else o.num == "")
-    res.groups[o.group].update(suggest=name if fits else "", meaning=e.get("meaning", ""), ko=e.get("ko", ""))
+    res.groups[o.group].update(suggest=name if fits else "", meaning=e.get("meaning", ""))
     if fits:
         # 사전의 그 아이콘으로 미리 고른다. 숫자를 되살렸는데 그림에 넣지 못했으면 고르지 않는다 (숫자가 달라 확정이 막힘)
         res.groups[o.group]["dict"] = name

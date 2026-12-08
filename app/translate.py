@@ -209,19 +209,20 @@ def unique_sources(sources) -> list[tuple[str, str, str]]:
 
 
 def _icon_hint(batch, icons: dict | None) -> str:
-    """묶음에 나오는 아이콘의 뜻·한국어 이름 (조사 고르기와 보조형/대체형 판단에 쓴다)."""
+    """묶음에 나오는 아이콘의 뜻 (조사 고르기와 보조형/대체형 판단에 쓴다)."""
     names = sorted({n for text, _r, _k in batch for n in _ICON.findall(text)})
     if not names or not icons:
         return ""
-    info = {n: {"meaning": icons.get(n, {}).get("meaning", ""), "ko": icons.get(n, {}).get("ko", "")} for n in names}
-    return ("\nIcons (keep each [[name]] exactly as written; when an icon stands alone for a noun, pick the "
-            "Korean particle after it as if it were its ko name): " + json.dumps(info, ensure_ascii=False))
+    info = {n: icons.get(n, {}).get("meaning", "") for n in names}
+    return ("\nIcon meanings (keep each [[name]] exactly as written; when an icon stands alone for a noun, pick the "
+            "Korean particle after it as if it were the Korean word for its meaning): "
+            + json.dumps(info, ensure_ascii=False))
 
 
 def run_translate(project_dir: Path, sources, glossary: list[dict], client, model: str, *,
                   game: str, work_dir: Path, progress=None, cancel=None,
                   icons: dict | None = None) -> TranslateResult:
-    """icons: 게임 아이콘 사전 {이름: {"meaning", "ko", ...}}."""
+    """icons: 게임 아이콘 사전 {이름: {"meaning", ...}}."""
     from app.extract import Paused, _iso_after, _pipelined, extract_workers
     from app.extract_cc import CardError, NotAvailable
     from app.llm import complete_json

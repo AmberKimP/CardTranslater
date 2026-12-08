@@ -94,14 +94,12 @@ def test_resolve_name_notes_and_fallback():
     assert CardCommands("P", Boom()).resolve_name(_e("a"), "lily", []) == ("lily", [])
 
 
-@pytest.mark.parametrize("name,ko,known,want", [
-    ("", "", set(), [{"group": "g-a", "clear": True}]),
-    ("lily", "백합", set(), [{"group": "g-a", "name": "lily", "ko": "백합"}]),
-    ("lily", "", set(), [{"group": "g-a", "name": "lily", "ko": ""}]),  # 새 이름: 한국어 이름 비움
-    ("lily", "", {"lily"}, [{"group": "g-a", "name": "lily"}]),  # 아는 이름: 한국어 이름 그대로
+@pytest.mark.parametrize("name,want", [
+    ("", [{"group": "g-a", "clear": True}]),
+    ("lily", [{"group": "g-a", "name": "lily"}]),
 ])
-def test_name_rows(name, ko, known, want):
-    assert CardCommands.name_rows([_e("a")], name, ko, known) == want
+def test_name_rows(name, want):
+    assert CardCommands.name_rows([_e("a")], name) == want
 
 
 def test_confirm_marks_reread_and_still(tmp_path):

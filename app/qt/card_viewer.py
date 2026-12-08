@@ -92,7 +92,7 @@ class CardViewer(CardFillMixin, QDialog):
         self._region_mode = "cell"
         self._pending_reload = False
         self._shown_key: tuple | None = None
-        self._fresh_reread: set = set()  # 아이콘을 모두 정한 뒤 보통·정밀 읽기로 다시 읽은 영역 (확정 때 또 읽지 않음)
+        self._fresh_reread: set = set()  # 아이콘을 모두 정한 뒤 정밀 읽기로 다시 읽은 영역 (확정 때 또 읽지 않음)
         self._build()
         self._fetch()
         self._show_region(self._initial_key(start))
@@ -449,7 +449,7 @@ class CardViewer(CardFillMixin, QDialog):
         self.close_btn.clicked.connect(self.close)
         self.nav_btns: dict[str, QPushButton] = {}
         for kind, text, tip in (
-                ("prev_bad", PREV_CONFIRM_TEXT, "이 영역을 확정하고 앞쪽에서 고칠 것·볼 것(추측한 아이콘 이름 포함)이 있는 영역으로"),
+                ("prev_bad", PREV_CONFIRM_TEXT, "이 영역을 확정하고 앞쪽에서 고칠 것·볼 것(사전과 비슷한 모양으로 채운 아이콘 이름 포함)이 있는 영역으로"),
                 ("prev", "◀ 이전 영역", "목록 순서로 앞 영역으로 (Alt+← 또는 Alt+↑, 첫 영역에서는 마지막 영역으로)"),
                 ("next", "다음 영역 ▶", "목록 순서로 다음 영역으로 (Alt+→ 또는 Alt+↓, 마지막 영역에서는 첫 영역으로)"),
                 ("next_card", "다음 카드 ▶▶", "다음 카드의 첫 문제 영역으로")):
@@ -754,22 +754,22 @@ class CardViewer(CardFillMixin, QDialog):
                        [("계속", "destructive"), ("취소", "reject")], default=1)
         return r == 0
 
-    def _name_edited(self, occ: str, name: str, ko: str) -> None:
-        """이름·한국어 이름을 적었다: ‘확정 전’으로 적어 둔다 (원문은 확정할 때 바뀜). 같은 모양 모두 적용이 켜져 있으면 모두.
+    def _name_edited(self, occ: str, name: str) -> None:
+        """이름을 적었다: ‘확정 전’으로 적어 둔다 (원문은 확정할 때 바뀜). 같은 모양 모두 적용이 켜져 있으면 모두.
         자리를 먼저 저장할 때 묻는 창이 뜨면 입력 칸이 포커스를 잃어 같은 신호가 또 올 수 있다: 한 번만 처리한다."""
         if getattr(self, "_naming", False):
             return
         self._naming = True
         try:
-            self._name_edited_now(occ, name, ko)
+            self._name_edited_now(occ, name)
         finally:
             self._naming = False
 
-    def _name_edited_now(self, occ: str, name: str, ko: str) -> None:
+    def _name_edited_now(self, occ: str, name: str) -> None:
         e = next((x for x in self._entries if x["occ"] == occ), None)
         if e is None or self._loading or self._rereading:
             return
-        if name == e["name"] and (not ko or ko == e["ko"]):
+        if name == e["name"]:
             return
         if not self._guard():
             self._schedule_reload()  # 적던 값을 되돌린다
@@ -793,8 +793,7 @@ class CardViewer(CardFillMixin, QDialog):
         if name:
             name, more = self.cmd.resolve_name(e, name, targets)
             notes += more
-        # 새 이름이면 예전 이름의 한국어 이름을 끌고 가지 않는다 (카드 보기에는 한국어 이름 칸이 없다)
-        rows = self.cmd.name_rows(targets, name, ko, self._known)
+        rows = self.cmd.name_rows(targets, name)
         try:
             self.cmd.stage_names(rows)
         except Exception as ex:  # noqa: BLE001
@@ -872,7 +871,7 @@ class CardViewer(CardFillMixin, QDialog):
 
     def _after_op(self, occ: str | None = None, msg: str = "", advance: str | None = None) -> None:
         """조작 뒤 다시 그린다. advance(조작 전 고른 자리 id)를 주면 다음 문제 아이콘으로 옮기고, 남은 문제가 없으면
-        이 영역을 보통·정밀 읽기로 다시 읽는다 (이 자리로 저장·아이콘 추가·삭제·합치기 뒤)."""
+        이 영역을 정밀 읽기로 다시 읽는다 (이 자리로 저장·아이콘 추가·삭제·합치기 뒤)."""
         if self.key is not None:  # 아이콘을 바꿨다: 앞서 다시 읽은 결과는 지금 아이콘 자리와 맞지 않을 수 있다
             self._fresh_reread.discard(_nk(self.key))
         self.changed.emit()
@@ -885,7 +884,7 @@ class CardViewer(CardFillMixin, QDialog):
 
     def _advance_icons(self, from_occ: str) -> None:
         """다음 문제(이름 없음·위치 못 찾음) 아이콘으로: 목록에서 from_occ 뒤의 것 → 없으면 첫 문제 아이콘.
-        문제가 하나도 없으면 새 아이콘 자리로 보통·정밀 읽기를 다시 해 ‘이것 쓰기’·원문 칸을 고친다."""
+        문제가 하나도 없으면 새 아이콘 자리로 정밀 읽기를 다시 해 ‘이것 쓰기’·원문 칸을 고친다."""
         probs = [e for e in self._entries if e.get("blocking")]
         if probs:
             order = [e["occ"] for e in self._entries]
@@ -1099,7 +1098,7 @@ class CardViewer(CardFillMixin, QDialog):
         return "두 아이콘의 자리를 원문 순서대로 바꿨습니다. 이름이 그림과 맞는지 확인하세요"
 
     def _suggest_then(self, occ: str, msg: str) -> None:
-        """손으로 잡은 자리에 이름이 없으면 Claude에게 이름·한국어 이름을 제안 받아 이름 칸에 채운 뒤 다시 그린다
+        """손으로 잡은 자리에 이름이 없으면 Claude에게 이름·뜻을 제안 받아 이름 칸에 채운 뒤 다시 그린다
         (사전과 모양이 같아 이름이 정해졌거나 연결할 수 없으면 바로). 제안은 ‘확정 전’ 값이 아니라 줄의 제안으로 남는다."""
         def after(note: str = ""):
             try:
@@ -1285,7 +1284,7 @@ class CardViewer(CardFillMixin, QDialog):
         self._after_op(msg="이 영역은 원본 그대로 둡니다" if keep else "이 영역을 다시 한글화합니다")
 
     def _reread(self, double: bool = False) -> None:
-        """이 영역 다시 읽기. double: 아이콘을 모두 정한 뒤 자동으로 — 보통·정밀 읽기 둘 다 (새 아이콘 자리로)."""
+        """이 영역 다시 읽기. double: 아이콘을 모두 정한 뒤 자동으로 — 정밀 읽기 하나로 (새 아이콘 자리로, 그 결과를 원문으로 씀)."""
         reg = self._region()
         if reg is None or self._rereading or not self._guard():
             return
@@ -1304,7 +1303,7 @@ class CardViewer(CardFillMixin, QDialog):
         if double:
             job = worker.Job(service.reread_region, reg["file_dir"], reg["page"], reg["region"], double=True,
                              engine=eng, with_progress=False)
-            title = f"아이콘을 모두 정했습니다 — {reg['page']}쪽 {reg['region']} 보통·정밀 읽기로 다시 읽는 중"
+            title = f"아이콘을 모두 정했습니다 — {reg['page']}쪽 {reg['region']} 정밀 읽기로 다시 읽는 중"
         else:
             job = worker.Job(service.reread_region, reg["file_dir"], reg["page"], reg["region"],
                              model=self.reread_model.currentData(), engine=eng, with_progress=False)
@@ -1375,7 +1374,7 @@ class CardViewer(CardFillMixin, QDialog):
             return None
         edits = {}
         if self._dirty() or _nk(reg["key"]) in self._fresh_reread:
-            # 고친 원문, 또는 아이콘을 모두 정한 뒤 이미 보통·정밀 읽기로 다시 읽은 영역: 원문 칸 글을 사람이 확인한 원문으로
+            # 고친 원문, 또는 아이콘을 모두 정한 뒤 이미 정밀 읽기로 다시 읽은 영역: 원문 칸 글을 사람이 확인한 원문으로
             # 저장한다 (확정 뒤 뒤에서 또 읽지 않게)
             value, breaks = self._edit_value(reg)
             edits = {tuple(reg["key"]): {"source": value, "breaks": breaks}}

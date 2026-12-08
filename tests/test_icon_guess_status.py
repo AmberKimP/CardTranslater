@@ -1,5 +1,6 @@
-"""② 원문 확인: 확정 전 아이콘 이름 중 아무도 보지 않은 이름(Claude 추측·사전과 비슷한 모양)만 ‘볼 것’이다.
-사람이 고른 이름·사전과 모양이 같은 이름은 확정 전이어도 문제가 아니다 (‘모두 확정’으로 넣는다)."""
+"""② 원문 확인: 확정 전 아이콘 이름 중 사전과 비슷한 모양으로 채운 이름만 ‘볼 것’이다.
+Claude가 지은 새 이름(추측)·사람이 고른 이름·사전과 모양이 같은 이름은 확정 전이어도 문제가 아니다
+(‘모두 확정’으로 넣는다. 추측한 이름이 이미 있는 이름과 겹치면 제안을 받을 때 resolve_suggested_name이 바꾼다)."""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ def _page1(info, fd):
 
 
 @pytest.mark.parametrize("gi, guess, status, reason", [
-    ({"suggest": "lily"}, "suggest", "check", "이름 추측 1개"),
+    ({"suggest": "lily"}, "suggest", "todo", None),  # Claude 추측: 보지 않아도 된다 (사용자 결정)
     ({"dict": "lily", "dict_how": "variant"}, "similar", "check", "사전과 비슷한 모양 이름 1개"),
     ({"dict": "lily", "dict_how": "legacy"}, "similar", "check", "사전과 비슷한 모양 이름 1개"),
     ({"dict": "lily", "dict_how": "same"}, "", "todo", None),
@@ -41,6 +42,11 @@ def test_unchecked_icon_names_need_a_look(tmp_path, gi, guess, status, reason):
     assert r["status"] == status
     if reason:
         assert reason in r["reasons"]
+
+
+def test_suggested_name_alone_is_not_a_problem():
+    status, reasons = service.region_status({"source": "A [[?]]"}, [{"state": "named", "guess": "suggest"}])
+    assert status == "todo" and not any("추측" in x for x in reasons)
 
 
 def test_guess_with_order_conflict_is_check():

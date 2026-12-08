@@ -19,13 +19,13 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------- 이름 제안 (모델)
 SUGGEST_SYSTEM ="""You name small icons printed inside board game card text, for a translation tool.
 For each icon image, give a short identifier (lowercase English letters, digits or _ only, e.g. coin, heart,
-sword), what the icon stands for in the original language of the card text (meaning), and a natural Korean name
-(ko) used when the icon replaces a noun in a Korean sentence. Use the sentence where it appears as context:
+sword) and what the icon stands for in the original language of the card text (meaning). Use the sentence where
+it appears as context:
 the icon's own place in the sentence is marked [[THIS]]; other icons in the sentence are [[?]] or [[name]] and are
 NOT part of this image. Name only what is drawn in the image itself — never combine it with a neighbouring icon or
 with words of the sentence (e.g. an arrow image next to the word for "crown" is just an arrow, not "crown_arrow").
 Each group is a visually different icon. A number, sign or small mark printed on or right next to the icon is
-part of that icon: put it in the identifier (e.g. gold_2, coin_plus1, card_minus) and in meaning/ko. Give two
+part of that icon: put it in the identifier (e.g. gold_2, coin_plus1, card_minus) and in the meaning. Give two
 groups the same identifier only when their images are truly the same icon."""
 
 
@@ -33,8 +33,8 @@ def _suggest_schema() -> dict:
     return {"type": "object", "properties": {"items": {"type": "array", "items": {
         "type": "object",
         "properties": {"group": {"type": "string"}, "name": {"type": "string"},
-                       "meaning": {"type": "string"}, "ko": {"type": "string"}},
-        "required": ["group", "name", "meaning", "ko"], "additionalProperties": False}}},
+                       "meaning": {"type": "string"}},
+        "required": ["group", "name", "meaning"], "additionalProperties": False}}},
         "required": ["items"], "additionalProperties": False}
 
 
@@ -60,7 +60,7 @@ def marked_context(o) -> str:
 
 
 def suggest_names(res: ScanResult, client, model: str, work_dir: Path) -> tuple[float, float]:
-    """모양(shape)마다 한 번 이름·뜻·한국어 이름을 제안 받아, 모양이 같은 줄 모두에 넣는다 (자리마다 물으면 비용이
+    """모양(shape)마다 한 번 이름·뜻을 제안 받아, 모양이 같은 줄 모두에 넣는다 (자리마다 물으면 비용이
     카드 수만큼 든다). 이미 확정된 줄·사전과 모양이 같은 줄은 묻지 않는다."""
     from app.llm import complete_json
 
@@ -87,14 +87,14 @@ def suggest_names(res: ScanResult, client, model: str, work_dir: Path) -> tuple[
         shape = gi.get("shape") or it["group"]
         for h, hi in want.items():
             if h == it["group"] or (hi.get("shape") or h) == shape:
-                hi.update(suggest=nm, meaning=it["meaning"], ko=it["ko"])
+                hi.update(suggest=nm, meaning=it["meaning"])
     return api, eq
 
 
 
 
 # ---------------------------------------------------------------- 검증 엑셀
-REVIEW_HEADERS = ["묶음", "그림", "제안 이름", "이름", "뜻(원문)", "한국어 이름", "처리", "표시 크기", "등장 횟수", "예문"]
+REVIEW_HEADERS = ["묶음", "그림", "제안 이름", "이름", "뜻(원문)", "처리", "표시 크기", "등장 횟수", "예문"]
 
 
 def export_review(info, res: ScanResult, out: Path) -> Path:
@@ -127,7 +127,6 @@ def export_review(info, res: ScanResult, out: Path) -> Path:
         ws.cell(r, col["제안 이름"], gi.get("suggest") or name or None)
         ws.cell(r, col["이름"], name or None)
         ws.cell(r, col["뜻(원문)"], (e.get("meaning") if e else gi.get("meaning")) or None)
-        ws.cell(r, col["한국어 이름"], (e.get("ko") if e else gi.get("ko")) or None)
         ws.cell(r, col["표시 크기"], float(e.get("scale", _ic.DEFAULT_SCALE)) if e else _ic.DEFAULT_SCALE)
         if gi.get("not_icon"):
             ws.cell(r, col["처리"], _ic.NOT_ICON)
@@ -173,7 +172,7 @@ def export_review(info, res: ScanResult, out: Path) -> Path:
         "이미 있는 이름: " + (", ".join(known) if known else "(없음)"),
     ]:
         ws2.append([line])
-    for h, w in {"묶음": 18, "그림": 10, "제안 이름": 14, "이름": 14, "뜻(원문)": 16, "한국어 이름": 14,
+    for h, w in {"묶음": 18, "그림": 10, "제안 이름": 14, "이름": 14, "뜻(원문)": 16,
                  "처리": 12, "표시 크기": 9, "등장 횟수": 9, "예문": 70}.items():
         ws.column_dimensions[chr(64 + col[h])].width = w
     out = Path(out)
@@ -191,7 +190,7 @@ class IconImport:
     # 아이콘 자리가 바뀐 칸 [(파일 폴더, 쪽, 칸)]: 손으로 다시 잡음·세트로 합침·아이콘 아님·위치 못 찾음.
     # 모델이 그 자리를 잘못 읽었을 수 있어 ② 원문 확인에서 다시 읽고 확인해야 한다 (확인 필요로 표시해 둔다)
     changed_cells: list = field(default_factory=list)
-    # 알릴 것 (막지는 않음): 같은 이름 줄들의 한국어 이름·뜻이 서로 다름 등
+    # 알릴 것 (막지는 않음): 같은 이름 줄들의 뜻이 서로 다름 등
     notes: list[str] = field(default_factory=list)
 
 
@@ -247,9 +246,9 @@ def import_review(info, xlsx: Path, work: Path) -> IconImport:
 
 
 def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> IconImport:
-    """검증 행(엑셀이나 화면): {"묶음", "이름", "뜻(원문)", "한국어 이름", "처리", "표시 크기"} — 한 행 = 카드의 아이콘 하나.
-    같은 이름을 적은 행들은 한 아이콘(사전 한 항목)이다. 사전에 이미 있는 이름이면 사전 값(그림·한국어 이름·뜻·크기)을
-    그대로 쓰고 빈 칸만 채운다. 새 이름이면 그 이름 행 중 첫 행(그림이 있는)의 그림으로 넣고, 한국어 이름·뜻·크기는
+    """검증 행(엑셀이나 화면): {"묶음", "이름", "뜻(원문)", "처리", "표시 크기"} — 한 행 = 카드의 아이콘 하나.
+    같은 이름을 적은 행들은 한 아이콘(사전 한 항목)이다. 사전에 이미 있는 이름이면 사전 값(그림·뜻·크기)을
+    그대로 쓰고 빈 칸만 채운다. 새 이름이면 그 이름 행 중 첫 행(그림이 있는)의 그림으로 넣고, 뜻·크기는
     적힌 첫 값을 쓴다 (행마다 다르면 notes로 알린다).
     이미 이름이 있던 아이콘(named)의 행은 이름을 그대로 두면 원문을 바꾸지 않고, 이름을 바꾸거나 ‘아이콘 아님’이면
     그 토큰을 [[?]]로 열어(open_named) 다른 행과 같은 방법으로 바꾼다.
@@ -261,7 +260,7 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
     named_of = {o.group: o.named for o in res.occurrences if o.named}  # 행 -> 원문의 지금 이름
     decision: dict[str, str] = {}  # 묶음 -> 이름 ('' = 아이콘 아님)
     meta: dict[str, dict] = {}
-    seen_vals: dict[str, dict[str, list[str]]] = {}  # 이름 -> 뜻·한국어 이름 -> 적힌 값들 (행 순서)
+    seen_vals: dict[str, dict[str, list[str]]] = {}  # 이름 -> 뜻 -> 적힌 값들 (행 순서)
     first_rep: dict[str, str] = {}  # 새 이름 -> 그림이 있는 첫 행
     case_of = {n.casefold(): n for n in d["icons"]}  # 대소문자를 뺀 이름 -> 쓸 철자
     pictured = {str(r.get("이름") or "").strip().casefold() for r in rows  # ‘아이콘 아님’ 행의 그림은 사전 그림이 되지 않는다
@@ -298,7 +297,7 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
         if unchanged and name in d["icons"]:
             continue  # 사전도 원문도 그대로
         m = meta.setdefault(name, {})
-        for k_src, k in (("뜻(원문)", "meaning"), ("한국어 이름", "ko")):
+        for k_src, k in (("뜻(원문)", "meaning"),):
             v = str(row.get(k_src) or "").strip()
             if v:
                 seen_vals.setdefault(name, {}).setdefault(k, []).append(v)
@@ -331,7 +330,7 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
     out.blocking += _number_conflicts(res, by_id, moving, d)
     if out.blocking:
         return out
-    labels = {"meaning": "뜻", "ko": "한국어 이름"}
+    labels = {"meaning": "뜻"}
     for name, kv in seen_vals.items():
         for k, vs in kv.items():
             if len(set(vs)) > 1:
@@ -359,7 +358,7 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
         reps = [by_id[res.groups[g]["rep"]].png for g in moved if res.groups[g].get("rep")]
         if name in d["icons"]:
             e = d["icons"][name]
-            for k in ("meaning", "ko"):  # 사전 값을 그대로 쓴다 (빈 칸만 채움; 고치는 것은 ‘사전 전체’ 탭)
+            for k in ("meaning",):  # 사전 값을 그대로 쓴다 (빈 칸만 채움; 고치는 것은 ‘사전 전체’ 탭)
                 if not e.get(k) and m.get(k):
                     e[k] = m[k]
             seen = [g for g in moved if res.groups[g].get("rep")]  # 그대로 둔 확정 아이콘은 빼고
@@ -376,7 +375,7 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
                 continue
             best = by_id[res.groups[top]["rep"]].png  # 그 이름 행 중 첫 행의 그림
             _ic.save_png(_ic.load_png(Path(best)), dst / f"{name}.png")
-            d["icons"][name] = {"file": f"{name}.png", "meaning": m.get("meaning", ""), "ko": m.get("ko", ""),
+            d["icons"][name] = {"file": f"{name}.png", "meaning": m.get("meaning", ""),
                                 "scale": m.get("scale", _ic.DEFAULT_SCALE), "valign": "center",
                                 "number": _group_num(res, by_id, top),
                                 "from_project": info.name}

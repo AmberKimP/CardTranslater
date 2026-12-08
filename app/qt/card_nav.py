@@ -21,7 +21,7 @@ def nk(key) -> tuple:
 
 
 def is_problem(r: dict) -> bool:
-    """고칠 것·볼 것인 영역. 확정 전만으로는 문제가 아니다 (추측한 아이콘 이름은 region_status가 ‘볼 것’으로 만든다:
+    """고칠 것·볼 것인 영역. 확정 전만으로는 문제가 아니다 (사전과 비슷한 모양으로 채운 아이콘 이름은 region_status가 ‘볼 것’으로 만든다:
     원문 확인 목록과 같은 기준)."""
     return r["status"] in ("fix", "check")
 

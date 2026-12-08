@@ -88,7 +88,7 @@ def test_similarity_shape_and_color():
 def test_find_review_import_and_reuse_in_next_project(tmp_path):
     info, fd = _project(tmp_path, "1차")
     assert icons.pending_count(info) == 2
-    run = FakeRunner([_suggest([{"group": "g01", "name": "Gold Coin", "meaning": "Gold", "ko": "금화"}])])
+    run = FakeRunner([_suggest([{"group": "g01", "name": "Gold Coin", "meaning": "Gold"}])])
     r = service.find_icons(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
     # 카드의 아이콘 하나 = 한 줄 (같은 모양 두 자리 = 두 줄). 이름 제안은 모양마다 한 번 (그림 하나만 보냄)
     assert r.state == "icons_review" and r.groups == 2 and r.occurrences == 2 and r.not_found == 0
@@ -98,7 +98,8 @@ def test_find_review_import_and_reuse_in_next_project(tmp_path):
     ws = load_workbook(r.review_xlsx)["아이콘"]
     head = [c.value for c in ws[1]]
     rows = [dict(zip(head, [c.value for c in ws[k]])) for k in (2, 3)]
-    assert all(x["제안 이름"] == "gold_coin" and x["한국어 이름"] == "금화" and x["등장 횟수"] == 1 for x in rows)
+    assert all(x["제안 이름"] == "gold_coin" and x["뜻(원문)"] == "Gold" and x["등장 횟수"] == 1 for x in rows)
+    assert "한국어 이름" not in head
     assert len(ws._images) == 2
 
     # 이름 규칙을 어기면 아무것도 바꾸지 않는다
@@ -114,7 +115,7 @@ def test_find_review_import_and_reuse_in_next_project(tmp_path):
     assert ok.state == "confirmed" and ok.added == ["coin"] and ok.replaced == 2
     assert _source(fd, 1) == _source(fd, 2) == "AB[[coin]]CD"
     d = icons.load_dictionary(info)["icons"]["coin"]
-    assert d["ko"] == "금화" and d["meaning"] == "Gold" and d["scale"] == icons.DEFAULT_SCALE
+    assert "ko" not in d and d["meaning"] == "Gold" and d["scale"] == icons.DEFAULT_SCALE
     png = icons.load_png(icons.icons_dir(info) / "coin.png")
     assert png.shape[2] == 4 and png[0, 0, 3] == 0 and png[:, :, 3].max() == 255  # 배경 투명
     assert icons.pending_count(info) == 0
@@ -129,7 +130,7 @@ def test_find_review_import_and_reuse_in_next_project(tmp_path):
     rv = service.icon_review(info2.dir)
     assert [(g["suggest"], g["dict_how"]) for g in rv["groups"]] == [("coin", "named"), ("coin", "named"),
                                                                      ("coin", "same")]
-    assert all(g["ko"] == "금화" for g in rv["groups"])  # 사전 값
+    assert all(g["meaning"] == "Gold" for g in rv["groups"])  # 사전 값
     ok2 = service.confirm_icons(info2.dir, [{"group": g["group"], "name": g["suggest"], "keep_dict": True}
                                             for g in rv["groups"]])
     assert ok2.state == "confirmed" and ok2.replaced == 1 and ok2.reused == ["coin"] and not ok2.added
@@ -181,7 +182,7 @@ def test_translate_prompt_gives_icon_meaning():
     from app.translate import _icon_hint
 
     hint = _icon_hint([("Pay 2 [[coin]]", "본문", "text")], {"coin": {"meaning": "Gold", "ko": "금화"}})
-    assert '"coin"' in hint and "금화" in hint
+    assert '"coin": "Gold"' in hint and "금화" not in hint  # 뜻만 보낸다 (예전 사전의 한국어 이름은 쓰지 않음)
     assert _icon_hint([("no icon", "본문", "text")], {"coin": {}}) == ""
 
 
@@ -396,11 +397,11 @@ def test_manual_box_new_row_gets_name_suggestion(tmp_path, monkeypatch):
     wrong = (max(0, good[0] - 3 * (good[2] - good[0])), good[1], good[0] - 2, good[3])
     r = service.set_icon_box(info.dir, lost["where"][0]["occ"], wrong)
     assert r["new_group"]
-    run = FakeRunner([_suggest([{"group": r["group"], "name": "Coin", "meaning": "coin", "ko": "동전"}])])
+    run = FakeRunner([_suggest([{"group": r["group"], "name": "Coin", "meaning": "coin"}])])
     s = service.suggest_icon_name(info.dir, r["group"], client=ClaudeCodeClient(exe="claude", runner=run))
-    assert s["suggest"] == "coin" and s["ko"] == "동전"
+    assert s["suggest"] == "coin" and s["meaning"] == "coin" and "ko" not in s
     g = next(x for x in service.icon_review(info.dir)["groups"] if x["group"] == r["group"])
-    assert g["suggest"] == "coin" and g["ko"] == "동전"
+    assert g["suggest"] == "coin" and g["meaning"] == "coin"
     # 잘못 잡은 자리를 다시 고치면 같은 줄이 그대로 남고 모양만 다른 줄과 같아진다
     r2 = service.set_icon_box(info.dir, lost["where"][0]["occ"], good)
     assert r2["group"] == r["group"] and not r2["new_group"]

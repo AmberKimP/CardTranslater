@@ -1,5 +1,6 @@
-"""② 원문 확인: ② 원문 확인에서 아이콘 자리가 바뀐 칸은 보통·정밀 읽기로 모두 읽는다.
-두 결과가 같고 지금 원문과도 같으면 확인이 끝나고, 아니면 ‘아이콘 고침 · 확인 필요’로 남는다. ‘(다시 읽기)’ 표시는 없다."""
+"""② 원문 확인: 아이콘 자리가 바뀐 칸은 정밀 읽기 하나로만 다시 읽고 그 결과를 원문으로 쓴다 (사용자 요청).
+정밀 읽기의 아이콘 수가 원문과 다르면 쓰지 않고 ‘아이콘 고침 · 확인 필요’로 남는다. ‘(다시 읽기)’ 표시는 없다.
+아래 _settle_icon_cell 테스트는 예전 두 번 읽기 비교 함수(아직 남아 있는 예전 칸 정리용)를 지킨다."""
 
 from __future__ import annotations
 
@@ -38,48 +39,58 @@ def _status(info) -> dict:
     return glossary.extraction_status(info, game=True)[0]
 
 
-@pytest.mark.parametrize("sonnet,opus,why", [
-    ({"source": "AB[[?]]CO", "uncertain": False}, {"source": "AB[[?]]CD", "uncertain": False}, "다르게 읽음"),
-    ({"source": "XB[[?]]CD", "uncertain": False}, {"source": "XB[[?]]CD", "uncertain": False}, "지금 원문과 다름"),
-])
-def test_problem_readings_get_icon_review_status(tmp_path, monkeypatch, sonnet, opus, why):
-    info, fd = _changed_project(tmp_path, "diff")
+def _token(src: str) -> str:
+    from app.icons import TOKEN_RE
+
+    return TOKEN_RE.search(src).group(0)
+
+
+def test_precise_reading_becomes_source(tmp_path, monkeypatch):
+    """정밀 읽기 하나로만 읽고, 그 결과를 원문으로 쓴다 (확정한 아이콘 토큰은 원문의 것을 옮긴다)."""
+    info, fd = _changed_project(tmp_path, "adopt")
     src = _cell(fd)["source"]
     calls = []
-    _fake_reads(monkeypatch, {"sonnet": sonnet, "opus": opus}, calls)
+    _fake_reads(monkeypatch, {"opus": {"source": "XB[[?]]CD", "uncertain": False}}, calls)
     r = service.reread_cells(service.icon_reread_pending([fd]), client=object())
-    assert len(calls) == 2 and r["done"] == 1 and r["settled"] == 0
+    assert calls == [MODELS["opus"]] and r["done"] == 1 and r["settled"] == 1  # 보통 읽기는 하지 않는다
     cell = _cell(fd)
-    assert cell["source"] == src and cell["uncertain"] and cell["icon_changed"] and not cell.get("icon_reread")
-    assert why in cell["note"]
-    assert [x["source"] for x in cell["readings"]] == [sonnet["source"], opus["source"]]
+    assert cell["source"] == "XB" + _token(src) + "CD"
+    assert not cell.get("icon_changed") and not cell["uncertain"] and not cell.get("icon_reread")
+    assert [x["source"] for x in cell["readings"]] == ["XB[[?]]CD"]
+    assert _status(info)["icon_changed"] == 0
+
+
+def test_precise_reading_with_other_icon_count_needs_check(tmp_path, monkeypatch):
+    info, fd = _changed_project(tmp_path, "count")
+    src = _cell(fd)["source"]
+    calls = []
+    _fake_reads(monkeypatch, {"opus": {"source": "AB[[?]] [[?]]CD", "uncertain": False}}, calls)
+    r = service.reread_cells(service.icon_reread_pending([fd]), client=object())
+    assert calls == [MODELS["opus"]] and r["done"] == 1 and r["settled"] == 0
+    cell = _cell(fd)
+    assert cell["source"] == src and cell["uncertain"] and cell["icon_changed"]  # 이름을 옮길 수 없어 쓰지 않는다
+    assert "아이콘 수가 원문과 다름" in cell["note"]
     c = next(c for c in service.extracted_cells(fd) if c["page"] == 1)
-    assert c["label"] == ICON_REVIEW_LABEL and len(c["readings"]) == 2  # 두 결과를 나란히 보인다
-    st = _status(info)
-    assert st["icon_changed"] == 1 and st["no_verdict"] == 0  # 보통의 ‘결론 못 냄’과 나눠 센다
+    assert c["label"] == ICON_REVIEW_LABEL
 
 
-def test_second_read_paused_keeps_pending_semantics(tmp_path, monkeypatch):
+def test_precise_read_paused_keeps_pending_semantics(tmp_path, monkeypatch):
     info, fd = _changed_project(tmp_path, "pause2")
     calls = []
-    _fake_reads(monkeypatch, {"sonnet": {"source": "AB[[?]]CD", "uncertain": False},
-                              "opus": Paused("한도", 60)}, calls)
+    _fake_reads(monkeypatch, {"opus": Paused("한도", 60)}, calls)
     r = service.reread_cells(service.icon_reread_pending([fd]), client=object())
     assert r["state"] == "paused" and r["done"] == 0 and r["retry_after"]
     assert service.icon_reread_pending([fd]) == []  # 다음에 원문 확인을 열 때 또 자동으로 읽지 않는다
     cell = _cell(fd)
-    assert cell["icon_changed"] and cell["uncertain"]
-    assert [x["model"] for x in cell["rereads"]] == [MODELS["sonnet"]]  # 먼저 읽은 결과는 버리지 않는다
-    c = next(c for c in service.extracted_cells(fd) if c["page"] == 1)
-    assert c["label"] == ICON_REVIEW_LABEL
+    assert cell["icon_changed"] and cell["uncertain"] and not cell.get("rereads")
 
 
 def test_card_error_is_failed_and_not_reread_again(tmp_path, monkeypatch):
     info, fd = _changed_project(tmp_path, "err")
     calls = []
-    _fake_reads(monkeypatch, {"sonnet": CardError("응답 없음"), "opus": {"source": "x", "uncertain": False}}, calls)
+    _fake_reads(monkeypatch, {"opus": CardError("응답 없음")}, calls)
     r = service.reread_cells(service.icon_reread_pending([fd]), client=object())
-    assert calls == [MODELS["sonnet"]]  # 보통 읽기가 실패하면 정밀 읽기에 돈을 쓰지 않는다
+    assert calls == [MODELS["opus"]]
     assert r["failed"] and r["state"] == "done" and r["done"] == 0
     assert service.icon_reread_pending([fd]) == []
     assert _cell(fd)["icon_changed"]

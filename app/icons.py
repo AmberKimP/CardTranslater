@@ -6,7 +6,7 @@
    아이콘 위치를 찾고 배경을 투명하게 잘라 낸다. 카드의 아이콘 하나가 한 줄이다. 게임 아이콘 사전에 같은 모양이 있으면
    그 이름을 줄에 미리 채워 두기만 한다(원문은 사람이 확정할 때 바꾼다). 같은 모양 줄끼리는 "shape"이 같아
    모델 이름 제안을 모양마다 한 번만 받는다. ``아이콘_검증.xlsx``도 줄마다 한 행.
-2. ``import_review``: 사용자가 이름을 확정하면 사전(``games/<게임>/icons/``)에 그림·뜻·한국어 이름을 저장하고
+2. ``import_review``: 사용자가 이름을 확정하면 사전(``games/<게임>/icons/``)에 그림·뜻을 저장하고
    원문의 ``[[?]]``를 ``[[이름]]``으로 바꾼다. ‘아이콘 아님’은 원문에서 뺀다. 같은 이름을 쓴 줄은 한 아이콘(사전 한 항목)이다.
    이미 이름이 있던 줄은 이름을 바꾸거나 ‘아이콘 아님’일 때만 원문을 바꾼다.
 
@@ -64,7 +64,7 @@ def dictionary_path(info) -> Path:
 
 
 def load_dictionary(info) -> dict:
-    """{"icons": {이름: {"file", "meaning", "ko", "scale", "valign", ...}}}"""
+    """{"icons": {이름: {"file", "meaning", "scale", "valign", ...}}}"""
     p = dictionary_path(info)
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"game": info.game, "icons": {}}
 
@@ -1552,7 +1552,7 @@ class Occurrence:
 @dataclass
 class ScanResult:
     occurrences: list[Occurrence] = field(default_factory=list)
-    # 줄(카드의 아이콘 하나) -> {"rep", "count"(늘 1), "suggest", "meaning", "ko", "shape"(모양이 같은 줄끼리 같은 값),
+    # 줄(카드의 아이콘 하나) -> {"rep", "count"(늘 1), "suggest", "meaning", "shape"(모양이 같은 줄끼리 같은 값),
     # "dict"(이름 칸에 미리 채울 사전 이름), "dict_how"(named=이미 확정됨 | same=사전과 모양 같음 | legacy=예전 사전 그림과
     # 비슷 | prev=확정된 이름을 다시 연 자리), "named", "not_icon", "absorbed", …}
     groups: dict = field(default_factory=dict)

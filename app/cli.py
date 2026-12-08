@@ -299,7 +299,7 @@ def cmd_finish_extraction(args: argparse.Namespace) -> int:
     if r.state == "icons_review":
         print(f"[finish-extraction] 먼저 아이콘 이름을 정해야 합니다 (화면의 ② 원문 확인, 또는 find-icons·import-icons): {r.reason}")
         print(f"[finish-extraction] 아이콘 검증 엑셀: {r.review_xlsx}")
-        print("  이름·뜻·한국어 이름을 확인한 뒤 import-icons 로 가져오고 finish-extraction 을 다시 실행하세요.")
+        print("  이름·뜻을 확인한 뒤 import-icons 로 가져오고 finish-extraction 을 다시 실행하세요.")
         return 2
     print(f"[finish-extraction] 새 용어 후보 {r.new_terms}개, 이미 확정된 용어 {r.confirmed_terms}개")
     print(f"[finish-extraction] 용어집 검증 엑셀: {r.review_xlsx}")
@@ -319,7 +319,7 @@ def cmd_find_icons(args: argparse.Namespace) -> int:
     if r.reason:
         print(f"  [확인] {r.reason}")
     print(f"[find-icons] 아이콘 검증 엑셀: {r.review_xlsx}")
-    print("  이름(영문·숫자·_)·뜻·한국어 이름을 확인한 뒤 import-icons 로 가져오세요.")
+    print("  이름(영문·숫자·_)·뜻을 확인한 뒤 import-icons 로 가져오세요.")
     return 2
 
 

@@ -119,7 +119,7 @@ def test_same_shape_row_with_a_name_is_copied_not_asked(monkeypatch, tmp_path):
             self.id, self.png = i, "x.png"
 
     res = icons.ScanResult([O("o1"), O("o2"), O("o3")], {
-        "g1": {"rep": "o1", "shape": "s1", "staged": {"name": "coin_crate_5", "ko": "금화 상자"}},
+        "g1": {"rep": "o1", "shape": "s1", "staged": {"name": "coin_crate_5", "meaning": "coin crate 5"}},
         "g2": {"rep": "o2", "shape": "s1"},  # 새 줄, 모양 같음 -> 옮겨 적기
         "g3": {"rep": "o3", "shape": "s9"},  # 새 줄, 모양 다름 -> 묻는다
     })
@@ -128,7 +128,7 @@ def test_same_shape_row_with_a_name_is_copied_not_asked(monkeypatch, tmp_path):
     monkeypatch.setattr(_extract, "suggest_missing_names",
                         lambda info, work, r, engine="", client=None, groups=None: got.append(groups) or "")
     sc._suggest_unasked(object(), tmp_path, res, "api")
-    assert res.groups["g2"]["suggest"] == "coin_crate_5" and res.groups["g2"]["ko"] == "금화 상자"
+    assert res.groups["g2"]["suggest"] == "coin_crate_5" and res.groups["g2"]["meaning"] == "coin crate 5"
     assert res.groups["g2"]["suggest_tried"] and got == [{"g3"}]
 
 

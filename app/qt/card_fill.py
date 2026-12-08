@@ -61,10 +61,9 @@ def _badge(text: str, color: str, solid: bool = True) -> str:
 # ================================================================ 카드 전체 그림
 # ================================================================ 아이콘 목록의 한 줄
 class IconRow(QFrame):
-    """아이콘 한 줄: 그림 · 이름 칸 · 상태. 이름은 Enter·포커스를 옮길 때 edited(자리 id, 이름, 한국어 이름).
-    한국어 이름은 카드 보기에서 적지 않는다 (사용자 요청): 있던 값을 그대로 넘긴다."""
+    """아이콘 한 줄: 그림 · 이름 칸 · 상태. 이름은 Enter·포커스를 옮길 때 edited(자리 id, 이름)."""
 
-    edited = Signal(str, str, str)
+    edited = Signal(str, str)
     focused = Signal(str)
 
     def __init__(self, e: dict, names: list[str]):
@@ -131,7 +130,7 @@ class IconRow(QFrame):
 
     def _done(self) -> None:
         self.name.setModified(False)  # 적기를 마침 (카드 보기가 ‘이름을 적는 중’으로 보지 않게)
-        self.edited.emit(self.occ, self.name.text().strip(), "")
+        self.edited.emit(self.occ, self.name.text().strip())
 
 
 # ================================================================ 읽은 결과 표
@@ -503,7 +502,7 @@ class CardFillMixin:
             pb.setToolTip(why)
             self.confirm_btn.setToolTip(why)
         else:
-            pb.setToolTip("이 영역을 확정하고 앞쪽에서 고칠 것·볼 것(추측한 아이콘 이름 포함)이 있는 영역으로")
+            pb.setToolTip("이 영역을 확정하고 앞쪽에서 고칠 것·볼 것(사전과 비슷한 모양으로 채운 아이콘 이름 포함)이 있는 영역으로")
 
     def _icon_tools(self) -> None:
         self.mag_where.setText(self._where(self._cur_entry()) or ("아이콘이 없습니다" if not self._entries else ""))

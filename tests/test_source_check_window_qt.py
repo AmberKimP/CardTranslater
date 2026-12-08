@@ -54,12 +54,10 @@ def _group(info, page):
     return next(o.group for o in scan.occurrences if o.page == page)
 
 
-def _name_kind(dlg, name="lily", ko="백합"):
+def _name_kind(dlg, name="lily"):
     w = dlg.kind_widgets[0]
     w["name"].setText(name)
     w["name"].editingFinished.emit()
-    w["ko"].setText(ko)
-    w["ko"].editingFinished.emit()
 
 
 def test_tree_lists_cards_in_page_order_and_filters(qapp, tmp_path):
@@ -70,7 +68,7 @@ def test_tree_lists_cards_in_page_order_and_filters(qapp, tmp_path):
     assert "고칠 것" in heads[0].child(0).text(0) and "AB[[?]]CD" in heads[0].child(0).text(2)
     assert dlg.chips["fix"].text() == "고칠 것 3" and dlg.tabs.tabText(0) == "카드·영역 (3)"
     # 한 쪽만 이름을 정해 확정하면 문제 카드만 보기에서 빠진다
-    service.stage_icon_names(info.dir, [{"group": _group(info, 1), "name": "lily", "ko": "백합"}])
+    service.stage_icon_names(info.dir, [{"group": _group(info, 1), "name": "lily"}])
     r = service.confirm_regions(info.dir, [(fd, 1, "본문")])
     assert r["state"] == "confirmed"
     dlg.refresh()
@@ -111,7 +109,7 @@ def test_kinds_tab_stage_name_makes_regions_pending_and_confirm_all_writes(qapp,
     assert dlg.tabs.tabText(1) == "아이콘 종류 (1)" and dlg.confirm_btn.text() == "모두 확정 (0)"
     assert not dlg.confirm_btn.isEnabled()  # 확정 전 0이지만 고칠 것이 있어 ③으로 보내지 않는다
     assert dlg.confirm_btn.toolTip() == "고칠 것 2개를 카드 보기에서 먼저 고치세요" and dlg.chips["fix"].text() == "고칠 것 2"
-    assert "이름 없음" in dlg.kind_table.item(0, 5).text()
+    assert "이름 없음" in dlg.kind_table.item(0, 4).text()
     _name_kind(dlg)
     assert dlg.confirm_btn.text() == "모두 확정 (2)" and dlg.confirm_btn.isEnabled()
     assert dlg.pending_label.text() == "확정 전 2개 영역"
@@ -131,7 +129,7 @@ def test_kinds_tab_stage_name_makes_regions_pending_and_confirm_all_writes(qapp,
 def test_show_groups_filters_tree_and_clear(qapp, tmp_path):
     info, fd, dlg = _open(tmp_path, "grp", pages=2)
     dlg.tabs.setCurrentIndex(1)
-    dlg.kind_table.cellWidget(0, 4).findChild(type(dlg.group_clear)).click()
+    dlg.kind_table.cellWidget(0, 3).findChild(type(dlg.group_clear)).click()
     assert dlg.tabs.currentIndex() == 0 and not dlg.group_label.isHidden() and len(_heads(dlg)) == 2
     dlg.group_clear.click()
     assert dlg.group_label.isHidden()
@@ -273,7 +271,7 @@ def test_dictionary_reset_reopens_icon_and_resyncs_scan(qapp, tmp_path, monkeypa
     info, fd = _project(tmp_path, "reset", pages=1)
     service.find_icons(info.dir, suggest=False)
     g = icons.load_scan(info.game_dir / "work" / "icons").occurrences[0].group
-    service.stage_icon_names(info.dir, [{"group": g, "name": "lily", "ko": "백합"}])
+    service.stage_icon_names(info.dir, [{"group": g, "name": "lily"}])
     assert service.confirm_regions(info.dir, [(fd, 1, "본문")])["state"] == "confirmed"
     assert _source(fd, 1) == "AB[[lily]]CD"
     dlg = SourceCheckDialog(info.dir, [{"dir": fd, "key": "카드/cards"}])
@@ -283,7 +281,7 @@ def test_dictionary_reset_reopens_icon_and_resyncs_scan(qapp, tmp_path, monkeypa
         assert job.kwargs.get("full_if_missing") is False  # 사전 저장에서 게임 전체를 다시 찾지 않는다
         on_done(job.fn(*job.args, **job.kwargs))
     monkeypatch.setattr(source_check.worker, "run_with_dialog", run_now)
-    monkeypatch.setattr(dlg.dict_panel, "rows", lambda: [{"name": "lily", "ko": "백합", "meaning": "", "scale": 1.1,
+    monkeypatch.setattr(dlg.dict_panel, "rows", lambda: [{"name": "lily", "meaning": "", "scale": 1.1,
                                                           "reset": True}])
     assert dlg.save_dictionary()
     assert _source(fd, 1) == "AB[[?]]CD"
@@ -324,7 +322,7 @@ def test_opening_selects_first_problem_card(qapp, tmp_path):
     from app.qt.source_check import SourceCheckDialog
 
     info, fd, dlg = _open(tmp_path, "first", pages=3)
-    service.stage_icon_names(info.dir, [{"group": _group(info, 1), "name": "lily", "ko": "백합"}])
+    service.stage_icon_names(info.dir, [{"group": _group(info, 1), "name": "lily"}])
     assert service.confirm_regions(info.dir, [(fd, 1, "본문")])["state"] == "confirmed"
     dlg.close()
     dlg2 = SourceCheckDialog(info.dir, [{"dir": fd, "key": "카드/cards"}])
@@ -343,7 +341,7 @@ def test_opening_picks_problem_mode_only_when_problems_exist(qapp, tmp_path):
     info, fd, dlg = _open(tmp_path, "startmode", pages=2)
     assert dlg.mode_problem.isChecked() and len(_heads(dlg)) == 2
     dlg.close()
-    service.stage_icon_names(info.dir, [{"group": _group(info, p), "name": "lily", "ko": "백합"} for p in (1, 2)])
+    service.stage_icon_names(info.dir, [{"group": _group(info, p), "name": "lily"} for p in (1, 2)])
     assert service.confirm_regions(info.dir, [(fd, 1, "본문"), (fd, 2, "본문")])["state"] == "confirmed"
     dlg2 = SourceCheckDialog(info.dir, _files(fd))
     assert dlg2.mode_all.isChecked() and len(_heads(dlg2)) == 2
@@ -370,8 +368,8 @@ def test_no_problem_cards_disables_problem_mode_and_picks_all(qapp, tmp_path):
     문제가 다시 생기면 원래 글자로 켜진다."""
     info, fd, dlg = _open(tmp_path, "noprob", pages=2)
     assert dlg.mode_problem.isEnabled() and dlg.mode_problem.text() == "문제 있는 카드만" and dlg.mode_problem.isChecked()
-    service.stage_icon_names(info.dir, [{"group": _group(info, 1), "name": "lily", "ko": "백합"},
-                                        {"group": _group(info, 2), "name": "lily", "ko": "백합"}])
+    service.stage_icon_names(info.dir, [{"group": _group(info, 1), "name": "lily"},
+                                        {"group": _group(info, 2), "name": "lily"}])
     dlg.refresh()
     assert not dlg.mode_problem.isEnabled() and dlg.mode_problem.text() == "문제 없음"
     assert dlg.mode_all.isChecked() and not dlg.mode_problem.isChecked() and len(_heads(dlg)) == 2

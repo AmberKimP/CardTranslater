@@ -171,13 +171,13 @@ def test_icon_review_lists_rows_in_card_order_and_flags_issues(tmp_path, monkeyp
     names = list(res.groups)
     assert len(names) == 3
     for g in names:
-        res.groups[g].update(suggest="coin", meaning="코인", ko="금화")
-    res.groups[names[2]]["ko"] = ""  # 마지막에 나온 것만 이슈
+        res.groups[g].update(suggest="coin", meaning="코인")
+    res.groups[names[2]]["suggest"] = ""  # 마지막에 나온 것만 이슈
     icons.save_scan(work, res)
     groups = service.icon_review(info.dir)["groups"]
     assert [g["group"] for g in groups] == names
     assert [g["where"][0]["page"] for g in groups] == [1, 2, 3]
-    assert groups[2]["issue"] == "한국어 이름 없음" and not groups[0]["issue"]
+    assert groups[2]["issue"] == "이름 없음" and not groups[0]["issue"]
 
 
 def test_sentence_blocks_align_multiline_sentence_to_its_outer_edges():

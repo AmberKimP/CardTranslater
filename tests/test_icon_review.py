@@ -32,7 +32,7 @@ def qapp():
 # ---------------------------------------------------------------- B. 아이콘 정의 변경 → 원문 확인
 def _confirm_all(info, name="lily"):
     rev = service.icon_review(info.dir)
-    rows = [{"group": g["group"], "name": "" if g["not_icon"] else name, "meaning": "", "ko": "백합",
+    rows = [{"group": g["group"], "name": "" if g["not_icon"] else name, "meaning": "",
              "not_icon": g["not_icon"], "text": "", "scale": 1.1} for g in rev["groups"]]
     return service.confirm_icons(info.dir, rows)
 
@@ -189,18 +189,18 @@ def test_keep_dict_row_does_not_overwrite_dictionary(tmp_path):
     info, fd = _project(tmp_path, "kd", pages=2)
     service.find_icons(info.dir, suggest=False)
     assert _confirm_all(info, "lily").state == "confirmed"
-    service.update_icon_dictionary(info.dir, [{"name": "lily", "ko": "백합꽃", "meaning": "百合", "scale": 1.6,
+    service.update_icon_dictionary(info.dir, [{"name": "lily", "meaning": "百合", "scale": 1.6,
                                                "reset": False}])
     for p in (1, 2):
         f = fd / "extract" / "pages" / f"page-{p:03d}.json"
         f.write_text(f.read_text(encoding="utf-8").replace("[[lily]]", "[[?]]"), encoding="utf-8")
     service.find_icons(info.dir, suggest=False)
     rev = service.icon_review(info.dir)
-    rows = [{"group": g["group"], "name": "lily", "meaning": "", "ko": "", "not_icon": False, "text": "",
+    rows = [{"group": g["group"], "name": "lily", "meaning": "", "not_icon": False, "text": "",
              "scale": None, "keep_dict": True} for g in rev["groups"]]
     assert service.confirm_icons(info.dir, rows).state == "confirmed"
     e = icons.load_dictionary(info)["icons"]["lily"]
-    assert e["ko"] == "백합꽃" and float(e["scale"]) == 1.6
+    assert e["meaning"] == "百合" and float(e["scale"]) == 1.6
 
 
 # ---------------------------------------------------------------- 5. 아이콘만 있음 · 원본 그대로
@@ -431,7 +431,7 @@ def test_confirm_blocked_by_changed_source_writes_no_dictionary_files(tmp_path):
     (예전에는 사전 폴더에 PNG를 먼저 써 두고 멈춰, 사전에 없는 그림 파일이 남았다)."""
     info, fd, _occ = _named_project(tmp_path, "blk")
     rev = service.icon_review(info.dir)
-    rows = [{"group": g["group"], "name": "renamed" if g.get("named") else "fresh", "meaning": "", "ko": "",
+    rows = [{"group": g["group"], "name": "renamed" if g.get("named") else "fresh", "meaning": "",
              "not_icon": False, "text": "", "scale": 1.1} for g in rev["groups"]]
     _set_src(fd, "ABCD[[?]]")  # 확정 아이콘 [[lily]]가 원문에서 사라짐 (찾기 뒤에 원문이 바뀜)
     dst = icons.icons_dir(info)
