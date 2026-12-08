@@ -46,9 +46,44 @@ def checks() -> list[str]:
         bad.append("Samples/(사용자 스캔)가 스테이지에 있음: git restore --staged Samples")
     states = list((ROOT / ".omc" / "state").glob("**/autopilot-state.json"))
     if states:
-        bad.append("autopilot 상태가 남아 있어 git push가 막힘: /oh-my-claudecode:cancel 먼저 ("
+        # cancel만 하면 그 실행에서 배운 것이 사라진다 (12-03·12-08 세 번 closeout 없이 끝남)
+        bad.append("autopilot 상태가 남아 있어 git push가 막힘: 먼저 .omc/notepads/autopilot/problems.md에 이번 실행에서 "
+                   "되풀이된 문제를 한 줄씩 적고(closeout), 그다음 /oh-my-claudecode:cancel ("
                    + ", ".join(str(p.relative_to(ROOT)) for p in states) + ")")
     return bad
+
+
+# 실제 카드 회귀(scripts/regress.py)가 보는 코드: 단위 테스트는 통과해도 실제 카드에서만 깨진 일이 되풀이됐다
+# (11-22 아이콘 높이 규칙, 12-02 보호 구역 줄 빠짐 — problems.md)
+REGRESS_CODE = ("app/erase*.py", "app/typeset*.py", "app/icons.py", "app/images.py", "app/upscale.py")
+REGRESS_DIR = ROOT / "test_runs" / "regress"
+
+
+def _commit_time(rev: str) -> float:
+    out = git("log", "-1", "--format=%ct", rev).strip()
+    return float(out) if out else 0.0
+
+
+def regress_warnings() -> list[str]:
+    """멈추지는 않지만 알릴 것: 지우기·한글 넣기 코드가 바뀌었는데 회귀 비교를 안 돌렸거나 기준이 낡음."""
+    tag = git("describe", "--tags", "--abbrev=0").strip()
+    if not tag:
+        return []
+    committed = [ln for ln in git("log", "--format=%ct", f"{tag}..HEAD", "--", *REGRESS_CODE).split() if ln]
+    dirty = git("status", "--porcelain", "--", *REGRESS_CODE).strip()
+    if not committed and not dirty:
+        return []
+    changed_at = max([float(t) for t in committed] or [_commit_time(tag)])
+    runs = sorted((REGRESS_DIR / "runs").glob("*")) if (REGRESS_DIR / "runs").is_dir() else []
+    last_run = max((p.stat().st_mtime for p in runs), default=0.0)
+    out = []
+    if dirty or last_run < changed_at:
+        out.append(f"{tag} 뒤 지우기·한글 넣기 코드가 바뀌었는데 그 뒤 회귀 비교를 안 돌림: "
+                   ".venv/Scripts/python scripts/regress.py check")
+    base = REGRESS_DIR / "baseline"
+    if base.is_dir() and base.stat().st_mtime < _commit_time(tag):
+        out.append(f"회귀 기준(test_runs/regress/baseline)이 {tag}보다 오래됨: 이 릴리스 뒤 scripts/regress.py save")
+    return out
 
 
 def run(step: str, args: list[str]) -> None:
@@ -84,6 +119,8 @@ def main(argv: list[str]) -> int:
         print("멈춤:", b)
     if bad:
         return 1
+    for w in regress_warnings():
+        print("확인:", w)
     print(f"검사 통과: {version()}")
     if "--check" in argv:
         return 0

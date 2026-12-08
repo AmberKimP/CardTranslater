@@ -30,17 +30,6 @@ def _settings(tmp_path, monkeypatch):
     monkeypatch.setenv("CARDTRANSLATER_SETTINGS", str(tmp_path / "settings.json"))
 
 
-@pytest.fixture(autouse=True)
-def _no_modal_boxes(monkeypatch):
-    """테스트에서는 알림 창이 사람을 기다리지 않게 바로 닫는다."""
-    from PySide6.QtWidgets import QMessageBox
-
-    for name in ("information", "warning", "critical"):
-        monkeypatch.setattr(QMessageBox, name, staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok))
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.No))
-    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.No)
-
-
 def _pdf(path: Path, pages: int = 3) -> Path:
     import pymupdf
 

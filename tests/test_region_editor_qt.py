@@ -21,7 +21,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from app import service  # noqa: E402
 
 from tests.test_card_viewer_qt import _rect  # noqa: E402
-from tests.test_qt import _no_modal_boxes, _project, _review  # noqa: E402
+from tests.test_qt import _project, _review  # noqa: E402
 
 
 @pytest.fixture(scope="module")

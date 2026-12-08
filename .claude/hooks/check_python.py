@@ -2,6 +2,9 @@
 
 1. 문법 오류: Bash heredoc 속 파이썬이 문자열 안의 "\\n"을 진짜 줄바꿈으로 바꿔 깨진 파일 (11-13, 11-14 되풀이).
 2. 같은 이름의 최상위 def/class 두 번: 잘라 붙이기 편집이 블록을 복제해 뒤의 정의가 새 코드를 덮음 (11-13 images.py).
+3. 정의되지 않은 이름 (pyflakes): 줄 범위를 옮기는 편집 뒤 빠진 import·이름을 실행 전에 잡는다 (12-03 typeset_compose
+   분할 때 pyflakes를 따로 깔아 확인했고, 11-22 pyright가 진짜 버그 2개를 찾음). 쓰지 않는 import 같은 잔소리는 보지 않는다.
+   pyflakes가 없으면(requirements.txt) 이 검사만 건너뛴다.
 
 문제가 있으면 종료 코드 2와 stderr로 알린다 (Claude가 바로 보고 고친다). 문제 없으면 아무것도 출력하지 않는다.
 검사 대상: git이 바뀌었다고 보는(수정·새) app/·tests/·packaging/·.claude/hooks/ 의 .py 파일.
@@ -53,7 +56,18 @@ def problems(p: Path) -> list[str]:
                 out.append(f"{p.relative_to(ROOT)}:{node.lineno}: 최상위 '{node.name}'가 {seen[node.name]}줄에도 있음"
                            " (잘라 붙이기 편집이 블록을 복제했는지 확인)")
             seen.setdefault(node.name, node.lineno)
-    return out
+    return out + undefined_names(p, tree)
+
+
+def undefined_names(p: Path, tree: ast.Module) -> list[str]:
+    try:
+        from pyflakes import checker, messages
+    except ImportError:
+        return []
+    wanted = (messages.UndefinedName, messages.UndefinedLocal, messages.UndefinedExport)
+    found = checker.Checker(tree, filename=str(p)).messages
+    return [f"{p.relative_to(ROOT)}:{m.lineno}: {m.message % m.message_args} (pyflakes)"
+            for m in sorted(found, key=lambda m: m.lineno) if isinstance(m, wanted)]
 
 
 def main() -> int:

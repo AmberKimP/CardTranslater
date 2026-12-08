@@ -27,14 +27,6 @@ def _no_claude(monkeypatch):
     monkeypatch.setattr(service, "engine_status", lambda: {"message": "시험: 연결 안 함"})
 
 
-@pytest.fixture(autouse=True)
-def _no_modal_boxes(monkeypatch):
-    for name in ("information", "warning", "critical"):
-        monkeypatch.setattr(QMessageBox, name, staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok))
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.No))
-    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.No)
-
-
 def _viewer(qapp, tmp_path, pages=2, name="cv", start_page=1, reading=None, **kw):
     from app.qt.card_viewer import CardViewer
 

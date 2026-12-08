@@ -75,6 +75,21 @@ def _no_background_erase(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_modal_boxes(monkeypatch):
+    """알림 창(QMessageBox)이 사람을 기다리지 않게 바로 닫는다. 모든 테스트에 자동으로 적용된다: 예전에는 몇몇
+    파일에만 있어서 진짜 창이 뜬 전체 테스트가 80분 동안 멈췄다 (2026-12-07). 화면 테스트 파일은 모음 단계에서
+    PySide6를 불러오므로, 아직 안 불러왔으면 고칠 것이 없다 (화면 없는 테스트를 느리게 하지 않으려고)."""
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtWidgets import QMessageBox
+
+    for name in ("information", "warning", "critical"):
+        monkeypatch.setattr(QMessageBox, name, staticmethod(lambda *a, **k: QMessageBox.StandardButton.Ok))
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.No))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.StandardButton.No)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_claude(monkeypatch):
     def refuse(*a, **k):
         raise RuntimeError("테스트에서 실제 claude 명령을 실행하려 했습니다. 가짜 runner를 넣으세요")

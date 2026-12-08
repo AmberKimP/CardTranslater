@@ -15,7 +15,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 
 from app import service  # noqa: E402
 
-from tests.test_qt import _no_modal_boxes, _project, _project_with_extract  # noqa: E402,F401
+from tests.test_qt import _project, _project_with_extract  # noqa: E402,F401
 from tests.test_region_editor_qt import _draw, _editor  # noqa: E402,F401
 from tests.test_result_viewer_qt import _dirty_edit, _r9a_project  # noqa: E402,F401
 

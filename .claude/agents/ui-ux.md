@@ -34,10 +34,11 @@ model: opus
 2. 고친다. 필요한 service 화면용 함수는 작게 더한다.
 3. **테스트:** `tests/test_qt.py`에 동작 테스트를 더한다(offscreen, 알림 창은 `_no_modal_boxes`로 자동으로 닫힘, 실제 claude·API 호출 금지 — 가짜 runner/client 사용, 데이터는 `tmp_path`). 실행:
    `PYTHONIOENCODING=utf-8 timeout 290 .venv/Scripts/python -m pytest -q tests/test_qt.py` 후 전체.
-4. **눈으로 확인 (필수):** offscreen에서는 한글이 네모로 나오므로 **실제 창 모드**로 캡처한다:
+4. **눈으로 확인 (필수):** 실제 창 모드로 캡처한다:
    ```
    PYTHONIOENCODING=utf-8 .venv/Scripts/python -c "import sys; from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QFont; app=QApplication(sys.argv); app.setFont(QFont('Malgun Gothic',10)); ...; w.show(); app.processEvents(); w.grab().save('<스크래치>/shot.png')"
    ```
+   창을 띄울 수 없으면(배경 작업·여러 창 배치 점검) offscreen으로 찍는다. 이때 `QT_QPA_FONTDIR=C:/Windows/Fonts`를 함께 주고 `theme.apply`를 부른다: 빠지면 한글이 네모로 나오고 글자 폭이 틀려 잘림·배치를 잘못 판단한다 (2026-11-23·12-08 두 번 헛걸음).
    만든 PNG를 Read로 **직접 열어** 글자 잘림·겹침·빈 칸·너무 작은 이미지·안 보이는 값이 없는지 본다. 사용자 데이터 설정을 바꾸지 않도록 `CARDTRANSLATER_SETTINGS`를 스크래치 폴더로 둔다.
 5. exe에 들어갈 변경이면 `.venv/Scripts/python packaging/build.py`(자가 점검)까지 돌린다.
 

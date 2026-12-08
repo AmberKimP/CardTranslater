@@ -4,6 +4,8 @@ numpy==2.5.4
 opencv-python-headless==5.0.0.93
 pillow==13.0.0
 pytest==9.2.0
+pytest-timeout==2.4.0  # 테스트 하나가 멈추면 끊는다 (pytest.ini timeout) · MIT · 개발용
+pyflakes==4.1.0  # .claude/hooks/check_python.py의 정의 안 된 이름 검사 · MIT · 개발용
 fonttools==4.68.0
 openpyxl==3.1.5
 anthropic==2.4.0

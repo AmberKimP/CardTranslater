@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QRectF
 
 from app import service
-from tests.test_qt import _no_modal_boxes, _project, qapp  # noqa: F401
+from tests.test_qt import _project, qapp  # noqa: F401
 
 
 def test_new_text_region_defaults_to_paragraph_fonts(qapp, tmp_path, _no_modal_boxes):

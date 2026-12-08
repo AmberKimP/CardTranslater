@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from app import service  # noqa: E402
 
-from tests.test_qt import _answers, _no_modal_boxes, _review  # noqa: E402
+from tests.test_qt import _answers, _review  # noqa: E402
 
 
 @pytest.fixture(scope="module")

@@ -32,7 +32,7 @@ model: sonnet
 1. 증상 재현: 관련 테스트를 쓰거나, 실제 창 모드 캡처로 본다.
 2. 구현 후 `tests/test_qt.py`에 동작 테스트(QTest 마우스/키, QWheelEvent, 신호 emit, 상태 확인)를 더한다. 실제 claude·API 호출 금지(가짜 runner/client), 데이터는 `tmp_path`, 설정은 `CARDTRANSLATER_SETTINGS`.
 3. 실행: `PYTHONIOENCODING=utf-8 timeout 290 .venv/Scripts/python -m pytest -q tests/test_qt.py`를 **3번** 반복(불안정 확인) 후 전체.
-4. **실제 창 모드 캡처**(offscreen은 한글이 네모): `QApplication` + `QFont('Malgun Gothic',10)` + `show()` + `processEvents()` + `grab().save(...)` 후 PNG를 Read로 직접 열어 잘림·겹침·빈 칸을 본다. 사용자 프로젝트는 읽기만 한다.
+4. **캡처:** `ui-ux.md` 4단계 방법(실제 창 모드, 안 되면 `QT_QPA_FONTDIR`를 준 offscreen)으로 찍고 PNG를 Read로 직접 열어 잘림·겹침·빈 칸을 본다. 사용자 프로젝트는 읽기만 한다.
 5. exe에 영향이 있으면 `.venv/Scripts/python packaging/build.py`(자가 점검 포함).
 
 ## 보고

@@ -17,7 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from app import icons, service, workspace  # noqa: E402
 
-from tests.test_card_viewer_qt import _no_claude, _no_modal_boxes, _region, _type_name, _viewer  # noqa: E402
+from tests.test_card_viewer_qt import _no_claude, _region, _type_name, _viewer  # noqa: E402
 from tests.test_icons import _project  # noqa: E402
 
 

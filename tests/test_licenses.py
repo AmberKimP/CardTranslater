@@ -61,6 +61,6 @@ def test_requirements_runtime_roots_match_build():
 
     reqs = [_norm(re.split(r"[=<>~!\[; ]", ln.strip())[0]) for ln in (ROOT / "requirements.txt").read_text(
         encoding="utf-8").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
-    dev_only = {"pytest", "pyinstaller"}
+    dev_only = {"pytest", "pytest-timeout", "pyflakes", "pyinstaller"}
     missing = [r for r in reqs if r not in dev_only and r not in {_norm(x) for x in RUNTIME_ROOTS}]
     assert not missing, f"requirements.txt에 새 실행용 패키지: {missing} — build.RUNTIME_ROOTS에 넣고 라이선스를 확인하세요"

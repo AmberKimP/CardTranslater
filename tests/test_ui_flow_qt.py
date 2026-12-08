@@ -17,7 +17,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from app import service, workspace  # noqa: E402
-from tests.test_qt import _no_modal_boxes, _project, _project_with_extract  # noqa: E402,F401 (_no_modal_boxes: 자동 적용 도구)
+from tests.test_qt import _project, _project_with_extract  # noqa: E402,F401
 
 
 @pytest.fixture(scope="module")
