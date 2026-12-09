@@ -2183,10 +2183,18 @@ def _delete_current(place):
     place.del_btn.click()
 
 
-def test_release_notes_menu_shows_changelog(qapp, tmp_path):
+def test_release_notes_menu_shows_changelog(qapp, tmp_path, monkeypatch):
+    import re
+    from pathlib import Path
+
     from app import version
     from app.qt.main import MainWindow, ReleaseNotesDialog
 
+    # 버전은 import 때 한 번 읽히고 CHANGELOG는 지금 읽힌다: 전체 테스트 도중 버전을 올리면 둘이 어긋나 거짓 실패했다
+    # (problems.md 3번). 같은 순간에 파일에서 다시 읽어 맞춘다 (/oh-my-claudecode:correct).
+    live = re.search(r'^VERSION = "([^"]+)"', Path(version.__file__).read_text(encoding="utf-8"), re.M).group(1)
+    monkeypatch.setattr(version, "VERSION", live)
+    monkeypatch.setattr(service, "VERSION", live)
     text = service.release_notes()
     assert text.startswith(f"## {version.VERSION}")  # 지금 버전의 노트가 맨 위
     win = MainWindow(root=tmp_path)
