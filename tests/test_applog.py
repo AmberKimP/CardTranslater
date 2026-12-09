@@ -182,3 +182,227 @@ def test_log_summary_errors_never_fail_the_job(logdir):
     assert "첫줄" in applog.timing_report(two, last=0) and "둘째줄" in applog.timing_report(two, last=0)  # 0 = 전부
     one = applog.timing_report(two, last=1)
     assert "둘째줄" in one and "첫줄" not in one
+
+
+# ---- 5000줄이 넘으면 시각 이름으로 옮기고 새 로그 (LineRollingHandler)
+def _handler(tmp_path, **kw):
+    lg = logging.getLogger(f"cardtranslater.roll.{tmp_path.name}.{len(kw)}")
+    lg.propagate = False
+    h = applog.LineRollingHandler(tmp_path / applog.LOG_NAME, **kw)
+    h.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    lg.addHandler(h)
+    lg.setLevel(logging.INFO)
+    return lg, h
+
+
+def _close(lg, h):
+    lg.removeHandler(h)
+    h.close()
+
+
+def _archives(d):
+    return sorted(d.glob(applog.LOG_STEM + "_*.log"), key=applog.archive_order)
+
+
+def test_rolls_over_at_line_limit_with_start_and_end_names(tmp_path):
+    import re
+
+    lg, h = _handler(tmp_path, max_lines=10)
+    for i in range(25):
+        lg.info("줄 %d", i)
+    _close(lg, h)
+    arch = _archives(tmp_path)
+    assert len(arch) == 2
+    for a in arch:
+        assert re.fullmatch(r"cardtranslater_\d{8}-\d{6}_\d{8}-\d{6}(-\d+)?\.log", a.name)
+        assert len(a.read_text(encoding="utf-8").splitlines()) == 10  # 한도를 넘지 않는다
+    cur = (tmp_path / applog.LOG_NAME).read_text(encoding="utf-8").splitlines()
+    assert len(cur) == 5 and cur[0].endswith("줄 20")
+    first = (tmp_path / arch[0].name).read_text(encoding="utf-8").splitlines()
+    assert first[0].endswith("줄 0") and first[-1].endswith("줄 9")
+
+
+def test_name_uses_first_and_last_line_time(tmp_path):
+    import time as _t
+
+    lg, h = _handler(tmp_path, max_lines=2)
+    t0 = _t.mktime((2026, 12, 9, 8, 5, 1, 0, 0, -1))
+    for k, secs in enumerate((0, 3661)):  # 08:05:01, 09:06:02
+        rec = lg.makeRecord(lg.name, logging.INFO, __file__, 1, "x%d", (k,), None)
+        rec.created = t0 + secs
+        lg.handle(rec)
+    lg.info("셋째 줄")  # 넘으려 함 -> 옮김
+    _close(lg, h)
+    assert [a.name for a in _archives(tmp_path)] == ["cardtranslater_20261209-080501_20261209-090602.log"]
+
+
+def test_multiline_record_counts_every_line(tmp_path):
+    lg, h = _handler(tmp_path, max_lines=5)
+    lg.info("a")
+    lg.info("b\nc\nd\ne")  # 1 + 4 = 5줄: 아직 한도 안
+    assert not _archives(tmp_path)
+    lg.info("f")
+    _close(lg, h)
+    assert len(_archives(tmp_path)) == 1
+
+
+def test_count_continues_after_restart(tmp_path):
+    lg, h = _handler(tmp_path, max_lines=10)
+    for i in range(8):
+        lg.info("앞 %d", i)
+    _close(lg, h)
+    lg, h = _handler(tmp_path, max_lines=10)  # 앱을 다시 켬
+    assert h.lines == 8 and h.first is not None
+    for i in range(3):
+        lg.info("뒤 %d", i)
+    _close(lg, h)
+    arch = _archives(tmp_path)
+    assert len(arch) == 1 and len(arch[0].read_text(encoding="utf-8").splitlines()) == 10
+
+
+def test_same_second_names_get_suffix_and_old_ones_are_pruned(tmp_path):
+    lg, h = _handler(tmp_path, max_lines=1, keep=3)
+    for i in range(8):
+        lg.info("줄 %d", i)
+    _close(lg, h)
+    arch = _archives(tmp_path)
+    assert len(arch) == 3  # 새것 3개만 (같은 초라 -2, -3 … 번호가 붙는다)
+    assert [a.read_text(encoding="utf-8").strip().split(" ", 2)[-1] for a in arch] == ["줄 4", "줄 5", "줄 6"]
+    assert (tmp_path / applog.LOG_NAME).read_text(encoding="utf-8").strip().endswith("줄 7")
+
+
+def test_archive_order_handles_suffixes():
+    from pathlib import Path
+
+    names = ["cardtranslater_20261209-080000_20261209-080000-10.log", "cardtranslater_20261209-080000_20261209-080000.log",
+             "cardtranslater_20261209-080000_20261209-080000-9.log", "cardtranslater_20261209-070000_20261209-075959.log"]
+    got = [p.name for p in sorted(map(Path, names), key=applog.archive_order)]
+    assert got == [names[3], names[1], names[2], names[0]]
+
+
+def test_byte_cap_still_rolls(tmp_path):
+    lg, h = _handler(tmp_path, max_lines=5000, max_bytes=200)
+    for _ in range(5):
+        lg.info("x" * 80)
+    _close(lg, h)
+    assert _archives(tmp_path)
+
+
+def test_rename_failure_keeps_logging(tmp_path, monkeypatch):
+    import os
+
+    calls = []
+
+    def locked(*a):
+        calls.append(a)
+        raise PermissionError("다른 프로세스가 사용 중")
+    monkeypatch.setattr(os, "rename", locked)
+    lg, h = _handler(tmp_path, max_lines=3)
+    for i in range(10):
+        lg.info("줄 %d", i)
+    _close(lg, h)
+    lines = (tmp_path / applog.LOG_NAME).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 10 and not _archives(tmp_path)  # 한 줄도 잃지 않는다
+    assert len(calls) == 1  # 실패 뒤 100줄 동안은 다시 해 보지 않는다
+
+
+def test_retry_after_failure_eventually_succeeds(tmp_path, monkeypatch):
+    import os
+
+    real, state = os.rename, {"locked": True}
+
+    def maybe(a, b):
+        if state["locked"]:
+            raise PermissionError("사용 중")
+        return real(a, b)
+    monkeypatch.setattr(os, "rename", maybe)
+    monkeypatch.setattr(applog, "RETRY_LINES", 5)
+    lg, h = _handler(tmp_path, max_lines=3)
+    for i in range(4):
+        lg.info("줄 %d", i)  # 4번째에서 옮기려다 실패
+    state["locked"] = False  # 다른 창이 닫힘
+    for i in range(4, 12):
+        lg.info("줄 %d", i)
+    _close(lg, h)
+    arch = _archives(tmp_path)
+    assert arch and "줄 0" in arch[0].read_text(encoding="utf-8")
+
+
+def test_log_files_order_legacy_archives_current(tmp_path):
+    import os
+    import time as _t
+
+    d = tmp_path
+    legacy = d / (applog.LOG_NAME + ".1")
+    a1 = d / "cardtranslater_20261209-080000_20261209-090000.log"
+    a2 = d / "cardtranslater_20261209-090000_20261209-100000.log"
+    cur = d / applog.LOG_NAME
+    for k, f in enumerate((legacy, a1, a2, cur)):
+        f.write_text("x\n", encoding="utf-8")
+        os.utime(f, (_t.time() - 100 + k, _t.time() - 100 + k))
+    (d / "crash.log").write_text("x", encoding="utf-8")
+    assert applog.log_files(d) == [legacy, a1, a2, cur]
+
+
+def test_future_named_archives_never_delete_the_new_one(tmp_path):
+    """PC 시계가 한때 미래였을 때 남은 ‘2030년 이름’ 로그 때문에 방금 옮긴 로그가 지워지면 안 된다."""
+    import os
+    import time as _t
+
+    for k in range(3):
+        f = tmp_path / f"cardtranslater_2030010{k + 1}-000000_2030010{k + 1}-010000.log"
+        f.write_text("미래\n", encoding="utf-8")
+        os.utime(f, (_t.time() - 1000 + k, _t.time() - 1000 + k))
+    lg, h = _handler(tmp_path, max_lines=2, keep=3)
+    for i in range(3):
+        lg.info("지금 %d", i)
+    _close(lg, h)
+    arch = list(tmp_path.glob(applog.LOG_STEM + "_*.log"))
+    assert len(arch) == 3
+    assert any("지금 0" in a.read_text(encoding="utf-8") for a in arch)  # 방금 옮긴 것이 남았다
+
+
+def test_restart_reads_first_line_time(tmp_path):
+    import time as _t
+
+    lg, h = _handler(tmp_path, max_lines=100)
+    rec = lg.makeRecord(lg.name, logging.INFO, __file__, 1, "처음", (), None)
+    rec.created = _t.mktime((2026, 12, 9, 7, 30, 15, 0, 0, -1))
+    lg.handle(rec)
+    lg.info("다음")
+    _close(lg, h)
+    lg, h = _handler(tmp_path, max_lines=100)
+    assert _t.strftime("%Y%m%d-%H%M%S", _t.localtime(h.first)) == "20261209-073015" and h.lines == 2
+    _close(lg, h)
+
+
+def test_other_process_lines_are_counted(tmp_path, monkeypatch):
+    """앱을 두 개 띄워 다른 프로세스도 같은 파일에 쓰면, 파일에서 다시 세어 한도를 크게 넘기지 않는다."""
+    monkeypatch.setattr(applog, "RETRY_LINES", 2)
+    lg, h = _handler(tmp_path, max_lines=20)
+    for i in range(3):
+        lg.info("나 %d", i)
+    with open(tmp_path / applog.LOG_NAME, "a", encoding="utf-8") as other:  # 다른 프로세스가 15줄
+        for i in range(15):
+            other.write(f"2026-12-09 10:00:00,000 남 {i}\n")
+    for i in range(5):
+        lg.info("나 %d", i + 3)
+    _close(lg, h)
+    arch = _archives(tmp_path)
+    assert arch and all(len(a.read_text(encoding="utf-8").splitlines()) <= 20 for a in arch)
+
+
+def test_export_and_timing_report_read_archives(logdir):
+    h = applog._state["handler"]
+    applog.log_job_time("extract_project", 1.5, "done")
+    h.max_lines = h.lines  # 다음 줄에서 옮긴다
+    applog.log_job_time("translate_project", 2.5, "done")
+    assert _archives(logdir.parent)
+    rep = applog.timing_report()
+    assert "extract_project" in rep and "translate_project" in rep
+    out = applog.export(logdir.parent.parent / "x.zip")
+    with zipfile.ZipFile(out) as z:
+        names = z.namelist()
+        assert any(n.startswith(applog.LOG_STEM + "_") for n in names)
+        t = z.read("timings.txt").decode("utf-8")
+        assert "extract_project" in t and "translate_project" in t

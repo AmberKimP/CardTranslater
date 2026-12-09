@@ -1,6 +1,6 @@
 """클릭 기록([UI] 줄, app/qt/ui_log.py)으로 창·버튼별 사용 통계를 낸다.
 
-    .venv/Scripts/python scripts/ui_usage.py                 # 로그 폴더의 cardtranslater.log*
+    .venv/Scripts/python scripts/ui_usage.py                 # 로그 폴더의 모든 동작 로그 (applog.log_files)
     .venv/Scripts/python scripts/ui_usage.py 로그1 로그2 ...
     .venv/Scripts/python scripts/ui_usage.py --since-version 1.44.4 [로그 ...]   # 그 버전부터의 세션만
 
@@ -43,8 +43,7 @@ def _logs(args: list[str]) -> list[Path]:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from app import applog
 
-    d = applog.log_dir()
-    return sorted(d.glob("cardtranslater.log*"), key=lambda p: p.stat().st_mtime)
+    return applog.log_files(applog.log_dir())  # 지금 로그 + 시각 이름으로 옮긴 로그 + 예전 .1~.5
 
 
 def _version_of(line: str) -> str:

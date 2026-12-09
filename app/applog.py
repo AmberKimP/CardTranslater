@@ -1,7 +1,9 @@
 """동작 로그: 테스트하는 사람이 문제를 보내 줄 수 있게 파일로 남긴다.
 
 위치: %LOCALAPPDATA%/CardTranslater/logs/ (환경변수 CARDTRANSLATER_LOG_DIR로 바꿀 수 있다)
-- cardtranslater.log      작업 시작·끝·실패, 진행 메시지, Claude 호출, 보여 준 오류 창 (2MB × 5개 돌려 씀)
+- cardtranslater.log      작업 시작·끝·실패, 진행 메시지, Claude 호출, 보여 준 오류 창 (지금 쓰는 로그)
+- cardtranslater_<시작>_<끝>.log  5000줄(또는 2MB)이 넘으려 하면 지금 로그를 그 첫 줄·마지막 줄 시각(YYYYMMDD-HHMMSS)
+                          이름으로 옮기고 새 로그를 시작한다. 새것 20개만 남긴다 (예전 cardtranslater.log.1~5는 그대로)
 - crash.log               파이썬이 통째로 죽을 때(faulthandler)의 스택
 API 키(sk-ant-…)는 기록하기 전에 가린다. 화면 코드 없음: 화면은 service를 통해 부른다.
 
@@ -29,6 +31,11 @@ import zipfile
 from pathlib import Path
 
 LOG_NAME = "cardtranslater.log"
+LOG_STEM = "cardtranslater"  # 옮긴 로그: cardtranslater_<시작>_<끝>.log
+MAX_LINES = 5000  # 지금 로그가 이 줄 수를 넘으려 하면 시각 이름으로 옮기고 새로 시작
+MAX_BYTES = 2_000_000  # 긴 줄(Claude 지시문 등)로 줄 수보다 먼저 커질 때를 막는 안전 한도
+KEEP_ARCHIVES = 20  # 옮긴 로그는 새것부터 이만큼만 남긴다
+_STAMP_RE = re.compile(rb"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})", re.M)
 _KEY_RE = re.compile(r"sk-ant-[A-Za-z0-9_\-]{4,}")
 _state: dict = {}
 
@@ -135,8 +142,7 @@ def timing_report(text: str | None = None, last: int = 400) -> str:
     """로그에서 ‘[시간]’ 줄만 모아 읽기 쉬운 표로 (최근 last줄). text가 없으면 지금 로그 파일들."""
     if text is None:
         d = Path(_state["file"]).parent if _state.get("file") else log_dir()
-        files = sorted(d.glob(LOG_NAME + "*"), key=lambda f: f.stat().st_mtime) if d.exists() else []
-        text = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in files)
+        text = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in log_files(d))
     rows = [ln for ln in text.splitlines() if TIME_TAG in ln]
     rows = rows[-last:] if last and last > 0 else rows
     out = ["단계별 시간 (오래된 것부터). ‘작업’ 줄이 화면에서 누른 단계 하나, 그 위 줄들이 그 단계 안의 자세한 시간.", ""]
@@ -153,6 +159,141 @@ def log_dir() -> Path:
         return Path(env)
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(base) / "CardTranslater" / "logs"
+
+
+def log_files(d: Path) -> list[Path]:
+    """동작 로그 파일들 (오래된 것부터): 예전 cardtranslater.log.N, 옮긴 cardtranslater_<시작>_<끝>.log, 지금 로그."""
+    if not d.exists():
+        return []
+    legacy = sorted((f for f in d.glob(LOG_NAME + ".*") if f.is_file()), key=lambda f: f.stat().st_mtime)
+    archives = sorted((f for f in d.glob(LOG_STEM + "_*.log") if _ARCHIVE_RE.fullmatch(f.name)),
+                      key=lambda f: (f.stat().st_mtime, archive_order(f)))  # 실제로 쓴 차례 (이름 시각은 시계 따라 틀릴 수 있다)
+    cur = [d / LOG_NAME] if (d / LOG_NAME).is_file() else []
+    return legacy + archives + cur  # 예전 돌려 쓴 파일은 이 버전 전에 쓴 것
+
+
+_ARCHIVE_RE = re.compile(re.escape(LOG_STEM) + r"_(\d{8}-\d{6})_(\d{8}-\d{6})(?:-(\d+))?\.log")
+
+
+def archive_order(f: Path) -> tuple:
+    """옮긴 로그를 쓴 차례대로 놓는 열쇠: (시작, 끝, 같은 이름 번호). 이름순이면 x-2.log가 x.log보다,
+    x-10이 x-9보다 앞에 와 틀린다."""
+    m = _ARCHIVE_RE.fullmatch(f.name)
+    return (m.group(1), m.group(2), int(m.group(3) or 1)) if m else ("", "", 0)
+
+
+def _stamp(t: float) -> str:
+    return time.strftime("%Y%m%d-%H%M%S", time.localtime(t))
+
+
+def _scan(path: Path) -> tuple[int, float | None, float | None]:
+    """이미 있는 로그의 (줄 수, 첫 줄 시각, 마지막 줄 시각). 시각을 못 읽으면 None."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return 0, None, None
+    stamps = _STAMP_RE.findall(data)
+
+    def when(m) -> float | None:
+        try:
+            return time.mktime(tuple(int(x) for x in m) + (0, 0, -1))
+        except (OverflowError, ValueError):
+            return None
+    return data.count(b"\n"), when(stamps[0]) if stamps else None, when(stamps[-1]) if stamps else None
+
+
+RETRY_LINES = 100  # 옮기지 못하면 이만큼 더 쓴 뒤(또는 RETRY_BYTES 더 커진 뒤) 다시 해 본다
+RETRY_BYTES = 1_000_000
+_EOL_EXTRA = 1 if os.linesep == "\r\n" else 0  # 글 모드는 \n을 \r\n으로 쓴다 (크기 계산에 더함)
+
+
+class LineRollingHandler(logging.FileHandler):
+    """MAX_LINES 줄(또는 MAX_BYTES)을 넘으려 하면 지금 파일을 cardtranslater_<첫 줄 시각>_<마지막 줄 시각>.log로
+    옮기고 새 파일에 쓴다. 옮기지 못하면(앱을 두 개 띄워 다른 프로세스가 열고 있음 등) 그 파일에 계속 쓰고
+    RETRY_LINES 줄 또는 RETRY_BYTES 뒤에 다시 해 본다. 다른 프로세스가 같은 파일에 쓴 것을 알아채면(파일 크기가
+    내가 쓴 만큼과 다름) 줄 수를 파일에서 다시 센다 (그동안 자기 줄만 세어 한도를 크게 넘기던 것을 막으려고)."""
+
+    def __init__(self, path: Path, max_lines: int = MAX_LINES, max_bytes: int = MAX_BYTES,
+                 keep: int = KEEP_ARCHIVES):
+        super().__init__(path, encoding="utf-8")
+        self.max_lines, self.max_bytes, self.keep = max_lines, max_bytes, keep
+        self._rescan()  # 다시 켜도 줄 수를 이어 센다
+        self._retry_lines = self._retry_bytes = 0
+        self._recent_scan = 0  # 다시 센 뒤 쓴 기록 수 (다른 프로세스와 함께 쓸 때 매번 세지 않게)
+
+    def _rescan(self) -> None:
+        self.lines, self.first, self.last = _scan(Path(self.baseFilename))
+        try:
+            self._size = os.path.getsize(self.baseFilename)
+        except OSError:
+            self._size = 0
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = self.format(record) + self.terminator
+            n = msg.count("\n")
+            if self.stream is None:
+                self.stream = self._open()
+            self.stream.seek(0, 2)
+            size = self.stream.tell()
+            if size != self._size and self._recent_scan >= RETRY_LINES:  # 다른 프로세스도 이 파일에 쓰고 있다
+                self.flush()
+                self._rescan()
+                size, self._recent_scan = self._size, 0
+            too_big = size + len(msg.encode("utf-8")) + n * _EOL_EXTRA > self.max_bytes
+            retry_ok = self.lines >= self._retry_lines or size >= self._retry_bytes
+            if self.lines and retry_ok and (self.lines + n > self.max_lines or too_big):
+                self.doRollover()
+            self.stream.write(msg)
+            self.flush()
+            self._size = self.stream.tell()
+            self._recent_scan += 1
+            self.lines += n
+            self.first = self.first or record.created
+            self.last = record.created
+        except Exception:  # noqa: BLE001 - 로그를 쓰다 난 오류로 앱을 멈추지 않는다
+            self.handleError(record)
+
+    def archive_name(self) -> Path:
+        d = Path(self.baseFilename).parent
+        now = time.time()
+        start, end = _stamp(self.first or self.last or now), _stamp(self.last or now)
+        base = f"{LOG_STEM}_{start}_{end}"
+        # 같은 이름이 있으면 가장 큰 번호 + 1 (빈 번호를 다시 쓰면 지운 옛것 자리에 들어가 새 로그가 ‘가장 오래된 것’으로
+        # 잡혀 바로 지워진다)
+        used = [archive_order(f)[2] for f in d.glob(base + "*.log") if archive_order(f)[:2] == (start, end)]
+        return d / (f"{base}-{max(used) + 1}.log" if used else f"{base}.log")
+
+    def doRollover(self) -> None:
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+        dest = self.archive_name()
+        try:
+            os.rename(self.baseFilename, dest)
+        except FileNotFoundError:  # 누가 지우거나 옮겼다: 새 파일부터 다시 센다
+            self.lines, self.first, self.last = 0, None, None
+        except OSError:  # 다른 프로세스가 열고 있음 등: 이어 쓰고 나중에 다시 (그동안 쓴 줄은 파일에서 다시 센다)
+            self._rescan()
+            self._retry_lines, self._retry_bytes = self.lines + RETRY_LINES, self._size + RETRY_BYTES
+        else:
+            self.lines, self.first, self.last = 0, None, None
+            self._retry_lines = self._retry_bytes = 0
+            self._prune(dest)
+        self.stream = self._open()
+        self._size = 0 if self.lines == 0 else self._size
+
+    def _prune(self, keep_path: Path) -> None:
+        """옮긴 로그를 새것 keep개만 남긴다. 실제로 쓴 차례(파일 수정 시각)로 고르고 방금 옮긴 것은 지우지 않는다
+        (이름 시각으로 고르면 PC 시계가 한때 미래였을 때 남은 ‘미래 이름’ 때문에 방금 옮긴 로그가 지워졌다)."""
+        if self.keep <= 0:
+            return
+        old = [f for f in Path(self.baseFilename).parent.glob(LOG_STEM + "_*.log")
+               if _ARCHIVE_RE.fullmatch(f.name) and f != keep_path]
+        old.sort(key=lambda f: (f.stat().st_mtime, archive_order(f)))
+        for f in old[:max(0, len(old) - (self.keep - 1))]:
+            with contextlib.suppress(OSError):
+                f.unlink()
 
 
 def mask(text: str) -> str:
@@ -191,7 +332,7 @@ def setup(directory: Path | None = None) -> Path:
     d = Path(directory) if directory else log_dir()
     d.mkdir(parents=True, exist_ok=True)
     path = d / LOG_NAME
-    h = logging.handlers.RotatingFileHandler(path, maxBytes=2_000_000, backupCount=5, encoding="utf-8")
+    h = LineRollingHandler(path)
     h.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s [%(threadName)s] %(name)s: %(message)s"))
     h.addFilter(_MaskFilter())
     log.setLevel(logging.DEBUG)
@@ -242,10 +383,11 @@ def export(dest: Path, extra: dict | None = None) -> Path:
     texts = []
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
         files = sorted(d.glob("*.log*")) if d.exists() else []
+        logs = set(log_files(d))
         for f in files:
             t = mask(f.read_text(encoding="utf-8", errors="replace"))
             z.writestr(f.name, t)
-            if f.name.startswith(LOG_NAME):
+            if f in logs:
                 texts.append((f.stat().st_mtime, t))
         z.writestr("system.json", mask(json.dumps(info, ensure_ascii=False, indent=2, default=str)))
         joined = "\n".join(t for _m, t in sorted(texts))
