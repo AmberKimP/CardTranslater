@@ -8,6 +8,19 @@
 
 ---
 
+## 1.51.2 — 2026-12-09
+
+설치 파일: `CardTranslater-Setup-1.51.2-20261209.exe` (글꼴 설치 파일은 그대로 `CardTranslater-Fonts-2-88fonts.exe`)
+
+### 알아 둘 점
+- 앱 동작은 1.51.1과 같습니다. 개발 환경만 바뀌었습니다.
+- 셸 명령 안에 직접 쓴 파이썬(heredoc·`python -c`·파이프)으로 .py 파일을 고치는 명령은 실행 전에 막습니다
+  (`.claude/hooks/block_inline_edit.py`, 예외는 명령에 `# inline-edit-ok`). 셸이 문자열 속 `\n`·`\x00`을 바꿔 파일이
+  깨지는 일이 되풀이됐습니다.
+- 릴리스 노트 테스트가 버전을 파일에서 다시 읽어, 전체 테스트 도중 버전을 올려도 거짓 실패하지 않습니다.
+
+---
+
 ## 1.51.1 — 2026-12-09
 
 설치 파일: `CardTranslater-Setup-1.51.1-20261209.exe` (글꼴 설치 파일은 그대로 `CardTranslater-Fonts-2-88fonts.exe`)
