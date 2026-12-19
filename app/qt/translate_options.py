@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QLabel, QRadioButton, QVBoxLayout
 
+from app import service
 from app.qt.dialogs import grey_note, page_title, set_ok_text
 from app.qt.glossary_review import TRANSLATE_MODES
 
@@ -43,9 +44,17 @@ class TranslateOptionsDialog(QDialog):
             lay.addWidget(QLabel("어디에 할까요?"))
             lay.addWidget(self.scope_all)
             lay.addWidget(self.scope_sel)
-        lay.addWidget(QLabel("번역 방식"))
-        lay.addWidget(self.mode)
-        lay.addWidget(grey_note("보통 번역으로 충분합니다. 정밀 번역은 느리고 사용량이 많습니다."))
+        st = service.translate_engine_status()
+        self.engine_label = QLabel(f"번역 엔진: {st['label']}")
+        self.engine_label.setWordWrap(True)
+        self.engine_label.setToolTip("설정의 ‘번역 엔진’에서 바꿉니다")
+        lay.addWidget(self.engine_label)
+        if st["engine"] == "local":  # 설정의 모델 하나뿐이라 방식을 고르지 않는다
+            lay.addWidget(grey_note("내 PC에서 번역하므로 사용료가 없습니다. 번역이 거칠 수 있으니 ⑤ 번역 검수에서 확인하세요."))
+        else:
+            lay.addWidget(QLabel("번역 방식"))
+            lay.addWidget(self.mode)
+            lay.addWidget(grey_note("보통 번역으로 충분합니다. 정밀 번역은 느리고 사용량이 많습니다."))
         lay.addWidget(bb)
         self.setMinimumWidth(420)
 

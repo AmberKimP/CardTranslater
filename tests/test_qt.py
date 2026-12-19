@@ -2028,7 +2028,7 @@ def test_translate_done_offers_review_without_erasing(qapp, tmp_path, monkeypatc
     called = []
     monkeypatch.setattr(page.steps, "review_translation", lambda: called.append(1))
     done = SimpleNamespace(state="done", reason="", cells=3, translated=3, from_glossary=0, cached=0,
-                           term_mismatch=[], icon_mismatch=[], leftover=["a"])  # 확인할 것이 있으면 창을 유지한다
+                           term_mismatch=[], icon_mismatch=[], leftover=["a"], josa_wrong=[], josa_fixed=[])  # 확인할 것이 있으면 창을 유지한다
     page.steps._translate_done(done)
     assert not exported and not ran  # 엑셀도 지우기도 하지 않는다
     assert boxes[0].title == "④ 전체 번역" and "⑤ 번역 검수" in boxes[0].text and "엑셀은 다른 사람에게" in boxes[0].text
@@ -2754,7 +2754,7 @@ def test_review_edit_conflict_buttons(qapp, tmp_path, monkeypatch):
         card_edits.set_text(fd, 1, "이름", "앱고침", "옛번역")  # 앱에서 고친 뒤 번역이 바뀐 칸
         service._review._clear_review_caches()
         dlg.load()
-        dlg.status.setCurrentIndex(7)  # 엑셀과 앱이 다름
+        dlg.status.setCurrentIndex(dlg.status.findText("엑셀과 앱이 다름"))
         assert dlg.view_ids and dlg.current_row()["edit_conflict"] == {"app": "앱고침", "now": "안녕"}
         assert not dlg.conflict.isHidden() and dlg.edit.toPlainText() == "안녕"
         (dlg.keep_now if keep == "now" else dlg.keep_app).click()

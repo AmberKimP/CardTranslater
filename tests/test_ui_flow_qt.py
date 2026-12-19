@@ -73,7 +73,7 @@ def _extract_result(failed=0, remaining=0, state="done"):
 
 def _translate_result(state="done", **kw):
     d = dict(state=state, reason="", retry_after=None, cells=3, translated=3, from_glossary=0, cached=0,
-             term_mismatch=[], icon_mismatch=[], leftover=[])
+             term_mismatch=[], icon_mismatch=[], leftover=[], josa_wrong=[], josa_fixed=[])
     d.update(kw)
     return SimpleNamespace(**d)
 
@@ -670,7 +670,7 @@ def test_translation_excel_note_uses_summary_popup_not_auto_open(qapp, tmp_path,
     opened = []
     monkeypatch.setattr(steps, "review_translation", lambda: opened.append(1))
     monkeypatch.setattr(service, "auto_open_enabled", lambda key: True)
-    r = SimpleNamespace(state="done", reason="", retry_after=None, term_mismatch=[], icon_mismatch=[], leftover=[],
+    r = SimpleNamespace(state="done", reason="", retry_after=None, term_mismatch=[], icon_mismatch=[], leftover=[], josa_wrong=[], josa_fixed=[],
                         cells=3, translated=3, from_glossary=0, cached=0, excel_note="검수 엑셀을 다시 만들지 못했습니다")
     steps._translate_done(r, Path(steps.pdir))
     qapp.processEvents()

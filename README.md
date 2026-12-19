@@ -77,6 +77,19 @@ python -m venv .venv
 
 `--test`를 붙이면 프로젝트 폴더 대신 `test_runs/<시각>-erase|compose/`에 쓴다. 엑셀에 확인할 항목(빈 번역, 빠진 행, 원문 수정)이 있으면 목록을 보여 주고 멈춘다. 확인했으면 `--yes`를 붙여 다시 실행한다. 다른 프로젝트의 엑셀이면 항상 멈춘다.
 
+### 내 PC의 모델로 번역해 보기 (Ollama)
+
+`--limit`은 추출 단계의 시험 모드로, 프로젝트에 저장되어 번역에도 그대로 적용된다. 추출은 Claude가 하고 용어 후보·번역만 로컬로 간다.
+
+```bash
+ollama pull qwen3.5:9b        # 한 번만. Ollama를 켜 둔다 (기본 주소 http://localhost:11434/v1)
+# 앱의 설정 > 번역 엔진: ‘로컬’ → ‘연결 시험’ → 모델 고르기 → 저장
+.venv/Scripts/python -m app.cli extract-project --project "projects/시험" --limit 3     # 파일마다 앞 3장만
+.venv/Scripts/python -m app.cli finish-extraction --project "projects/시험" --engine local
+.venv/Scripts/python -m app.cli import-glossary --project "projects/시험" --excel "games/<게임>/용어집_검증.xlsx"
+.venv/Scripts/python -m app.cli translate --project "projects/시험" --engine local
+```
+
 ## Status
 
 1단계(PDF 핵심 실험) 완료, 인쇄 확인 통과(2026-11-04): ClearScan PDF 30쪽 전체(BATTLE 1~15, DUNGEON 16~30)의 지우기·한글 합성 완료. 회전된 배경 이미지(8·21쪽), 라벨 3개(9쪽), 회색 라벨, 글꼴에 없는 글자(♥·…) 대체 글꼴 처리 포함.

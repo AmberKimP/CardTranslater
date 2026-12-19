@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.extract import MODEL_LABEL, keep_whole, load_extracted, model_readings, verification_label
-from app.translate import check, lookup, terms_in
+from app.josa import describe
+from app.translate import STATUS_JOSA, STATUS_JOSA_FIXED, check, josa_errors, lookup, terms_in
 from app.project import Project, sha256_file
 
 SHEET = "번역"
@@ -55,6 +56,15 @@ def _project_translation(file_dir: Path) -> tuple[dict, list[dict]]:
     if info is None:
         return {}, []
     return load_cache(info.dir), load_glossary(info).get("terms", [])
+
+
+def _project_icons(file_dir: Path) -> dict:
+    """게임 아이콘 사전 {이름: {"meaning", ...}} (아이콘 뒤 조사 검사용). 게임 프로젝트의 그룹 파일이 아니면 {}."""
+    from app.icons import load_dictionary
+    from app.workspace import project_of
+
+    info = project_of(file_dir)
+    return load_dictionary(info)["icons"] if info else {}
 
 
 def font_label(style: dict | None) -> str:
@@ -223,7 +233,8 @@ GAME_KIND = "번역 검수(게임)"
 SERIOUS_COLOR = "FF7C80"  # 빨강: 꼭 고쳐야 하는 칸 (의심만 가는 칸은 노랑·주황 그대로)
 SERIOUS_STATUS = ("빈 영역", "원문 글자 남음", "아이콘 불일치")
 COLOR_LEGEND = ("색: 빨강 = 꼭 고칠 것 (번역 없음·일본어 남음·아이콘 불일치·두 번 읽어도 결론 못 냄) · "
-                "노랑 = 확인해 볼 것 (읽기 불확실·용어 불일치) · 연두 = 두 번 읽어 맞음 · 크림 = 고칠 칸")  # 게임 하나에 엑셀 하나, 그룹마다 시트 (정보 시트의 ‘종류’)
+                "노랑 = 확인해 볼 것 (읽기 불확실·용어 불일치·조사 확인) · "
+                "연두 = 두 번 읽어 맞음·앱이 조사를 고침(조사 보정) · 크림 = 고칠 칸")  # 게임 하나에 엑셀 하나, 그룹마다 시트 (정보 시트의 ‘종류’)
 GAME_INFO_HEAD = ["시트", "프로젝트", "그룹", "원본 파일", "원본 sha256", "쪽"]
 
 
@@ -306,14 +317,15 @@ def _write_rows(ws, project: Project, pages: list[int], keep: dict | None, row: 
             for h in ("원문", "번역", "글자 크기", "메모"):
                 ws.cell(row, COL[h]).protection = Protection(locked=False)
             ws.cell(row, COL["번역"]).fill = edit_fill
-            # 상태: 심각(빨강) — 번역 없음·원문 글자 남음·아이콘 불일치·결론 못 냄 / 의심(노랑) — 확인 필요·용어 불일치
+            # 상태: 심각(빨강) — 번역 없음·원문 글자 남음·아이콘 불일치·결론 못 냄 / 의심(노랑) — 확인 필요·용어 불일치·조사 확인
+            # / 알림(연두) — 조사 보정뿐 (앱이 이미 고침)
             serious = [x for x in status if x in SERIOUS_STATUS] + (["결론 못 냄"] if verdict == "결론 못 냄" else [])
             if serious:
                 ws.cell(row, COL["상태"]).fill = serious_fill
                 if not vals["번역"]:
                     ws.cell(row, COL["번역"]).fill = serious_fill
             elif status:
-                ws.cell(row, COL["상태"]).fill = unsure_fill
+                ws.cell(row, COL["상태"]).fill = checked_fill if status == [STATUS_JOSA_FIXED] else unsure_fill
             if unsure:  # 추출이 불확실한 칸은 노란색 (PRD 2장)
                 ws.cell(row, COL["원문"]).fill = unsure_fill
             if verdict == "결론 못 냄":
@@ -549,6 +561,7 @@ def import_translation(project: Project, xlsx_path: Path) -> ImportResult:
     pdf = project.source_pdf.name
     extracted = load_extracted(project.root)
     _cache, gl_terms = _project_translation(project.root)
+    icon_dic = _project_icons(project.root)
     kinds = {r.name: r.kind for r in project.template.regions}
     exported_pages = [int(p) for p in str(info.get("쪽") or "").split(",") if p.strip()]
     expected = {make_key(pdf, p, r) for p in exported_pages for r in kinds}
@@ -590,11 +603,14 @@ def import_translation(project: Project, xlsx_path: Path) -> ImportResult:
         if ko is None:
             res.issues.append(f"번역이 비어 있음(한글을 넣지 않음): {key}")
         elif gl_terms and src and ko != "-":  # 사람이 고친 번역도 용어집을 지켰는지 (PRD 5.3 다)
-            st, missing = check(_to_cell(src), _to_cell(ko), gl_terms)
+            st, missing = check(_to_cell(src), _to_cell(ko), gl_terms, icon_dic)
             if missing:
                 res.issues.append(f"용어 불일치(기록만): {key}: {', '.join(missing)}")
             if "아이콘 불일치" in st:
                 res.issues.append(f"아이콘 불일치(기록만): {key}")
+            if STATUS_JOSA in st:  # 사람이 쓴 글은 고치지 않고 알리기만 한다
+                wrong = describe(josa_errors(_to_cell(src), _to_cell(ko), gl_terms, icon_dic))
+                res.issues.append(f"{STATUS_JOSA}(기록만): {key}: {', '.join(wrong)}")
         orig, _ = source_of(project, extracted, page, region)
         if orig is not None and src is not None and src != orig:
             res.issues.append(f"원문을 고친 행(기록만 함): {key}")

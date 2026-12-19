@@ -17,6 +17,7 @@ from app.service import _erase_compose
 from app.service import _extract
 from app.service import _manage
 from app.service import _review
+from app.service import _settings
 
 
 # ---------------------------------------------------------------- 5단계: 초벌 번역 (확정 용어집 기준)
@@ -28,10 +29,9 @@ def translate_project(project_dir: Path | str, *, model: str = "sonnet", engine:
                       files: list | None = None):
     """확정 게임 용어집을 기준으로 프로젝트의 모든 그룹·파일 원문을 번역한다 (같은 원문은 한 번).
     files를 주면 그 파일의 원문만 (상태는 프로젝트 전체를 번역했을 때만 ‘번역 완료’가 된다).
+    engine: claude-code | api | local(설정의 로컬 서버와 모델, model은 쓰지 않는다).
     용어집이 확정되기 전에는 막는다. 끊겨도 다시 부르면 남은 칸부터 이어 간다."""
     from app import glossary, workspace
-    from app.extract import make_client
-    from app.extract_cc import ClaudeCodeClient
     from app.translate import TranslateResult, run_translate
 
     info = workspace.load_project_info(project_dir)
@@ -49,30 +49,30 @@ def translate_project(project_dir: Path | str, *, model: str = "sonnet", engine:
         return TranslateResult("blocked", reason="번역할 원문이 없습니다")
     if model not in TRANSLATE_MODELS:
         return TranslateResult("blocked", reason=f"모르는 모델: {model} (sonnet, opus)")
+    model_id = label = TRANSLATE_MODELS[model]
     if client is None:
         try:
-            client = ClaudeCodeClient() if engine == "claude-code" else make_client()
+            client, model_id, label = _settings.text_client(engine, model_id)
         except Exception as e:  # noqa: BLE001
-            return TranslateResult("blocked", reason=f"{engine} 엔진을 쓸 수 없습니다: {e}")
+            return TranslateResult("blocked", reason=str(e) if engine == "local" else f"{engine} 엔진을 쓸 수 없습니다: {e}")
     if not (partial and info.status == "translated"):
         workspace.set_status(info, "translating")
     from app.icons import load_dictionary
 
-    r = run_translate(info.dir, sources, terms, client, TRANSLATE_MODELS[model], game=info.game,
+    r = run_translate(info.dir, sources, terms, client, model_id, by=label, game=info.game,
                       work_dir=info.dir / "work" / "translate", progress=progress or _base._noop, cancel=cancel,
                       icons=load_dictionary(info)["icons"])
     if r.state == "done":
         if not partial or info.status == "translated":
             workspace.set_status(info, "translated")
-        if (r.translated or r.from_glossary) and (info.game_dir / "번역_검수.xlsx").exists():
-            # 검수 엑셀이 이미 있으면 새 번역으로 다시 만든다 (한글 넣기는 엑셀을 먼저 쓰므로, 옛 번역이 남지 않게).
-            # 사람이 엑셀에서 고친 번역·메모·글자 크기는 옮겨 담는다.
-            try:
-                export_project_excel(info.dir, force=True)
-            except OSError as e:
-                r.excel_note = f"검수 엑셀을 새 번역으로 다시 만들지 못했습니다 (엑셀에서 열려 있나요?): {e}"
-    elif partial and info.status == "translated":
-        pass  # 이미 전체 번역을 마친 프로젝트는 그대로
+    if (r.translated or r.from_glossary) and (info.game_dir / "번역_검수.xlsx").exists():
+        # 검수 엑셀이 이미 있으면 새 번역으로 다시 만든다 (한글 넣기는 엑셀을 먼저 쓰므로, 옛 번역이 남지 않게).
+        # 중간에 멈췄거나 일부 칸을 못 했어도 저장한 번역이 있으면 한다 (다음 실행에는 새 번역이 없을 수 있다).
+        # 사람이 엑셀에서 고친 번역·메모·글자 크기는 옮겨 담는다.
+        try:
+            export_project_excel(info.dir, force=True)
+        except OSError as e:
+            r.excel_note = f"검수 엑셀을 새 번역으로 다시 만들지 못했습니다 (엑셀에서 열려 있나요?): {e}"
     return r
 
 

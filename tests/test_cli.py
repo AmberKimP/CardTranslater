@@ -348,7 +348,7 @@ def test_compose_result_to_exit_code(monkeypatch, capsys, res, args, code, where
 
 def _tr(**kw):
     base = dict(state="done", reason="", retry_after=None, cells=5, translated=3, from_glossary=1, cached=1,
-                term_mismatch=[], icon_mismatch=[], leftover=[])
+                term_mismatch=[], icon_mismatch=[], leftover=[], josa_wrong=[], josa_fixed=[])
     base.update(kw)
     return NS(**base)
 

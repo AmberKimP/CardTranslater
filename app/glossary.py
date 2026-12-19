@@ -11,13 +11,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.workspace import ProjectInfo, file_dirs, file_key, read_json, write_json
+
+log = logging.getLogger("cardtranslater.glossary")
 
 CATEGORIES = ["카드 이름", "분류어·태그", "키워드·능력", "자원·토큰", "행동", "문구", "기타"]
 # '문구': 조사·어미가 붙은 긴 구절(예: すべての判定にボーナスがもらえる). 번역 때 권장 표현으로만 주고
@@ -266,10 +270,43 @@ def _assess_schema() -> dict:
     }
 
 
+LOCAL_PART = "local_part_"  # 로컬 엔진이 받은 묶음별 답 파일의 머리 이름
+LOCAL_LINES = 40 # 로컬 모델에는 이만큼씩 나눠 묻는다 (문맥이 짧아 긴 글의 앞이 조용히 잘리고, 긴 JSON은 자주 깨진다)
+
+
+def _parts(lines: list[str], client) -> list[list[str]]:
+    """한 번에 물을 줄 묶음: Claude는 전부 한 번에, 로컬 엔진은 LOCAL_LINES줄씩."""
+    n = LOCAL_LINES if getattr(client, "engine", "api") == "local" else max(1, len(lines))
+    return [lines[i:i + n] for i in range(0, len(lines), n)]
+
+
+def _ask_part(client, model: str, system: str, prompt: str, schema: dict, work_dir: Path):
+    """묶음 하나 묻기. 로컬 엔진은 여러 묶음을 차례로 묻는다: 받은 답을 work_dir에 남겨, 뒤 묶음에서 멈춰도
+    다시 하면 이어서 한다 (끝까지 하면 find_candidates가 지운다). 답이 깨지면 한 번 더 묻는다."""
+    from app.extract_cc import CardError
+    from app.llm import complete_json
+
+    if getattr(client, "engine", "api") != "local":
+        return complete_json(client, model, system, prompt, schema, work_dir)
+    key = hashlib.sha256("\0".join((model, system, prompt)).encode("utf-8")).hexdigest()[:24]
+    saved = Path(work_dir) / f"{LOCAL_PART}{key}.json"
+    try:
+        return json.loads(saved.read_text(encoding="utf-8")), 0.0, 0.0
+    except (OSError, ValueError):
+        pass  # 아직 묻지 않은 묶음
+    try:
+        out = complete_json(client, model, system, prompt, schema, work_dir)
+    except CardError:
+        out = complete_json(client, model, system, prompt, schema, work_dir)
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    write_json(saved, out[0])
+    return out
+
+
 def assess_terms(info: ProjectInfo, terms: list["Term"], client, model: str, work_dir: Path) -> tuple[float, float]:
     """새 후보에 대해 '번역 확인 필요'를 모델이 판단한다 (t.check·alternatives를 채움).
     이미 확정된 용어는 확인 필요가 아니므로 묻지 않는다."""
-    from app.llm import complete_json
+    from app.extract_cc import CardError
 
     terms = [t for t in terms if not t.confirmed]
     if not terms:
@@ -280,10 +317,20 @@ def assess_terms(info: ProjectInfo, terms: list["Term"], client, model: str, wor
         ex = t.examples[0].split(": ", 1)[-1] if t.examples else ""
         lines.append(json.dumps({"term": t.source, "proposed_ko": ko, "category": t.category,
                                  "example": ex[:80]}, ensure_ascii=False))
-    prompt = f"Game: {info.game}. Terms (JSON lines):\n" + "\n".join(lines)
-    data, api, eq = complete_json(client, model, ASSESS_SYSTEM, prompt, _assess_schema(), work_dir)
+    items, api, eq = [], 0.0, 0.0
+    for part in _parts(lines, client):
+        prompt = f"Game: {info.game}. Terms (JSON lines):\n" + "\n".join(part)
+        try:
+            data, a, e = _ask_part(client, model, ASSESS_SYSTEM, prompt, _assess_schema(), work_dir)
+        except CardError as err:
+            if getattr(client, "engine", "api") != "local":
+                raise
+            log.warning("용어 번역 확인 묶음 실패 (%d개는 확인 표시 없이 둠): %s", len(part), err)
+            continue  # 확인 표시만 빠진다: 뽑은 후보를 버리지 않는다
+        items += data.get("items", [])
+        api, eq = api + a, eq + e
     by = {t.source: t for t in terms}
-    for it in data.get("items", []):
+    for it in items:
         t = by.get(it["term"])
         if t and it["needs_check"]:
             t.check = True
@@ -326,8 +373,6 @@ def _candidate_schema() -> dict:
 def find_candidates(info: ProjectInfo, sources: list[Source], client, model: str,
                     work_dir: Path) -> tuple[list[Term], float, float]:
     """(후보 목록, API 비용, 요금제 환산). 확정 용어는 번역을 채운 채로 함께 돌려준다(새 후보만 모델에 묻는다)."""
-    from app.llm import complete_json
-
     existing = {t["source"]: t for t in load_glossary(info).get("terms", [])}
     local = local_candidates(sources)
     uniq, seen = [], set()
@@ -337,11 +382,21 @@ def find_candidates(info: ProjectInfo, sources: list[Source], client, model: str
             seen.add(line)
             uniq.append(f"[{s.region}] {line}")
     must = [w for w in local if w not in existing and not is_icon_term(w)]  # 코드로 뽑은 후보도 추천 번역을 받는다
-    prompt = (f"Game: {info.game}. Source language: {info.source_language}.\n"
-              f"Already confirmed terms (do not list again): {', '.join(existing) or '(none)'}\n"
-              f"Terms found by code that you MUST also list, each with suggested_ko: {', '.join(must) or '(none)'}\n"
-              f"Card texts ({len(uniq)} unique lines, region name in brackets):\n" + "\n".join(uniq))
-    data, api_usd, equiv = complete_json(client, model, CANDIDATE_SYSTEM, prompt, _candidate_schema(), work_dir)
+    found, api_usd, equiv = [], 0.0, 0.0
+    parts = _parts(uniq, client)
+    for i, part in enumerate(parts):
+        text = "\n".join(part)
+        # 나눠 물을 때: 코드로 뽑은 후보는 그 묶음에 나오는 것만 (마지막에는 아직 묻지 않은 것도), 한 번씩만
+        ask = [w for w in must if w in text or i == len(parts) - 1]
+        must = [w for w in must if w not in ask]
+        known = existing if len(parts) == 1 else [w for w in existing if w in text]
+        prompt = (f"Game: {info.game}. Source language: {info.source_language}.\n"
+                  f"Already confirmed terms (do not list again): {', '.join(known) or '(none)'}\n"
+                  f"Terms found by code that you MUST also list, each with suggested_ko: {', '.join(ask) or '(none)'}\n"
+                  f"Card texts ({len(part)} unique lines, region name in brackets):\n" + text)
+        data, a, e = _ask_part(client, model, CANDIDATE_SYSTEM, prompt, _candidate_schema(), work_dir)
+        found += data.get("terms", [])
+        api_usd, equiv = api_usd + a, equiv + e
 
     terms: dict[str, Term] = {}
     for src, t in existing.items():
@@ -354,7 +409,7 @@ def find_candidates(info: ProjectInfo, sources: list[Source], client, model: str
         if w not in terms and not is_icon_term(w):
             c, ex = count_and_examples(w, sources)
             terms[w] = Term(w, category=cat, count=c, examples=ex)
-    for item in data.get("terms", []):
+    for item in found:
         w = re.sub(r"</?(?:b|i|c\d+)>", "", item["term"]).strip()  # 서식 태그는 용어가 아니다
         if not w or is_icon_term(w):
             continue
@@ -373,6 +428,8 @@ def find_candidates(info: ProjectInfo, sources: list[Source], client, model: str
     a2, e2 = assess_terms(info, list(terms.values()), client, model, work_dir)
     api_usd += a2
     equiv += e2
+    for p in Path(work_dir).glob(f"{LOCAL_PART}*.json"):  # 끝까지 했다: 다음에 다시 만들 때는 새로 묻는다
+        p.unlink(missing_ok=True)
     order = sorted(terms.values(), key=lambda t: (not t.confirmed, CATEGORIES.index(t.category)
                                                   if t.category in CATEGORIES else 99, -t.count, t.source))
     return order, api_usd, equiv

@@ -6,6 +6,8 @@
 - 나머지는 여러 칸을 묶어 한 번에 보낸다. 그 묶음에 나오는 용어와 확정 번역을 함께 주고 반드시 쓰게 한다.
 - 번역 뒤 검사(코드): 용어 불일치(원문에 용어가 있는데 번역에 확정 번역이 없음), 아이콘 불일치([[x]]).
   어긋난 칸은 한 번 더 고쳐 달라고 요청하고, 그래도 안 되면 상태로 표시한다.
+- 확정 용어·아이콘 뒤의 조사가 받침과 안 맞으면(app.josa) 새로 받은 번역은 모델을 다시 부르지 않고 그 조사만 고쳐
+  ‘조사 보정’으로 남긴다. 예전 번역은 고치지 않고 ‘조사 확인’으로 표시만 한다.
 - 끊겨도(한도·과부하) 묶음마다 저장하므로 다시 부르면 남은 칸부터 이어 간다.
 - 용어집이 바뀌면 바뀐 용어가 든 칸만 다시 번역한다.
 """
@@ -19,6 +21,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app import josa
 from app.jsonio import write_json
 
 log = logging.getLogger("cardtranslater.translate")
@@ -26,8 +29,11 @@ log = logging.getLogger("cardtranslater.translate")
 STATUS_TERM = "용어 불일치"
 STATUS_ICON = "아이콘 불일치"
 STATUS_LEFTOVER = "원문 글자 남음"  # 번역문에 일본어(한자·가나)가 그대로 남음
+STATUS_JOSA = "조사 확인"  # 확정 용어·아이콘 뒤의 조사가 받침과 안 맞음 (의심)
+STATUS_JOSA_FIXED = "조사 보정"  # 새로 받은 번역의 틀린 조사를 앱이 고침 (알림일 뿐, 고칠 것 없음)
 _JA_CHARS = re.compile("[぀-ヿ㐀-䶿一-鿿]")
 BATCH_CELLS = 30
+BATCH_CELLS_LOCAL = 10  # 로컬 엔진: 작은 모델은 긴 JSON을 자주 깨뜨린다
 _ICON = re.compile(r"\[\[([A-Za-z0-9_]+)\]\]")
 
 SYSTEM_PROMPT = """You translate board-game card text into natural Korean for a published Korean edition.
@@ -113,12 +119,19 @@ def ko_term_used(term_ko: str, ko: str) -> bool:
     return False
 
 
-def check(source: str, ko: str, glossary: list[dict]) -> tuple[list[str], list[str]]:
-    """(상태 목록, 어긴 용어 설명). 용어 불일치·아이콘 불일치."""
+def josa_errors(source: str, ko: str, glossary: list[dict], icons: dict | None) -> list[dict]:
+    """이 칸의 틀린 조사 (josa.check_particles의 결과). 용어는 원문에 나온 것만 본다."""
+    return josa.check_particles(ko, glossary, icons, look=terms_in(source, glossary))
+
+
+def check(source: str, ko: str, glossary: list[dict], icons: dict | None = None) -> tuple[list[str], list[str]]:
+    """(상태 목록, 어긴 용어 설명). 용어 불일치·아이콘 불일치·원문 글자 남음·조사 확인.
+    icons: 게임 아이콘 사전 (없으면 아이콘 뒤 조사는 보지 않는다)."""
     status, missing = [], []
     from app.glossary import is_phrase
 
-    for t in terms_in(source, glossary):
+    used = terms_in(source, glossary)
+    for t in used:
         if is_phrase(t["source"], t.get("category", "")):
             continue  # 문구는 권장 표현일 뿐 검사하지 않는다
         if not ko_term_used(t["ko"], ko):
@@ -129,7 +142,25 @@ def check(source: str, ko: str, glossary: list[dict]) -> tuple[list[str], list[s
         status.append(STATUS_ICON)
     if _JA_CHARS.search(_ICON.sub("", ko)):
         status.append(STATUS_LEFTOVER)
+    if josa.check_particles(ko, glossary, icons, look=used):
+        status.append(STATUS_JOSA)
     return status, missing
+
+
+def _must_retry(status: list[str]) -> list[str]:
+    """모델에게 다시 물어야 하는 상태만 (조사는 코드로 고치므로 다시 묻지 않는다)."""
+    return [s for s in status if s not in (STATUS_JOSA, STATUS_JOSA_FIXED)]
+
+
+def _judge_new(source: str, ko: str, glossary: list[dict], icons: dict | None) -> dict:
+    """새로 받은 번역 하나를 다듬고 검사한 캐시 값 {"ko", "status", "missing_terms", "josa_fixed"}."""
+    ko = keep_brackets(source, ko)
+    wrong = [e for e in josa_errors(source, ko, glossary, icons) if josa.is_sure(e)]
+    if wrong:
+        ko = josa.fix_particles(ko, glossary, icons, look=terms_in(source, glossary), sure_only=True)
+    status, missing = check(source, ko, glossary, icons)
+    return {"ko": ko, "status": status + ([STATUS_JOSA_FIXED] if wrong else []), "missing_terms": missing,
+            "josa_fixed": josa.describe(wrong)}
 
 
 # ---------------------------------------------------------------- 캐시
@@ -174,6 +205,7 @@ def lookup(cache: dict, source) -> dict | None:
             return None
         status = sorted({x for i in items for x in i.get("status", [])})
         return {"ko": [i["ko"] for i in items], "status": status,
+                "josa_fixed": [x for i in items for x in i.get("josa_fixed") or []],
                 "terms_used": {k: v for i in items for k, v in i.get("terms_used", {}).items()}}
     return cache.get(source)
 
@@ -186,9 +218,12 @@ class TranslateResult:
     from_glossary: int = 0  # 용어집으로 바로 정한 칸
     translated: int = 0  # 이번에 모델로 번역한 칸
     cached: int = 0  # 이미 번역되어 있던 칸
+    failed: int = 0  # 묶음의 답이 깨져 번역하지 못한 칸
     term_mismatch: list[str] = field(default_factory=list)  # 고쳐 달라고 해도 남은 용어 불일치 원문
     icon_mismatch: list[str] = field(default_factory=list)
     leftover: list[str] = field(default_factory=list)  # 다시 번역해도 일본어가 남은 원문
+    josa_wrong: list[str] = field(default_factory=list)  # 조사를 확인할 원문 (예전 번역: 고치지 않고 표시만)
+    josa_fixed: list[str] = field(default_factory=list)  # 이번에 받은 번역에서 조사를 고친 원문
     reason: str = ""
     retry_after: str | None = None
     equiv_usd: float = 0.0
@@ -221,8 +256,9 @@ def _icon_hint(batch, icons: dict | None) -> str:
 
 def run_translate(project_dir: Path, sources, glossary: list[dict], client, model: str, *,
                   game: str, work_dir: Path, progress=None, cancel=None,
-                  icons: dict | None = None) -> TranslateResult:
-    """icons: 게임 아이콘 사전 {이름: {"meaning", ...}}."""
+                  icons: dict | None = None, by: str | None = None) -> TranslateResult:
+    """icons: 게임 아이콘 사전 {이름: {"meaning", ...}}. by: 캐시에 남길 번역한 이 (None이면 모델 이름).
+    묶음 하나의 답이 깨져도(CardError) 나머지 묶음은 계속하고, 못 한 칸이 있으면 끝에 blocked로 알린다."""
     from app.extract import Paused, _iso_after, _pipelined, extract_workers
     from app.extract_cc import CardError, NotAvailable
     from app.llm import complete_json
@@ -236,14 +272,17 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
     items = unique_sources(sources)
     res = TranslateResult("done", cells=len(items))
     todo = []
+    again_leftover: set[str] = set()  # 일본어가 남아 다시 번역하는 원문
     for text, region, kind in items:
         if text in cache and not _stale(cache[text], text, glossary):
             if cache[text].get("by") != "glossary":  # 검사 규칙이 바뀌었을 수 있으니 상태만 다시 매긴다 (모델 호출 없음)
                 cache[text]["ko"] = keep_brackets(text, cache[text]["ko"])  # 예전 번역의 “ ”도 「」로
-                st, missing = check(text, cache[text]["ko"], glossary)
+                st, missing = check(text, cache[text]["ko"], glossary, icons)
+                if cache[text].get("josa_fixed"):
+                    st.append(STATUS_JOSA_FIXED)  # 번역할 때 고친 표시는 그대로 둔다
                 cache[text].update(status=st, missing_terms=missing)
                 if STATUS_LEFTOVER in st and not cache[text].get("retried_leftover"):
-                    cache[text]["retried_leftover"] = True
+                    again_leftover.add(text)  # 답을 받은 뒤에 ‘다시 해 봄’으로 적는다 (실패하면 다음에 또 묻게)
                     todo.append((text, region, kind))  # 일본어가 남은 번역은 한 번 다시 번역한다
                     continue
             res.cached += 1
@@ -282,12 +321,10 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             ko = got.get(str(i))
             if ko is None:
                 continue  # 빠진 칸은 다음 실행에서 다시
-            ko = keep_brackets(text, ko)
-            status, missing = check(text, ko, glossary)
-            entries[text] = {"ko": ko, "status": status, "missing_terms": missing, "by": model, "region": region,
+            entries[text] = {**_judge_new(text, ko, glossary, icons), "by": by or model, "region": region,
                              "terms_used": {t["source"]: t["ko"] for t in terms_in(text, glossary)},
                              "at": time.strftime("%Y-%m-%d %H:%M:%S")}
-            if status:
+            if _must_retry(entries[text]["status"]):
                 retry.append((text, region, _k))
         if retry:  # 한 번 더: 어긴 용어를 짚어 고쳐 달라고 한다
             notes = "; ".join(f"{t}: {', '.join(entries[t]['missing_terms']) or ('translate every Japanese word into Korean' if STATUS_LEFTOVER in entries[t]['status'] else 'keep [[icons]]')}" for t, _r, _k in retry)
@@ -303,13 +340,14 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
                         or not isinstance(it.get("ko"), str):
                     continue
                 text, region, _k = retry[int(rid)]
-                ko2 = keep_brackets(text, it["ko"])
-                status, missing = check(text, ko2, glossary)
-                if len(status) <= len(entries[text]["status"]):
-                    entries[text].update(ko=ko2, status=status, missing_terms=missing, retried=True)
+                again = _judge_new(text, it["ko"], glossary, icons)
+                if len(_must_retry(again["status"])) <= len(_must_retry(entries[text]["status"])):
+                    entries[text].update(again, retried=True)
         return entries, api, eq, None
 
-    batches = [todo[i:i + BATCH_CELLS] for i in range(0, len(todo), BATCH_CELLS)]
+    size = BATCH_CELLS_LOCAL if getattr(client, "engine", "api") == "local" else BATCH_CELLS
+    batches = [todo[i:i + size] for i in range(0, len(todo), size)]
+    failed: list[str] = []  # 답이 깨진 묶음의 이유
     index = {id(b): i for i, b in enumerate(batches)}
 
     def before(_i, batch):
@@ -317,15 +355,29 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             progress(ProgressEvent("translate", index[id(batch)], len(batches), f"{len(batch)}칸 번역 중"))
 
     def finish(batch, out, exc):  # 주 스레드: 캐시 저장·비용
+        if isinstance(exc, CardError):  # 이 묶음만 실패: 다른 묶음은 계속
+            failed.append(str(exc))
+            res.failed += len(batch)
+            log.warning("번역 묶음 실패 (%d칸): %s", len(batch), exc)
+            return
         if exc is not None:
             raise exc
         entries, api, eq, late = out
         res.spent_usd += api
         res.equiv_usd += eq
+        for t in again_leftover & set(entries):
+            entries[t]["retried_leftover"] = True
+        n_missing = sum(1 for t, _r, _k in batch if t not in entries)
+        if n_missing:  # 모델이 빠뜨린 칸: 조용히 ‘번역 완료’가 되지 않게
+            failed.append("모델의 답에 빠진 칸이 있음")
+            res.failed += n_missing
         cache.update(entries)
         res.translated += sum(1 for t, _r, _k in batch if t in entries)  # 이번에 답을 받은 칸만 (예전 캐시 칸 제외)
+        res.josa_fixed += [t for t, e in entries.items() if e["josa_fixed"]]
         save_cache(project_dir, cache)
-        if late is not None:
+        if isinstance(late, CardError):  # 고쳐 달라는 요청만 실패: 첫 번역은 어긋난 상태 표시와 함께 남는다
+            log.warning("번역 다시 묻기 실패: %s", late)
+        elif late is not None:
             raise late
 
     try:
@@ -338,6 +390,10 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
     except (CardError, NotAvailable) as e:
         res.state, res.reason = "blocked", str(e)
         log.warning("번역 할 수 없음: %s", e)
+    if failed and res.state == "done":
+        res.state = "blocked"
+        res.reason = (f"{res.failed}칸을 번역하지 못했습니다 ({failed[0]}). 나머지는 저장했으니, 다시 번역하면 "
+                      "남은 칸만 합니다")
     for text, *_ in items:
         e = cache.get(text)
         if e and STATUS_TERM in e.get("status", []):
@@ -346,11 +402,14 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             res.icon_mismatch.append(text)
         if e and STATUS_LEFTOVER in e.get("status", []):
             res.leftover.append(text)
+        if e and STATUS_JOSA in e.get("status", []):
+            res.josa_wrong.append(text)
     for kind, texts in (("용어 불일치", res.term_mismatch), ("아이콘 불일치", res.icon_mismatch),
-                        ("일본어 남음", res.leftover)):
+                        ("일본어 남음", res.leftover), (STATUS_JOSA, res.josa_wrong)):
         if texts:  # 고칠 곳을 찾을 수 있게 원문 앞부분을 몇 개
             log.warning("번역 %s %d칸: %s", kind, len(texts), " / ".join(t.replace("\n", " ")[:30] for t in texts[:5]))
     tm.log(상태=res.state, 칸=res.cells, 새로번역=res.translated, 저장된번역=res.cached, 용어집=res.from_glossary,
+           조사보정=len(res.josa_fixed) or None,
            비용=f"${res.spent_usd:.3f}" if res.spent_usd else None,
            요금제환산=f"${res.equiv_usd:.3f}" if res.equiv_usd else None)
     return res

@@ -1212,6 +1212,33 @@ class SettingsDialog(QDialog):
         mrow.addWidget(self.up_method, 1)
         self.up_on.toggled.connect(lambda on: [w.setEnabled(on) for w in (self.up_method, self.up_descreen)])
         self.up_on.toggled.emit(self.up_on.isChecked())
+        # 번역 엔진 (③ 용어 후보·④ 번역): 새 단추·칸은 맨 뒤에 센다(기존 번호를 밀지 않게)
+        self.tr_engine = QComboBox()
+        self.tr_engine.addItem("추출과 같음 (Claude)", "")
+        self.tr_engine.addItem("로컬 (내 PC의 서버)", "local")
+        self.tr_engine.setCurrentIndex(1 if s.translate_engine == "local" else 0)
+        self.local_url = QLineEdit(s.local_base_url)
+        self.local_url.setPlaceholderText("http://localhost:11434/v1")
+        self.local_model = QComboBox()
+        self.local_model.setEditable(True)
+        self.local_model.setEditText(s.local_model)
+        self.local_model.lineEdit().setPlaceholderText("예: qwen3.5:9b (‘연결 시험’을 누르면 고를 수 있습니다)")
+        self.b_local = QPushButton("연결 시험")
+        self.b_local.setAutoDefault(False)
+        self.b_local.clicked.connect(self._test_local)
+        self.local_note = grey_note("")
+        for w in (self.tr_engine, self.local_url, self.local_model, self.b_local):
+            w.setProperty("ui_code_last", True)  # ui_codes.LAST
+        erow, urow, morow = QHBoxLayout(), QHBoxLayout(), QHBoxLayout()
+        erow.addWidget(QLabel("번역 엔진"))
+        erow.addWidget(self.tr_engine, 1)
+        urow.addWidget(QLabel("서버 주소"))
+        urow.addWidget(self.local_url, 1)
+        urow.addWidget(self.b_local)
+        morow.addWidget(QLabel("모델 이름"))
+        morow.addWidget(self.local_model, 1)
+        self.tr_engine.currentIndexChanged.connect(self._sync_local)
+        self._sync_local()
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         set_ok_text(bb, "저장")
         bb.accepted.connect(self.accept)
@@ -1231,6 +1258,10 @@ class SettingsDialog(QDialog):
                           grey_note("게임·프로젝트가 저장되는 폴더입니다. 바꾸면 새 폴더의 프로젝트 목록이 보입니다 "
                                     "(예전 폴더의 자료는 옮기지 않습니다).")))
         bl.addWidget(card(section_title("Claude 연결"), info))
+        bl.addWidget(card(section_title("번역 엔진"), erow, urow, morow, self.local_note,
+                          grey_note("로컬을 고르면 ③ 용어 후보와 ④ 번역을 Ollama·llama.cpp·LM Studio 같은 내 PC의 서버로 "
+                                    "보냅니다. 글자 추출과 아이콘 이름은 그대로 Claude가 합니다. 서버 주소에 다른 컴퓨터를 "
+                                    "적으면 카드의 글이 그 컴퓨터로 갑니다. 이미 번역한 칸은 다시 번역하지 않습니다.")))
         bl.addWidget(card(section_title("작업이 끝나면"), self.sound_on, srow))
         bl.addWidget(card(section_title("작업이 끝나면 다음 창 열기"), *self.auto_checks.values(),
                           grey_note("끄면 그 단계는 끝난 뒤 알림 한 줄만 남기고, 다음 창은 직접 엽니다. "
@@ -1252,6 +1283,31 @@ class SettingsDialog(QDialog):
         lay.addWidget(scroll, 1)
         lay.addWidget(bb)
         fit_to_screen(self, 660, 1000, maximize_below=0)
+
+    def _sync_local(self, _i: int = 0):
+        on = self.tr_engine.currentData() == "local"
+        for w in (self.local_url, self.local_model, self.b_local):
+            w.setEnabled(on)
+
+    def _test_local(self):
+        """‘연결 시험’: 서버의 모델 목록을 불러 모델 이름 칸에서 고르게 한다 (모델을 돌리지는 않는다)."""
+        from app.qt import worker
+
+        self.local_note.setText("")
+        job = worker.Job(service.local_models, self.local_url.text(), with_progress=False)
+        worker.run_with_dialog(self, "로컬 서버에 연결하는 중", job, self._local_models, self._local_failed,
+                               cancellable=False)
+
+    def _local_models(self, names: list):
+        now = self.local_model.currentText().strip()
+        self.local_model.clear()
+        self.local_model.addItems(names)
+        self.local_model.setEditText(now or (names[0] if names else ""))
+        self.local_note.setText(f"연결됨 · 모델 {len(names)}개: {', '.join(names)}" if names else
+                                "연결됨 · 서버에 모델이 없습니다 (먼저 모델을 받으세요)")
+
+    def _local_failed(self, msg: str):
+        show_problem(self, "로컬 서버에 연결하지 못했습니다", str(msg), "서버가 켜져 있는지, 주소가 맞는지 확인하세요.")
 
     def _pick_sound(self):
         f, _ = QFileDialog.getOpenFileName(self, "소리 파일", self.sound_path.text() or "C:/Windows/Media",
@@ -1279,6 +1335,12 @@ class SettingsDialog(QDialog):
             d.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             show_problem(self, "데이터 폴더를 쓸 수 없습니다", str(e), "다른 폴더를 고르거나, 쓸 수 있는 폴더인지 확인하세요.")
+            return
+        try:
+            service.save_translate_engine(self.tr_engine.currentData(), self.local_url.text(),
+                                          self.local_model.currentText())
+        except ValueError as e:
+            show_problem(self, "로컬 서버 주소가 맞지 않습니다", str(e), "예: http://localhost:11434/v1")
             return
         service.save_settings(d, self.engine)
         service.save_done_sound(self.sound_on.isChecked(), self.sound_path.text().strip())

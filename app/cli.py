@@ -374,6 +374,10 @@ def cmd_translate(args: argparse.Namespace) -> int:
         print(f"  [확인] 아이콘 불일치 {len(r.icon_mismatch)}칸")
     if r.leftover:
         print(f"  [확인] 일본어가 남은 번역 {len(r.leftover)}칸: " + ", ".join(r.leftover[:5]))
+    if r.josa_wrong:
+        print(f"  [확인] 조사 확인 {len(r.josa_wrong)}칸: " + ", ".join(r.josa_wrong[:5]))
+    if r.josa_fixed:
+        print(f"  조사를 고친 칸 {len(r.josa_fixed)} (엑셀 상태에 ‘조사 보정’)")
     if r.state == "paused":
         when = f" {r.retry_after} 이후" if r.retry_after else ""
         print(f"[translate] 일시 정지: {r.reason}.{when} 다시 실행하면 이어 갑니다.", file=sys.stderr)
@@ -505,7 +509,8 @@ def main(argv: list[str] | None = None) -> int:
     fx = sub.add_parser("finish-extraction", help="‘추출 완료’: 모은 원문으로 용어집 후보 -> 용어집_검증.xlsx")
     fx.add_argument("--project", required=True)
     fx.add_argument("--yes", action="store_true", help="남은 카드·결론 못 낸 칸이 있어도 계속")
-    fx.add_argument("--engine", default="claude-code", choices=["claude-code", "api"])
+    fx.add_argument("--engine", default="claude-code", choices=["claude-code", "api", "local"],
+                    help="local: 설정의 로컬 서버로 용어 후보를 뽑음 (아이콘 이름 제안은 설정의 로그인 방식)")
     fx.set_defaults(func=cmd_finish_extraction)
     sp = sub.add_parser("set-pages", help="파일에서 뺄 쪽 지정 (그룹 형식과 다른 쪽, 예: 규칙 카드)")
     sp.add_argument("--project", required=True)
@@ -527,7 +532,8 @@ def main(argv: list[str] | None = None) -> int:
     tr = sub.add_parser("translate", help="5단계: 확정 용어집 기준으로 프로젝트 전체 원문 초벌 번역")
     tr.add_argument("--project", required=True)
     tr.add_argument("--model", default="sonnet", choices=["sonnet", "opus"])
-    tr.add_argument("--engine", default="claude-code", choices=["claude-code", "api"])
+    tr.add_argument("--engine", default="claude-code", choices=["claude-code", "api", "local"],
+                    help="local: 설정의 로컬 서버와 모델로 번역 (--model은 쓰지 않음)")
     tr.set_defaults(func=cmd_translate)
     fi = sub.add_parser("find-icons", help="이름 없는 아이콘 [[?]] 찾기 -> 아이콘_검증.xlsx")
     fi.add_argument("--project", required=True)

@@ -2,7 +2,7 @@
 
     data, api_usd, equiv_usd = complete_json(client, model_id, system, prompt, schema, work_dir)
 
-- client가 ClaudeCodeClient면 `claude -p`(요금제), 아니면 Anthropic API client.
+- client가 ClaudeCodeClient면 `claude -p`(요금제), LocalClient(app.llm_local)면 내 PC 서버, 아니면 Anthropic API client.
 - 한도·과부하·네트워크 -> app.extract.Paused (다시 부르면 이어 간다)
 - 이 요청만의 문제 -> app.extract_cc.CardError
 - 로그인·키 문제 -> app.extract_cc.NotAvailable
@@ -34,6 +34,10 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
     """images: 함께 볼 PNG (예: 아이콘 이름 제안). 지시문에는 파일 이름으로 가리킨다."""
     from app.extract_cc import CardError
 
+    if getattr(client, "engine", "api") == "local":  # 내 PC 서버: 비용도 요금제 환산도 없다
+        if images:
+            raise CardError("로컬 엔진은 그림을 보는 요청을 받지 않습니다")
+        return client.ask_json(prompt, schema, model, system), 0.0, 0.0
     if getattr(client, "engine", "api") == "claude-code":
         reply = client.ask_json(prompt, schema, model, system, work_dir, images=images)
         if not isinstance(reply.regions_json, dict):

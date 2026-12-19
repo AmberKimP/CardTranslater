@@ -445,23 +445,35 @@ def _side_by_side_png(left: bytes, right: bytes) -> bytes:
 REVIEW_STATUS = {  # 엔진 상태 -> (화면 문구, 등급)
     "빈 영역": ("번역 없음", "must"), "원문 글자 남음": ("일본어 남음", "must"), "아이콘 불일치": ("아이콘 불일치", "must"),
     "결론 못 냄": ("원문 결론 못 냄", "must"), "용어 불일치": ("용어 불일치", "look"), "확인 필요": ("원문 불확실", "look"),
+    "조사 확인": ("조사 확인", "look"), "조사 보정": ("조사 보정", "ok"),  # 보정: 앱이 이미 고침 (알림일 뿐)
 }
 
 
-def _review_check(source, ko, terms: list[dict], ext: dict | None) -> dict:
-    """번역 글 검사 (모델을 부르지 않음): {"status": [화면 문구], "level", "missing_terms", "terms"}."""
+def _review_check(source, ko, terms: list[dict], ext: dict | None, icons: dict | None = None,
+                  draft: dict | None = None) -> dict:
+    """번역 글 검사 (모델을 부르지 않음): {"status": [화면 문구], "level", "missing_terms", "terms",
+    "josa": 틀린 조사 ["금화을 → 금화를"], "josa_fixed": 번역할 때 앱이 고친 조사 (같은 모양)}.
+    icons: 게임 아이콘 사전, draft: 초벌 번역 캐시 항목 (글이 그 번역 그대로일 때만 ‘조사 보정’을 보인다)."""
     from app.card_edits import norm
     from app.extract import verification_label
-    from app.translate import check, ko_term_used, terms_in
+    from app.josa import describe
+    from app.translate import STATUS_JOSA, STATUS_JOSA_FIXED, check, josa_errors, ko_term_used, terms_in
 
     src, text = norm(source), norm(ko)
     raw: list[str] = []
     missing: list[str] = []
+    wrong: list[str] = []
+    fixed: list[str] = []
     if not text:
         raw.append("빈 영역")
     else:
-        st, missing = check(src, text, terms)
+        st, missing = check(src, text, terms, icons)
         raw += st
+        if STATUS_JOSA in st:
+            wrong = describe(josa_errors(src, text, terms, icons))
+        if draft and draft.get("josa_fixed") and norm(draft.get("ko")) == text:
+            fixed = list(draft["josa_fixed"])
+            raw.append(STATUS_JOSA_FIXED)
     if ext is not None and verification_label(ext) == "결론 못 냄":
         raw.append("결론 못 냄")
     elif ext is not None and ext.get("uncertain"):
@@ -471,7 +483,8 @@ def _review_check(source, ko, terms: list[dict], ext: dict | None) -> dict:
     level = "must" if "must" in levels else "look" if "look" in levels else "ok"
     term_list = [{"source": t["source"], "ko": t["ko"], "ok": bool(text) and ko_term_used(t["ko"], text)}
                  for t in terms_in(src, terms)]
-    return {"status": labels, "level": level, "missing_terms": list(missing), "terms": term_list}
+    return {"status": labels, "level": level, "missing_terms": list(missing), "terms": term_list,
+            "josa": wrong, "josa_fixed": fixed}
 
 
 def _review_file_rows(fd: Path) -> list[dict]:
@@ -479,13 +492,14 @@ def _review_file_rows(fd: Path) -> list[dict]:
     import hashlib
 
     from app import card_edits, review_marks, workspace
-    from app.excel_io import _project_translation, source_of
+    from app.excel_io import _project_icons, _project_translation, source_of
     from app.extract import keep_whole, load_extracted, verification_label
     from app.translate import lookup
 
     proj = load_project(fd)
     extracted = load_extracted(fd)
     cache, terms = _project_translation(fd)
+    icon_dic = _project_icons(fd)
     base_cards = _translation_cards(fd)
     edits = card_edits.load(fd)
     marks = review_marks.load(fd)
@@ -516,7 +530,7 @@ def _review_file_rows(fd: Path) -> list[dict]:
             conflict = ({"app": card_edits.norm(raw_e.get("ko")), "now": card_edits.norm(base)}
                         if raw_e and not e and card_edits.norm(raw_e.get("ko")) != card_edits.norm(base) else None)
 
-            chk = _review_check(src, now, terms, ext)
+            chk = _review_check(src, now, terms, ext, icon_dic, hit)
             checked, checked_stale = review_marks.state(marks, pno, reg.name, now)
             rows.append({
                 "id": f"{key}#p{pno}#{reg.name}", "file_dir": fd, "file_key": key, "group": gname,
@@ -550,7 +564,7 @@ def review_rows(project_dir: Path | str, files: list | None = None) -> dict:
     """번역 검수 화면의 칸 목록 (범위: files = 파일 폴더 목록, None이면 프로젝트 전체; 처리할 쪽의 글·태그 칸).
     {"rows": [{id, file_dir, file_key, group, page, region, kind, source, source_check, draft, base, excel_changed,
                ko(한글 넣기가 쓸 글), edited, edit_conflict, status[화면 문구], level(must|look|ok), missing_terms,
-               terms[{source, ko, ok}], source_id, same_source, checked, checked_stale, erased, composed}],
+               terms[{source, ko, ok}], josa, josa_fixed, source_id, same_source, checked, checked_stale, erased, composed}],
      "excel": {"path", "open"}, "counts": {total, checked, edited, must_left, look_left}}. 모델은 부르지 않는다."""
     from app import workspace
 
@@ -576,16 +590,18 @@ def _review_row(fd: Path, page: int, region: str) -> dict | None:
 
 
 def check_review_text(file_dir: Path | str, page: int, region: str, text: str) -> dict:
-    """입력 중 검사 (모델을 부르지 않음): {"status", "level", "missing_terms", "terms"}. 태그 칸은 한 줄에 태그 하나."""
-    from app.excel_io import _project_translation, source_of
+    """입력 중 검사 (모델을 부르지 않음): _review_check의 값 그대로. 태그 칸은 한 줄에 태그 하나."""
+    from app.excel_io import _project_icons, _project_translation, source_of
     from app.extract import load_extracted
+    from app.translate import lookup
 
     fd = Path(file_dir)
     proj = load_project(fd)
     extracted = load_extracted(fd)
     src, _u = source_of(proj, extracted, int(page), region)
-    _cache, terms = _project_translation(fd)
-    return _review_check(src, text, terms, (extracted.get(int(page)) or {}).get(region))
+    cache, terms = _project_translation(fd)
+    return _review_check(src, text, terms, (extracted.get(int(page)) or {}).get(region), _project_icons(fd),
+                         lookup(cache, src) if cache and src else None)
 
 
 def save_review(file_dir: Path | str, page: int, region: str, text: str | None, *, checked: bool = True,
@@ -679,7 +695,7 @@ def _clear_review_caches() -> None:
 def review_progress(project_dir: Path | str) -> dict:
     """검수 진행 {"total", "checked", "must_left", "look_left", "by_file": {파일 키: 같은 키들}}.
     프로젝트 화면을 새로 고칠 때마다 부르므로 번역 캐시·용어집·엑셀·file.json·추출 파일 시각으로 캐시한다."""
-    from app import glossary, workspace
+    from app import glossary, icons, workspace
     from app.translate import cache_path
 
     info = workspace.load_project_info(project_dir)
@@ -693,6 +709,7 @@ def review_progress(project_dir: Path | str) -> dict:
     fds = workspace.file_dirs(info)
     xl = _excel_info(fds, info)["path"]
     stamp = (str(info.dir), mt(cache_path(info.dir)), mt(glossary.glossary_path(info)), mt(Path(xl)) if xl else 0.0,
+             mt(icons.dictionary_path(info)),  # 아이콘의 뜻이 바뀌면 그 뒤 조사 검사가 바뀐다
              mt(info.dir / "project.json"),  # 시험 모드(card_limit)가 바뀌면 칸 수가 바뀐다
              tuple((str(fd), mt(fd / "file.json"), _regions_sig(fd),
                     max([mt(p) for p in (fd / "extract").glob("**/page-*.json")] + [0.0])) for fd in fds))

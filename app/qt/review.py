@@ -25,10 +25,12 @@ from app.qt.work_layout import (LEFT_W, CardMap, FlashLabel, NavBox, adopt, chip
                                 panel, shortcut_hint)
 
 MUST_BG, LOOK_BG, OK_BG, EDIT_BG = "#F4B183", "#FFE066", "#D9EAD3", "#CFE2F3"
-MUST_STATUS = {"번역 없음", "일본어 남음", "아이콘 불일치", "원문 결론 못 냄"}  # 나머지(용어 불일치·원문 불확실)는 ‘확인해 볼 칸’
+MUST_STATUS = {"번역 없음", "일본어 남음", "아이콘 불일치", "원문 결론 못 냄"}  # 나머지(용어 불일치·원문 불확실·조사 확인)는 ‘확인해 볼 칸’
+INFO_STATUS = {"조사 보정"}  # 앱이 이미 고침: 알림일 뿐 (연두)
 VIEWS = [("todo", "확인할 칸"), ("unchecked", "확인 안 한 칸"), ("all", "모든 칸"),
          ("edited", "사람이 고친 칸"), ("checked", "확인한 칸")]
-STATUSES = ["번역 없음", "일본어 남음", "아이콘 불일치", "원문 결론 못 냄", "용어 불일치", "원문 불확실", "엑셀과 앱이 다름"]
+STATUSES = ["번역 없음", "일본어 남음", "아이콘 불일치", "원문 결론 못 냄", "용어 불일치", "원문 불확실", "조사 확인", "조사 보정",
+            "엑셀과 앱이 다름"]
 CONFLICT = "엑셀과 앱이 다름"
 NAV_HINT = "Alt+←/→ 칸 · Alt+Shift+←/→ 고칠 칸"
 HELP = "Ctrl+Enter 확인 · Ctrl+S 저장 · Ctrl+P 미리 보기 · Ctrl+F 찾기"
@@ -53,7 +55,8 @@ def render_preview(file_dir, page: int, region: str, text: str):
 
 
 def _chk_of(r: dict) -> dict:
-    return {"status": r["status"], "level": r["level"], "missing_terms": r["missing_terms"], "terms": r["terms"]}
+    return {"status": r["status"], "level": r["level"], "missing_terms": r["missing_terms"], "terms": r["terms"],
+            "josa": r["josa"], "josa_fixed": r["josa_fixed"]}
 
 
 class TranslationReviewDialog(QDialog):
@@ -870,11 +873,15 @@ class TranslationReviewDialog(QDialog):
     def _chk_html(chk: dict) -> str:
         chips = []
         for s in chk["status"]:
-            bg = MUST_BG if s in MUST_STATUS else LOOK_BG
+            bg = MUST_BG if s in MUST_STATUS else OK_BG if s in INFO_STATUS else LOOK_BG
             chips.append(f'<span style="background:{bg}">&nbsp;● {_html.escape(s)}&nbsp;</span>')
         out = " ".join(chips) if chips else '<span style="color:#2F5E23">문제 없음</span>'
         if chk["missing_terms"]:
             out += "<br>빠진 용어: " + _html.escape(", ".join(chk["missing_terms"]))
+        if chk["josa"]:
+            out += "<br>조사: " + _html.escape(", ".join(chk["josa"]))
+        if chk["josa_fixed"]:
+            out += "<br>앱이 고친 조사: " + _html.escape(", ".join(chk["josa_fixed"]))
         if chk["terms"]:
             out += "<br>용어 " + " &nbsp; ".join(
                 f'{_html.escape(t["source"])}→{_html.escape(t["ko"])} '

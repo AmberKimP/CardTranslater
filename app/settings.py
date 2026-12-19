@@ -17,13 +17,18 @@ from pathlib import Path
 from app.jsonio import write_json
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-ENGINES = ("claude-code", "api")
+EXTRACT_ENGINES = ("claude-code", "api")  # 그림을 보는 요청(글자 추출·아이콘 이름·다시 읽기)을 할 수 있는 엔진
+ENGINES = (*EXTRACT_ENGINES, "local")  # local: 내 PC의 OpenAI 호환 서버 (글자 요청만: ③ 용어 후보·④ 번역)
 
 
 @dataclass
 class Settings:
     data_dir: str = ""
-    engine: str = "claude-code"
+    engine: str = "claude-code"  # 추출 엔진 (로그인 방식)
+    translate_engine: str = ""  # 번역 엔진 (③ 용어 후보·④ 번역). 비우면 engine과 같음
+    local_base_url: str = "http://localhost:11434/v1"  # 로컬 서버 주소 (Ollama 기본값)
+    local_model: str = ""
+    local_timeout_s: int = 300  # 한 요청을 기다리는 시간
     last_project: str = ""
     done_sound_on: bool = True  # 5초 넘게 걸린 작업이 끝나면 소리
     done_sound: str = ""  # 소리 파일 (mp3·wav). 비우면 Windows 기본 알림 소리
@@ -74,8 +79,12 @@ def load() -> Settings:
 
 
 def save(s: Settings) -> Path:
-    if s.engine not in ENGINES:
-        raise ValueError(f"모르는 엔진: {s.engine}")
+    if s.engine not in EXTRACT_ENGINES:
+        raise ValueError(f"모르는 엔진: {s.engine}")  # local은 그림을 볼 수 없어 추출 엔진이 될 수 없다
+    if s.translate_engine and s.translate_engine not in ENGINES:
+        raise ValueError(f"모르는 번역 엔진: {s.translate_engine}")
+    if not (isinstance(s.local_timeout_s, (int, float)) and s.local_timeout_s > 0):
+        raise ValueError(f"로컬 서버를 기다리는 시간은 0보다 커야 합니다: {s.local_timeout_s}")
     p = settings_path()
     write_json(p, asdict(s))
     return p

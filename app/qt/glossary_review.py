@@ -131,6 +131,9 @@ class GlossaryReviewDialog(QDialog):
         self.mode_combo.setToolTip("보통 번역으로 충분합니다. 정밀 번역은 느리고 사용량이 많습니다")
         self.mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.mode_combo.currentIndexChanged.connect(lambda _i: self._sync_start_text())
+        self.local_engine = service.translate_engine() == "local"  # 로컬 엔진: 설정의 모델 하나뿐이라 방식을 고르지 않는다
+        if self.local_engine:
+            self.mode_combo.hide()
         self.ok_btn = QPushButton(START_TEXT)
         self.ok_btn.setStyleSheet(PRIMARY_QSS)
         self.ok_btn.setToolTip("표의 모든 용어로 용어집을 확정하고(번역이 빈 용어는 넣지 않음) 이어서 ④ 전체 번역을 합니다")
@@ -751,7 +754,7 @@ class GlossaryReviewDialog(QDialog):
         return self.mode_combo.currentData() or "sonnet"
 
     def _sync_start_text(self):
-        name = self.mode_combo.currentText().replace(" 번역", "")  # 보통 · 정밀
+        name = "로컬" if self.local_engine else self.mode_combo.currentText().replace(" 번역", "")  # 보통 · 정밀
         self.ok_btn.setText(f"{START_TEXT} ({name})")
 
     def start_translate(self):

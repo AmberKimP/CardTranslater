@@ -110,6 +110,17 @@ class StepActions:
             return None
         return eng
 
+    def _text_engine(self) -> str | None:
+        """③ 용어 후보·④ 번역에 쓸 엔진 (설정의 번역 엔진). 로컬이면 Claude 로그인 없이도 된다."""
+        if service.translate_engine() != "local":
+            return self._engine()
+        st = service.translate_engine_status()
+        if not st["ok"]:
+            show_error(self.page, "로컬 번역 엔진을 쓸 수 없습니다", st["message"],
+                       "설정의 ‘번역 엔진’에서 ‘연결 시험’을 누르고 모델을 고르세요.")
+            return None
+        return "local"
+
     # ---- 추출
     def ask_scope(self, what: str) -> list | None | bool:
         """전체로 할지 고른 항목만 할지 묻는다. 전체면 그리드에서 ‘전체’를 고른다.
@@ -425,7 +436,7 @@ class StepActions:
                                        "번역·한글 넣기를 할 수 있습니다.\n확정된 용어는 그대로 남고 새 용어만 후보로 나옵니다.")
             if r != 0:
                 return
-        eng = self._engine()
+        eng = self._text_engine()
         if eng is None:
             return
         job = worker.Job(service.finish_extraction, self.pdir, accept_issues=accept, engine=eng, with_progress=False)
@@ -580,7 +591,7 @@ class StepActions:
     def translate(self, model: str | None = None):
         """④ 전체 번역. model: 3A 용어집 창에서 이미 고른 방식 (‘sonnet’ 보통 · ‘opus’ 정밀) — 없으면(0B ④ 단추) 범위와
         방식을 한 창에서 고른다."""
-        eng = self._engine()
+        eng = self._text_engine()
         if eng is None:
             return
         if model is None:
@@ -624,8 +635,10 @@ class StepActions:
             issues.append(f"아이콘 불일치 {len(r.icon_mismatch)}칸")
         if r.leftover:
             issues.append(f"일본어가 남은 번역 {len(r.leftover)}칸")
+        if r.josa_wrong:
+            issues.append(f"조사 확인 {len(r.josa_wrong)}칸")
         summary = (f"서로 다른 원문 {r.cells}칸: 이번에 번역 {r.translated}, 용어집으로 바로 {r.from_glossary}, "
-                   f"이미 번역됨 {r.cached}." + ("\n확인: " + ", ".join(issues) if issues else "")
+                   f"이미 번역됨 {r.cached}." + (f" 조사를 고친 칸 {len(r.josa_fixed)}." if r.josa_fixed else "") + ("\n확인: " + ", ".join(issues) if issues else "")
                    + (f"\n{r.excel_note}" if getattr(r, "excel_note", "") else ""))
         if not issues and not getattr(r, "excel_note", ""):  # 문제 없이 끝남: 창 대신 알림 한 줄 (조건이 맞으면 ⑤ 번역 검수도 바로 연다)
             if not self._same_project(pdir):

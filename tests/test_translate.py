@@ -273,6 +273,91 @@ def test_retry_with_bad_id_keeps_first_translation(tmp_path):
     assert cache["魔の判定"]["ko"] == "마족의 판정"
 
 
+JOSA_GL = [{"source": "金貨", "ko": "금화", "variants": []}, {"source": "体力", "ko": "체력", "variants": []}]
+
+
+def _icon_dictionary(info, **meanings):
+    from app import icons
+
+    icons.save_dictionary(info, {"game": info.game, "icons": {k: {"file": f"{k}.png", "meaning": m}
+                                                              for k, m in meanings.items()}})
+
+
+def test_wrong_particle_is_fixed_without_asking_again_and_stays_marked(tmp_path):
+    """새 번역의 틀린 조사: 모델을 다시 부르지 않고 고치고 ‘조사 보정’을 남긴다 (다시 실행해도 남음)."""
+    from openpyxl import load_workbook
+
+    from app.excel_io import import_translation
+    from app.project import load_project
+
+    info, fd = _project(tmp_path, ["金貨を得る", "[[heart]]を失う"], terms=JOSA_GL)
+    _icon_dictionary(info, heart="体力")
+    run = FakeRunner([_reply(["금화을 얻는다", "[[heart]]를 잃는다"])])
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    assert r.state == "done" and len(run.calls) == 1
+    assert sorted(r.josa_fixed) == sorted(["金貨を得る", "[[heart]]を失う"]) and r.josa_wrong == []
+    cache = load_cache(info.dir)
+    assert cache["金貨を得る"]["ko"] == "금화를 얻는다" and cache["金貨を得る"]["status"] == ["조사 보정"]
+    assert cache["金貨を得る"]["josa_fixed"] == ["금화을 → 금화를"]
+    assert cache["[[heart]]を失う"]["ko"] == "[[heart]]을 잃는다"
+
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=FakeRunner([])))
+    assert r.cached == 2 and r.josa_fixed == []  # 이번에 고친 것은 없음
+    assert load_cache(info.dir)["金貨を得る"]["status"] == ["조사 보정"]
+
+    row = next(x for x in service.review_rows(info.dir)["rows"] if x["page"] == 1)
+    assert row["status"] == ["조사 보정"] and row["level"] == "ok" and row["josa_fixed"] == ["금화을 → 금화를"]
+    chk = service.check_review_text(fd, 1, "이름", "금화을 얻는다")  # 사람이 틀리게 고침: 보정 표시는 사라지고 확인
+    assert chk["status"] == ["조사 확인"] and chk["level"] == "look" and chk["josa"] == ["금화을 → 금화를"]
+
+    # 검수 엑셀: 보정은 연두, 사람이 쓴 번역은 그대로 두고 알리기만
+    [x] = service.export_project_excel(info.dir)
+    wb = load_workbook(x)
+    ws = wb["카드"]
+    head = [c.value for c in ws[1]]
+    st = ws.cell(2, head.index("상태") + 1)
+    assert st.value == "조사 보정" and st.fill.fgColor.rgb.endswith("D9EAD3")
+    key = ws.cell(2, head.index("key") + 1).value
+    ws.cell(2, head.index("번역") + 1).value = "금화을 챙긴다"
+    wb.save(x)
+    res = import_translation(load_project(fd), x)
+    assert f"조사 확인(기록만): {key}: 금화을 → 금화를" in res.issues
+    assert res.cards[1]["이름"]["ko"] == "금화을 챙긴다"
+
+
+def test_old_cache_particles_are_flagged_not_fixed(tmp_path):
+    from openpyxl import load_workbook
+
+    from app.translate import save_cache
+
+    info, _fd = _project(tmp_path, ["金貨を得る"], terms=JOSA_GL)
+    save_cache(info.dir, {"金貨を得る": {"ko": "금화을 얻는다", "status": [], "by": "m", "terms_used": {"金貨": "금화"}}})
+    run = FakeRunner([])
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    assert r.state == "done" and run.calls == [] and r.josa_wrong == ["金貨を得る"] and r.josa_fixed == []
+    e = load_cache(info.dir)["金貨を得る"]
+    assert e["ko"] == "금화을 얻는다" and e["status"] == ["조사 확인"]
+    [x] = service.export_project_excel(info.dir)
+    ws = load_workbook(x)["카드"]
+    st = ws.cell(2, [c.value for c in ws[1]].index("상태") + 1)
+    assert st.value == "조사 확인" and st.fill.fgColor.rgb.endswith("FFE066")
+
+
+def test_term_mismatch_still_asks_again_and_the_new_answer_is_fixed_too(tmp_path):
+    info, _ = _project(tmp_path, ["金貨を得る"], terms=JOSA_GL)
+    run = FakeRunner([_reply(["골드를 얻는다"]), _reply(["금화을 얻는다"])])
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    e = load_cache(info.dir)["金貨を得る"]
+    assert len(run.calls) == 2 and not r.term_mismatch
+    assert e["ko"] == "금화를 얻는다" and e["retried"] and e["status"] == ["조사 보정"]
+
+
+def test_particle_statuses_do_not_stop_korean_text():
+    from app.runlog import COMPOSE_PROBLEMS
+
+    assert not {"조사 확인", "조사 보정"} & set(COMPOSE_PROBLEMS)
+
+
 def test_translated_counts_only_cells_answered_this_run(tmp_path):
     """다시 보낸 칸(예전 캐시에 있던 칸)을 모델이 빠뜨리면 ‘새로 번역’으로 세지 않는다."""
     info, _ = _project(tmp_path, ["一挙手一投足が引き金", "魔の判定"])

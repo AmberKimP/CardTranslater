@@ -5,9 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.josa import fit_josa, is_hangul, josa_after
 from app.project import load_project
 from app.service import _extract
 from app.service import _review
+from app.service import _settings
 from app.service import _translate_erase
 
 
@@ -30,10 +32,11 @@ GLOSSARY_MODEL = "claude-opus-5-5"  # 용어 후보는 한 번만 묻고 전체 
 
 def finish_extraction(project_dir: Path | str, *, accept_issues: bool = False, engine: str = "claude-code",
                       client=None) -> GlossaryReviewResult:
-    """‘추출 완료’: 모든 그룹·파일의 원문을 모아 용어 후보를 뽑고 용어집 검증 엑셀을 만든다."""
+    """‘추출 완료’: 모든 그룹·파일의 원문을 모아 용어 후보를 뽑고 용어집 검증 엑셀을 만든다.
+    engine: 용어 후보를 뽑을 엔진 (claude-code | api | local)."""
     from app import glossary, workspace
-    from app.extract import Paused, make_client
-    from app.extract_cc import CardError, ClaudeCodeClient, NotAvailable
+    from app.extract import Paused
+    from app.extract_cc import CardError, NotAvailable
 
     info = workspace.load_project_info(project_dir)
     status = glossary.extraction_status(info, game=True)  # 용어집 검증은 게임 단위 (모든 프로젝트)
@@ -63,7 +66,9 @@ def finish_extraction(project_dir: Path | str, *, accept_issues: bool = False, e
         where = ", ".join(f"{k} {n}곳" for k, n in _icons.pending_by_file(info).items())
         return GlossaryReviewResult("icons_review", issues=issues,
                                     reason=f"이름 없는 아이콘 {n_unnamed}곳" + (f" ({where})" if where else ""))
-    ic = _extract.find_icons(info.dir, engine=engine, client=client) if n_unnamed else None
+    # 아이콘 이름 제안은 그림을 보는 요청이라 로컬 엔진으로 보내지 않는다 (추출 엔진으로)
+    icon_engine = _settings.get_settings().engine if engine == "local" else engine
+    ic = _extract.find_icons(info.dir, engine=icon_engine, client=client) if n_unnamed else None
     if ic is not None and ic.state == "icons_review":
         return GlossaryReviewResult("icons_review", review_xlsx=ic.review_xlsx, issues=issues,
                                     reason=f"이름 없는 아이콘 {n_unnamed}곳"
@@ -72,13 +77,15 @@ def finish_extraction(project_dir: Path | str, *, accept_issues: bool = False, e
     sources = glossary.collect_sources(info, game=True)
     if not sources:
         return GlossaryReviewResult("blocked", issues=issues, reason="추출한 원문이 없습니다")
+    model = GLOSSARY_MODEL
     if client is None:
         try:
-            client = ClaudeCodeClient() if engine == "claude-code" else make_client()
+            client, model, _label = _settings.text_client(engine, model)
         except Exception as e:  # noqa: BLE001
-            return GlossaryReviewResult("blocked", issues=issues, reason=f"{engine} 엔진을 쓸 수 없습니다: {e}")
+            return GlossaryReviewResult("blocked", issues=issues,
+                                        reason=str(e) if engine == "local" else f"{engine} 엔진을 쓸 수 없습니다: {e}")
     try:
-        terms, api_usd, equiv = glossary.find_candidates(info, sources, client, GLOSSARY_MODEL,
+        terms, api_usd, equiv = glossary.find_candidates(info, sources, client, model,
                                                          info.game_dir / "work" / "glossary")
     except Paused as p:
         from app.extract import _iso_after
@@ -271,34 +278,6 @@ def _changed_terms(changes: list[dict]) -> list[dict]:
     return [c for c in changes or [] if c.get("old") and c.get("new") and c["old"] != c["new"]]
 
 
-# 옛 번역 바로 뒤에 붙어도 낱말이 끝난 것으로 보는 조사 (긴 것 먼저). 이 밖의 한글이 붙으면 다른 낱말일 수 있다
-_TERM_JOSA = ("으로서", "으로써", "에서", "에게", "까지", "부터", "보다", "처럼", "으로", "이다", "이며", "이고", "이나",
-              "이라", "을", "를", "은", "는", "이", "가", "과", "와", "로", "에", "의", "도", "만", "나", "라", "며", "고",
-              "다")
-# 받침에 따라 바뀌는 조사: 조사 -> (받침 있을 때, 받침 없을 때)
-_JOSA_PAIRS = {}
-for _a, _b in (("을", "를"), ("은", "는"), ("이", "가"), ("과", "와"), ("이나", "나"), ("이라", "라"), ("이며", "며"),
-               ("이고", "고"), ("이다", "다")):
-    _JOSA_PAIRS[_a] = _JOSA_PAIRS[_b] = (_a, _b)
-
-
-def _is_hangul(ch: str) -> bool:
-    return bool(ch) and "가" <= ch <= "힣"
-
-
-def _fit_josa(word: str, josa: str) -> str:
-    """새 번역의 받침에 맞춘 조사 (금화를 -> 황금을, 마나나 -> 금이나). 받침과 상관없는 조사는 그대로."""
-    last = word[-1:]
-    if not josa or not _is_hangul(last):
-        return josa
-    final = (ord(last) - 0xAC00) % 28  # 받침 (0: 없음, 8: ㄹ)
-    if josa in _JOSA_PAIRS:
-        return _JOSA_PAIRS[josa][0 if final else 1]
-    if josa in ("으로", "로"):
-        return "으로" if final and final != 8 else "로"
-    return josa
-
-
 def _swap_text(text: str, hits: list[dict], protect: list[str]) -> tuple[str, dict, dict, str]:
     """글 하나에서 옛 번역을 새 번역으로 (긴 낱말 먼저, 한 번에 훑는다).
     protect(새 번역·같은 칸의 다른 용어 번역)에 든 자리는 건드리지 않는다 (장검 안의 검, 가스 트랩도어 안의 트랩).
@@ -330,19 +309,14 @@ def _swap_text(text: str, hits: list[dict], protect: list[str]) -> tuple[str, di
             continue
         key = c.get("source", c["old"])
         masked.append(mo.group(0))
-        tags = re.match(r"(?:</[a-z0-9]+>)*", text[mo.end():]).group(0)
-        rest = text[mo.end() + len(tags):]
-        if not _is_hangul(rest[:1]):
-            josa = ""
-        else:
-            josa = next((j for j in _TERM_JOSA if rest.startswith(j) and not _is_hangul(rest[len(j):len(j) + 1])), None)
-        if josa is None or _is_hangul(text[mo.start() - 1] if mo.start() else ""):
+        tags, josa = josa_after(text, mo.end())
+        if josa is None or is_hangul(text[mo.start() - 1] if mo.start() else ""):
             if len(c["old"]) >= 2:
                 left[key] = left.get(key, 0) + 1  # 두 글자 이상이면 그 용어를 쓴 것일 수 있다 (직접 고칠 칸)
             out.append(mo.group(0))
             continue
         swapped[key] = swapped.get(key, 0) + 1
-        out.append(c["new"] + tags + _fit_josa(c["new"], josa))
+        out.append(c["new"] + tags + fit_josa(c["new"], josa))
         masked.append(tags + josa)
         pos += len(tags) + len(josa)
     out.append(text[pos:])
@@ -501,7 +475,7 @@ def apply_term_changes(project_dir: Path | str, picks: list[dict], changes: list
     캐시 항목은 그대로 두어 ④가 다시 번역한다).
     prev_status: 가져오기 전 상태 — 글(이 프로젝트) 또는 {프로젝트 폴더: 상태} (GlossaryConfirmResult.prev_statuses).
     바뀐 용어가 든 번역이 모두 새 용어를 쓰게 된 프로젝트는 그 상태(번역 중·번역 완료)로 되돌린다."""
-    from app import card_edits, font_plan, glossary, workspace
+    from app import card_edits, font_plan, glossary, icons, workspace
     from app.translate import _stale, check, load_cache, save_cache, terms_in, unique_sources
 
     changes = _changed_terms(changes)
@@ -510,8 +484,9 @@ def apply_term_changes(project_dir: Path | str, picks: list[dict], changes: list
         return res
     info = workspace.load_project_info(project_dir)
     terms = glossary.load_glossary(info).get("terms", [])
+    icon_dic = icons.load_dictionary(info)["icons"]
     cells = _term_cells(info.dir, changes)
-    want = {(str(Path(p["file_dir"]).resolve()), int(p["page"]), p["region"]) for p in picks or []}
+    want ={(str(Path(p["file_dir"]).resolve()), int(p["page"]), p["region"]) for p in picks or []}
 
     def ident(c):
         return str(Path(c["file_dir"]).resolve()), int(c["page"]), c["region"]
@@ -539,8 +514,9 @@ def apply_term_changes(project_dir: Path | str, picks: list[dict], changes: list
             used = dict(entry.get("terms_used") or {})
             for src_ in plan["swapped"]:  # 이 항목에서 실제로 바꾼 용어만 새 번역을 쓴 것으로 적는다
                 used[src_] = next(c["new"] for c in changes if c["source"] == src_)
-            st, missing = check(s, ko, terms)
+            st, missing = check(s, ko, terms, icon_dic)
             entry.update(ko=ko, terms_used=used, status=st, missing_terms=missing)
+            entry.pop("josa_fixed", None)  # 글이 바뀌었으므로 예전 ‘조사 보정’ 표시는 지운다
             done.add(s)
         if done:
             save_cache(p_.dir, cache)

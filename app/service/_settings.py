@@ -37,7 +37,67 @@ def save_settings(data_dir: str | Path, engine: str = "claude-code") -> Path:
     return settings.save(s)
 
 
-DONE_SOUND_MIN_S = 5.0  # 이만큼 넘게 걸린 작업이 끝나면 소리를 낸다
+LOCAL_NO_MODEL = "로컬 모델 이름을 설정에서 정하세요"
+
+
+def translate_engine() -> str:
+    """③ 용어 후보·④ 번역에 쓸 엔진 (설정 translate_engine, 비었으면 추출 엔진과 같음)."""
+    s = get_settings()
+    return s.translate_engine or s.engine
+
+
+def text_client(engine: str, model: str):
+    """글자 요청(③·④)의 (client, 모델 이름, 기록용 이름). model: Claude 엔진일 때 쓸 모델.
+    local이면 설정의 로컬 모델을 쓰고 기록용 이름은 "local:<모델>". 쓸 수 없으면 예외 (메시지가 이유)."""
+    from app.extract import make_client
+    from app.extract_cc import ClaudeCodeClient, NotAvailable
+
+    if engine != "local":
+        return (ClaudeCodeClient() if engine == "claude-code" else make_client()), model, model
+    from app.llm_local import LocalClient
+
+    s = get_settings()
+    name = s.local_model.strip()
+    if not name:
+        raise NotAvailable(LOCAL_NO_MODEL)
+    return LocalClient(s.local_base_url, s.local_timeout_s), name, f"local:{name}"
+
+
+def translate_engine_status() -> dict:
+    """번역 엔진을 지금 쓸 수 있나 (서버에 묻지는 않는다): {"engine", "ok", "message", "label"(화면의 한 줄)}."""
+    s, eng = get_settings(), translate_engine()
+    if eng == "local":
+        ok = bool(s.local_model.strip())
+        return {"engine": eng, "ok": ok, "message": "" if ok else LOCAL_NO_MODEL,
+                "label": f"로컬 서버 · {s.local_model.strip() or '모델 이름 없음'} ({s.local_base_url})"}
+    st = engine_status()
+    return {"engine": eng, "ok": bool(st[eng]), "message": st["message"],
+            "label": "Claude 구독 (Claude Code)" if eng == "claude-code" else "Claude API 키"}
+
+
+def save_translate_engine(engine: str, base_url: str, model: str) -> Path:
+    """번역 엔진 설정 ("" = 추출과 같음 | "local"). 주소가 http(s)가 아니면 ValueError."""
+    from app import settings
+    from app.llm_local import check_base_url
+
+    s = settings.load()
+    s.translate_engine, s.local_model = engine, model.strip()
+    try:
+        s.local_base_url = check_base_url(base_url or settings.Settings.local_base_url)
+    except ValueError:
+        if engine == "local":
+            raise  # 로컬을 쓰지 않으면 예전 주소를 그대로 두고 나머지 설정은 저장한다
+    return settings.save(s)
+
+
+def local_models(base_url: str) -> list[str]:
+    """연결 시험: 로컬 서버의 모델 이름들. 연결할 수 없으면 예외 (메시지가 이유)."""
+    from app.llm_local import LocalClient
+
+    return LocalClient(base_url).models()
+
+
+DONE_SOUND_MIN_S = 5.0 # 이만큼 넘게 걸린 작업이 끝나면 소리를 낸다
 
 
 def save_done_sound(enabled: bool, path: str = "") -> Path:
@@ -141,6 +201,10 @@ __all__ = [
     "engine_status",
     "get_settings",
     "save_settings",
+    "translate_engine",
+    "translate_engine_status",
+    "save_translate_engine",
+    "local_models",
     "DONE_SOUND_MIN_S",
     "save_done_sound",
     "AUTO_OPEN_KEYS",
