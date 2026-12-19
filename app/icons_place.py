@@ -796,16 +796,37 @@ def split_icon(info, work: Path, occ_id: str, part_box) -> dict:
     return {"first": o.id, "second": new_id, "groups": [r1["group"], r2["group"]]}
 
 
+def _shift_line_marks(r: dict, src: str, at: int) -> None:
+    """원문 src의 at에 새 줄 하나를 넣었다: 줄 번호로 적어 둔 문단 나눔과 ‘아이콘 문단만 원본 그대로’의 번호를 하나씩 민다.
+    문단이 시작하는 줄 바로 앞에 넣은 줄은 앞 문단에 붙는다."""
+    from app.extract import KEEP_PARAGRAPHS, PARAGRAPH_BREAKS
+
+    above = src[:at].rstrip("\n").split("\n") if src[:at].strip("\n") else []
+    n_text = sum(1 for ln in above if ln.strip())  # 문단 나눔은 빈 줄을 뺀 번호
+    br = r.get(PARAGRAPH_BREAKS)
+    if isinstance(br, list):
+        r[PARAGRAPH_BREAKS] = [i + 1 if isinstance(i, int) and i >= n_text else i for i in br]
+    kp = r.get(KEEP_PARAGRAPHS)
+    if isinstance(kp, dict) and kp.get("n") == len(src.split("\n")):
+        row = src[:at].count("\n") if at < len(src.rstrip("\n")) else src[:at].count("\n") + 1  # 빈 줄을 넣은 번호
+        kp["n"] += 1
+        kp["lines"] = [i + 1 if isinstance(i, int) and i >= row else i for i in kp.get("lines") or []]
+
+
 def _insert_token(info, res: "ScanResult", cell_occ: "Occurrence", src: str, at: int, note: str,
-                  spaced: bool = False) -> tuple[str, int, int]:
+                  spaced: bool = False, around: tuple[str, str] | None = None) -> tuple[str, int, int]:
     """그 칸 원문 src의 글자 위치 at에 [[?]]를 넣어 추출 결과 파일에 쓰고, 같은 칸 자리들의 순번(index·ti·줄·순서)과
-    icon_numbers 순번을 맞춘다 (res만 고침, 저장은 부른 쪽이). 돌려줌 (새 원문, 새 토큰의 ti, 새 [[?]]의 index)."""
+    icon_numbers 순번을 맞춘다 (res만 고침, 저장은 부른 쪽이). around: [[?]] 앞뒤에 붙일 글 (새 줄로 넣을 때 줄바꿈). 돌려줌 (새 원문, 새 토큰의 ti, 새 [[?]]의 index)."""
     fd = _ic.occ_dir(info, cell_occ.file)
     toks = list(_ic.TOKEN_RE.finditer(src))
     ph_old = [ti for ti, t in enumerate(toks) if t.group(1) == "?"]
     new_ti = sum(1 for t in toks if t.start() < at)
     new_idx = sum(1 for t in toks if t.group(1) == "?" and t.start() < at)
-    new_src = src[:at] + (spaced_placeholder(src, at) if spaced else _ic.PLACEHOLDER) + src[at:]
+    if around is not None:
+        token = around[0] + _ic.PLACEHOLDER + around[1]
+    else:
+        token = spaced_placeholder(src, at) if spaced else _ic.PLACEHOLDER
+    new_src = src[:at] + token + src[at:]
     for f in _ic.extract_files(fd, cell_occ.page):
         rec = formats.read_page(f)
         r = (rec.get("regions") or {}).get(cell_occ.region)
@@ -815,6 +836,8 @@ def _insert_token(info, res: "ScanResult", cell_occ: "Occurrence", src: str, at:
             for e in r.get("icon_numbers") or []:  # 아이콘에 넣은 숫자의 자리: 뒤 아이콘들은 하나씩 밀린다
                 if isinstance(e, dict) and isinstance(e.get("index"), int) and e["index"] >= new_ti:
                     e["index"] += 1
+            if around is not None:
+                _shift_line_marks(r, src, at)
             formats.write_page(f, rec)
     rows = _ic.tokens_in(new_src)
     for x in res.occurrences:
@@ -982,6 +1005,38 @@ def add_icon_in_region(info, work: Path, file_dir: Path, page: int, region: str,
     return _add_icon_at(info, work, res, a, box)
 
 
+def own_line_gap(img, src: str, box, token_boxes: dict) -> int | None:
+    """감싼 상자가 글 줄 속이 아니라 혼자 한 줄을 차지하는 아이콘(줄)이면 몇째 글 줄 앞에 새 줄로 넣을지 (빈 줄 뺀 순번,
+    맨 뒤면 글 줄 수). 글 줄 속 아이콘이거나 그 높이에 이미 아는 아이콘이 있으면 None (insert_at이 정한다).
+    큰 아이콘 줄(‘4 [tile] [potion]’)을 읽지 못한 칸에서 감싸면 가까운 글 줄 한가운데에 끼었다 (‘プレイ[[…]]時効果’)."""
+    H = img.shape[0]
+    x0, y0, x1, y1 = (float(v) for v in box)
+    h = y1 - y0
+    lines = [ln for ln in src.split("\n") if ln.strip()]
+    if not lines:
+        return None
+    for b in token_boxes.values():
+        if b and min(y1, b[3]) - max(y0, b[1]) >= 0.5 * min(h, max(1.0, b[3] - b[1])):
+            return None
+    comps, rules = _ic._text_components(_ic._ink(img, H / len(lines) * 0.6))
+    # 상자 옆(같은 높이)의 글자 폭: 숫자 하나(‘4’)쯤이면 아이콘 줄, 더 많으면 글 줄 속 아이콘
+    beside = [c for c in comps if y0 <= c[1] + c[3] / 2 <= y1 and (c[0] + c[2] <= x0 + 2 or c[0] >= x1 - 2)
+              and c[3] >= 0.15 * h and c[4] >= 0.12 * c[2] * c[3]]
+    if sum(c[2] for c in beside) > 0.6 * h:
+        return None
+    rest = [c for c in comps if c[1] + c[3] <= y0 + 0.2 * h or c[1] >= y1 - 0.2 * h]
+    tf = [b for b in _ic._bands_text_first(rest, rules) if b[1] <= y0 + 0.2 * h or b[0] >= y1 - 0.2 * h]
+    pairing, cost = _ic.line_pairing(lines, tf, rest)
+    if pairing and cost < 0.35:
+        below = [j for j, b in pairing.items() if tf[b][0] >= y1 - 0.2 * h]
+        above = [j for j, b in pairing.items() if tf[b][1] <= y0 + 0.2 * h]
+        if below:
+            return min(below)
+        if above:
+            return max(above) + 1
+    return min(len(lines), max(0, round((y0 + y1) / 2 / max(1, H) * len(lines))))
+
+
 def _add_icon_at(info, work: Path, res: "ScanResult", a: "Occurrence", box) -> dict:
     """add_icon·add_icon_in_region의 몸통: a = 그 칸을 가리키는 자리 (파일·쪽·영역·그림 배경 여부만 쓴다)."""
     _fd, img, src = _occ_region(info, a)
@@ -1023,8 +1078,17 @@ def _add_icon_at(info, work: Path, res: "ScanResult", a: "Occurrence", box) -> d
                 line_bands[j] = (b0, b1, min(x for x, _ in xs), max(x for _, x in xs)) if xs else (b0, b1)
     except Exception:  # noqa: BLE001 - 띠를 못 찾으면 높이 비율·그림 폭으로
         pass
-    at = insert_at(src, (x0, y0, x1, y1), token_boxes, (W, H), bands, span, line_bands)
-    new_src, new_ti, new_idx = _insert_token(info, res, a, src, at, "카드 보기에서 원문에 없던 아이콘을 넣음", spaced=True)
+    try:
+        gap = own_line_gap(img, src, (x0, y0, x1, y1), token_boxes)
+    except Exception:  # noqa: BLE001 - 줄을 가르지 못하면 글 줄 속 자리로
+        gap = None
+    if gap is not None:
+        starts = [m.start() for m in re.finditer(r"[^\n]+", src) if m.group(0).strip()]
+        at, around = (starts[gap], ("", "\n")) if gap < len(starts) else (len(src.rstrip("\n")), ("\n", ""))
+    else:
+        at, around = insert_at(src, (x0, y0, x1, y1), token_boxes, (W, H), bands, span, line_bands), None
+    new_src, new_ti, new_idx = _insert_token(info, res, a, src, at, "카드 보기에서 원문에 없던 아이콘을 넣음",
+                                             spaced=True, around=around)
     new_id = next_occ_id(res, work)
     g = f"위치 못 찾음 {new_id}"
     line, order, _nm = _ic.tokens_in(new_src)[new_ti]

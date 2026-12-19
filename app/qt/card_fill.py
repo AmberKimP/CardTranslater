@@ -420,6 +420,12 @@ class CardFillMixin:
             ref = raw
         removed = c.get("icon_removed")
         removed = None if removed is None else bool(removed)
+        icons = c.get("icons") or []
+        if removed is None and any(e.get("pending") for e in icons) \
+                and not any(e["state"] in ("not_icon", "absorbed") for e in icons):
+            # 확정 전 이름만 있고 뺀 아이콘이 없다: 읽은 결과에 더 있는 [[?]]는 원문이 놓친 아이콘이므로 남긴다
+            # (지우면 원문 칸에 ‘4    ’처럼 숫자만 남았다)
+            removed = False
         if len(ICON_TOKEN_RE.findall(ref)) < len(ICON_TOKEN_RE.findall(raw)):
             removed = True  # 확정 전 합치기·아이콘 아님으로 줄어든 자리
         return ref, removed

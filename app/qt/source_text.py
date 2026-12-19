@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from app import service
-from app.qt.step_common import ICON_REVIEW_LABEL, ICON_TOKEN_RE, as_text, plain_note
+from app.qt.step_common import ICON_REVIEW_LABEL, ICON_SETTLED_LABEL, ICON_TOKEN_RE, as_text, plain_note, reader_name
 
 UNREAD = "읽지 않음"
 
@@ -30,11 +30,21 @@ def for_edit(c: dict, text: str) -> str:
     return service.mark_paragraphs(text, br)
 
 
+def _last_read(c: dict) -> dict:
+    """가장 나중에 읽은 결과 (없으면 {})."""
+    rd = c.get("readings") or []
+    return next((x for x in reversed(rd) if x.get("reread")), rd[-1] if rd else {})
+
+
 def reason_text(c: dict, differ: bool) -> tuple[str, str]:
     """(이 영역을 확인해야 하는 까닭, 읽은 모델이 남긴 메모) — 쉬운 말로."""
     note = c.get("note") or ""
     if c["label"] == UNREAD:
         return "아직 읽지 않은 영역입니다. 그림을 보고 원문을 직접 적어 확정해도 됩니다.", ""
+    last = _last_read(c)
+    last_memo = plain_note(last.get("note") or "")
+    if c["label"] == ICON_SETTLED_LABEL and c["uncertain"]:
+        return "아이콘을 고친 뒤 정밀 읽기로 다시 읽었지만 확실하지 않다고 했습니다. 그림과 비교해 확정하세요.", last_memo
     if not needs_attention(c):
         return plain_note(note) or "따로 확인할 점은 없습니다. 틀린 곳이 보이면 고쳐서 확정하세요.", ""
     # 엔진 메모 ‘두 모델이 다르게 읽음 (A: … / B: …). 덧붙인 말’에서 두 결과는 표에 있으니 덧붙인 말만
@@ -43,6 +53,11 @@ def reason_text(c: dict, differ: bool) -> tuple[str, str]:
         if "아이콘 고친 뒤" not in note:  # 다시 읽기를 취소했거나 한도·실패로 못 읽음 (메모는 서비스가 적는다)
             return ("아이콘 자리가 바뀌었는데 아직 다시 읽지 못했습니다. "
                     "그림과 비교하거나 ‘이 영역 다시 읽기’로 읽어 보세요."), ""
+        if "아이콘 수가 원문과 다름" in note:
+            n_read = len(ICON_TOKEN_RE.findall(as_text(last.get("source"))))
+            n_src = len(ICON_TOKEN_RE.findall(as_text(c.get("source"))))
+            return (f"아이콘을 고친 뒤 정밀 읽기로 다시 읽었는데 아이콘 수가 다릅니다 (정밀 읽기 {n_read}개 · 원문 {n_src}개). "
+                    "그림과 비교해 맞게 고쳐 확정하세요."), last_memo
         if differ:
             return "아이콘을 고친 뒤 두 번 읽은 결과가 다릅니다. 그림과 비교해 맞게 고쳐 확정하세요.", ""
         if "지금 원문과 다름" in note:
@@ -50,6 +65,13 @@ def reason_text(c: dict, differ: bool) -> tuple[str, str]:
         if "확실하지 않다고 함" in note:
             return "아이콘을 고친 뒤 두 번 읽었지만 확실하지 않다고 했습니다. 그림과 비교해 확정하세요.", ""
         return "아이콘을 고친 뒤 다시 읽은 결과를 그림과 비교해 확정하세요.", ""
+    if last.get("reread"):  # 추출 뒤에 ‘이 영역 다시 읽기’를 했다: 처음 읽을 때의 까닭·메모는 지난 이야기다
+        return (f"{reader_name(last['model'])}로 다시 읽은 결과가 "
+                + ("다른 읽은 결과와 다릅니다. " if differ else "나왔습니다. ")
+                + "그림과 비교해 맞게 고쳐 확정하세요."), last_memo
+    if any(e.get("manual") and e.get("pending") for e in c.get("icons") or []):
+        return ("아이콘 자리를 바꿨습니다. 이 영역의 아이콘을 모두 정하면 정밀 읽기로 다시 읽습니다 "
+                "(아래는 바꾸기 전에 읽은 결과)."), ""
     if differ:
         base = "두 번 읽은 결과가 다릅니다. 그림과 비교해 맞게 고쳐 확정하세요."
     elif c["readings"]:

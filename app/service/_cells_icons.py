@@ -53,7 +53,8 @@ def extracted_cells(file_dir: Path | str) -> list[dict]:
 
     def row(x: dict, **flags) -> dict:
         return {"model": MODEL_LABEL.get(x["model"], x["model"]), "source": x["source"],
-                "reread": False, "original": False, **flags}
+                "reread": False, "original": False, "note": x.get("note", ""),
+                "uncertain": bool(x.get("uncertain")), **flags}
 
     from app import font_plan
 
@@ -359,6 +360,7 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
         spent, equiv = spent + s, equiv + e
     if double:
         b = entries[0]
+        _restore_icon_lines(fd, page, region, b)
         settled = _update_cell(fd, page, region, lambda cell: _adopt_precise(cell, b))
         log.info("아이콘 고친 칸 정밀 읽기: %d쪽 %s (%s)", page, region,
                  "원문으로 씀" if settled else "아이콘 수가 달라 확인 필요")
@@ -372,6 +374,17 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
     log.info("칸 다시 읽음: %d쪽 %s (%s)", page, region, model_ids[0])
     e0 = entries[0]
     return RereadResult("done", e0["source"], e0["uncertain"], e0["note"], spent, equiv)
+
+
+def _restore_icon_lines(fd: Path, page: int, region: str, b: dict) -> None:
+    """정밀 읽기가 큰 그림으로 보고 건너뛴 아이콘 줄을 지금 원문에서 되살린다 (아이콘은 사람이 모두 정했다).
+    읽은 그대로의 글은 b["read"]에 남긴다."""
+    from app.extract import keep_icon_lines, load_extracted
+
+    cell = (load_extracted(fd).get(page) or {}).get(region) or {}
+    full = keep_icon_lines(b["source"], cell.get("source"))
+    if full != b["source"]:
+        b["read"], b["source"] = b["source"], full
 
 
 def _read_cell(client, proj, page: int, reg, model_id: str, base: Path):
@@ -438,6 +451,7 @@ def _update_cell_locked(fd: Path, page: int, region: str, fn):
 
 
 ICON_SETTLED_NOTE = "아이콘 고친 뒤 보통 읽기·정밀 읽기가 같게 읽음"
+ICON_PRECISE_NOTE = "아이콘 고친 뒤 정밀 읽기로 다시 읽음"
 
 
 def _icon_core(text, numbers: list | None = None, sets: bool = False) -> str:
@@ -532,7 +546,7 @@ def _adopt_precise(cell: dict, b: dict) -> bool:
         cell["source"] = prefer_punct(new, b["source"])
         cell["uncertain"] = bool(b.get("uncertain"))
         cell["note"] = " / ".join([s for s in notes if not s.startswith((ICON_CHANGED_NOTE, "아이콘 고친 뒤"))]
-                                 + [ICON_SETTLED_NOTE] + ([b["note"]] if b.get("note") else []))
+                                 + [ICON_PRECISE_NOTE] + ([b["note"]] if b.get("note") else []))
         return True
     cell["uncertain"] = True
     cell.pop("icon_settled", None)
@@ -1354,6 +1368,38 @@ def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None
             "dict": g.get("dict", ""), "name_clash": how}
 
 
+FALLBACK_ICON_NAME = "icon"
+
+
+@_locked
+def fallback_icon_name(project_dir: Path | str, group: str) -> str:
+    """이름 제안을 받지 못한 줄에 임시 이름 ‘icon’을 제안으로 넣는다 (이미 있으면 icon_2, icon_3 …). 이름이 이미 있거나
+    그림이 없거나 ‘아이콘 아님’인 줄은 그대로. 돌려줌: 그 줄의 이름 (없으면 "")."""
+    from app import icons, workspace
+
+    info = workspace.load_project_info(project_dir)
+    work = info.game_dir / "work" / "icons"
+    res = icons.load_scan(work)
+    gi = res.groups.get(group)
+    if not gi or not gi.get("rep") or gi.get("not_icon") or gi.get("absorbed"):
+        return ""
+    have = str((gi.get("staged") or {}).get("name") or icons.prefill_name(gi)).strip()
+    if have and icons.NAME_RE.match(have):
+        return have
+    taken = set(icons.load_dictionary(info)["icons"])
+    for g, x in res.groups.items():
+        if g != group:
+            taken |= {str((x.get("staged") or {}).get("name") or ""), icons.prefill_name(x)}
+    low = {t.casefold() for t in taken}
+    name, k = FALLBACK_ICON_NAME, 2
+    while name in low:
+        name, k = f"{FALLBACK_ICON_NAME}_{k}", k + 1
+    gi["suggest"] = name
+    icons.save_scan(work, res)
+    log.info("이름 제안이 없어 임시 이름을 넣음: %s → %s", group, name)
+    return name
+
+
 def icon_dictionary(project_dir: Path | str) -> list[dict]:
     """게임 아이콘 사전: [{"name", "image", "meaning", "scale", "uses"}] (이름 순)."""
     from app import icons, workspace
@@ -1454,6 +1500,7 @@ __all__ = [
     "cell_keep_mode",
     "has_text_besides_icons",
     "suggest_icon_name",
+    "fallback_icon_name",
     "icon_dictionary",
     "update_icon_dictionary",
     "confirm_icons",

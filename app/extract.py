@@ -1281,6 +1281,56 @@ def _agree_norm(s) -> str:
     return _norm(s)
 
 
+LINE_SAME = 0.6  # 두 읽기의 글 줄이 이만큼 닮으면 같은 줄로 본다 (숫자 전각/반각·글자 하나 다름은 같은 줄)
+
+
+def keep_icon_lines(base, other):
+    """base(정밀 읽기)가 통째로 건너뛴 아이콘 줄을 other(보통 읽기 또는 지금 원문)에서 되살린다. 되살릴 것이 없으면 base 그대로.
+    정밀 읽기는 글자보다 큰 아이콘 줄(‘4 [[?]] [[?]]’)을 카드 그림으로 보고 빼는 일이 있는데, 그러면 원문에 [[?]]가 없어
+    그 영역의 아이콘이 하나도 보이지 않았다. 글 줄이 하나씩 짝이 맞을 때만, base의 그 자리에 아이콘 줄이 없을 때만 넣는다.
+    넣는 줄의 아이콘은 이름 없이 [[?]]로 (읽은 결과와 같은 모양)."""
+    from app.erase_text import is_icon_line
+    from app.icons import PLACEHOLDER, TOKEN_RE
+
+    if not isinstance(base, str) or not isinstance(other, str):
+        return base
+
+    def split(text: str) -> tuple[list[str], dict[int, list[str]]]:
+        """(글 줄들, {앞에 있는 글 줄 수: 그 자리의 아이콘 줄들})."""
+        words, icons = [], {}
+        for ln in text.split("\n"):
+            if not ln.strip():
+                continue
+            if TOKEN_RE.search(ln) and is_icon_line(FORMAT_TAG_RE.sub("", ln)):
+                icons.setdefault(len(words), []).append(
+                    TOKEN_RE.sub(PLACEHOLDER, FORMAT_TAG_RE.sub("", ln)))  # 서식 태그는 줄을 넘어 짝이 어긋날 수 있다
+            else:
+                words.append(ln)
+        return words, icons
+
+    bw, bi = split(base)
+    ow, oi = split(other)
+    missing = {k: v for k, v in oi.items() if k not in bi}
+    if not missing or not bw or len(bw) != len(ow):
+        return base
+    bare = lambda s: _agree_norm(TOKEN_RE.sub("", s))  # noqa: E731
+    if any(SequenceMatcher(None, bare(x), bare(y), autojunk=False).ratio() < LINE_SAME for x, y in zip(bw, ow)):
+        return base
+    n_missing = sum(len(TOKEN_RE.findall(x)) for v in missing.values() for x in v)
+    if len(TOKEN_RE.findall(base)) + n_missing > len(TOKEN_RE.findall(other)):
+        return base  # base가 그 아이콘을 다른 곳(글 줄 속·다른 줄 사이)에 읽었다: 넣으면 두 번 들어간다
+    out, seen = [], 0
+    for ln in base.split("\n"):
+        if ln.strip() and seen in missing:
+            out += missing.pop(seen)
+        out.append(ln)
+        if ln.strip() and not (TOKEN_RE.search(ln) and is_icon_line(FORMAT_TAG_RE.sub("", ln))):
+            seen += 1
+    for k in sorted(missing):
+        out += missing[k]
+    return "\n".join(out)
+
+
 # 문장 부호 둘레의 빈칸·전각/반각 괄호는 정밀 읽기(other)를 따른다 (두 읽기를 견줄 때는 이 차이를 보지 않는다)
 SPACING_PUNCT = set("、，,。．.()（）")
 FOLLOW_PRECISE = set("()（）[]［］:：")  # 전각/반각만 다르면 정밀 읽기를 따르는 부호
@@ -1658,7 +1708,8 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
                 else:
                     head = ("두 모델이 같게 읽었지만 다시 읽은 모델도 확실하지 않음" if same
                             else "두 모델이 다르게 읽음")
-                    rec["regions"][n] = {"source": b["source"], "uncertain": True,
+                    # 정밀 읽기가 건너뛴 큰 아이콘 줄은 보통 읽기에서 되살린다 (확인 필요는 그대로: 사람이 본다)
+                    rec["regions"][n] = {"source": keep_icon_lines(b["source"], a["source"]), "uncertain": True,
                                          "note": f"{head} ({first_model}: {a['source']} / "
                                                  f"{check_model}: {b['source']}). {b.get('note', '')}".strip(),
                                          "readings": readings,
