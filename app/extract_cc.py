@@ -41,11 +41,17 @@ before answering. Do not use any other tool. Answer only with the structured out
 
 
 class CardError(Exception):
-    """이 카드만 실패 (다른 카드는 계속)."""
+    """이 카드만 실패 (다른 카드는 계속). spent_usd·equiv_usd: 답은 못 쓰지만 이미 쓴 비용 (답이 잘림·깨짐)."""
+
+    def __init__(self, *args, spent_usd: float = 0.0, equiv_usd: float = 0.0):
+        super().__init__(*args)
+        self.spent_usd, self.equiv_usd = spent_usd, equiv_usd
 
 
 class NotAvailable(Exception):
     """claude 명령이 없거나 로그인되어 있지 않다 (기다려도 풀리지 않는다)."""
+
+    spent_usd = equiv_usd = 0.0  # app.extract.Paused와 같다
 
 
 @dataclass
@@ -278,7 +284,7 @@ def parse_cc_output(code: int, out: str, err: str, model: str) -> CCReply:
             raise Paused(f"Claude Code 사용 한도·과부하: {msg}", _reset_seconds(msg) or 300)
         if isinstance(status, int) and status >= 500:
             raise Paused(f"API 서버 오류({status})", 120)
-        failed = CardError(f"Claude Code 오류: {msg}")
+        failed = CardError(f"Claude Code 오류: {msg}", equiv_usd=float(data.get("total_cost_usd") or 0.0))
         failed.status_code = status  # 이벤트 로그의 지문: 상태 번호가 다르면 다른 원인
         raise failed
     so = data.get("structured_output")
@@ -286,6 +292,6 @@ def parse_cc_output(code: int, out: str, err: str, model: str) -> CCReply:
         try:
             so = json.loads(data.get("result") or "")
         except (json.JSONDecodeError, TypeError):
-            raise CardError("구조화 출력이 없음")
+            raise CardError("구조화 출력이 없음", equiv_usd=float(data.get("total_cost_usd") or 0.0))
     used = list((data.get("modelUsage") or {}).keys())
     return CCReply(so, used[0] if used else model, float(data.get("total_cost_usd") or 0.0), data.get("usage") or {})

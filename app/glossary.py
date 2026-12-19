@@ -270,7 +270,7 @@ def _assess_schema() -> dict:
     }
 
 
-LOCAL_PART = "local_part_"  # 로컬 엔진이 받은 묶음별 답 파일의 머리 이름
+SAVED_ANSWER = "local_part_"  # 받은 답 파일의 머리 이름 (처음에는 로컬 엔진만 썼다: 예전에 남은 파일도 잇고 지우게 그대로)
 LOCAL_LINES = 40 # 로컬 모델에는 이만큼씩 나눠 묻는다 (문맥이 짧아 긴 글의 앞이 조용히 잘리고, 긴 JSON은 자주 깨진다)
 
 
@@ -281,23 +281,30 @@ def _parts(lines: list[str], client) -> list[list[str]]:
 
 
 def _ask_part(client, model: str, system: str, prompt: str, schema: dict, work_dir: Path):
-    """묶음 하나 묻기. 로컬 엔진은 여러 묶음을 차례로 묻는다: 받은 답을 work_dir에 남겨, 뒤 묶음에서 멈춰도
-    다시 하면 이어서 한다 (끝까지 하면 find_candidates가 지운다). 답이 깨지면 한 번 더 묻는다."""
+    """묶음 하나 묻기. 받은 답을 work_dir에 남겨, 뒤 요청(다음 묶음·번역 확인)에서 멈춰도 다시 하면 이어서 한다:
+    같은 것을 또 묻지도, 비용을 또 내지도 않는다 (끝까지 하면 find_candidates가 지운다).
+    로컬 엔진은 답이 깨지면 한 번 더 묻는다."""
     from app.extract_cc import CardError
     from app.llm import complete_json
+    from app.llm_local import schema_error
 
-    if getattr(client, "engine", "api") != "local":
-        return complete_json(client, model, system, prompt, schema, work_dir)
     key = hashlib.sha256("\0".join((model, system, prompt)).encode("utf-8")).hexdigest()[:24]
-    saved = Path(work_dir) / f"{LOCAL_PART}{key}.json"
+    saved = Path(work_dir) / f"{SAVED_ANSWER}{key}.json"
     try:
-        return json.loads(saved.read_text(encoding="utf-8")), 0.0, 0.0
+        data = json.loads(saved.read_text(encoding="utf-8"))
+        if schema_error(data, schema) is None:
+            return data, 0.0, 0.0
     except (OSError, ValueError):
         pass  # 아직 묻지 않은 묶음
     try:
         out = complete_json(client, model, system, prompt, schema, work_dir)
     except CardError:
+        if getattr(client, "engine", "api") != "local":
+            raise
         out = complete_json(client, model, system, prompt, schema, work_dir)
+    wrong = schema_error(out[0], schema)
+    if wrong:  # 저장하면 다시 해도 같은 답으로 또 실패한다
+        raise CardError(f"답이 정한 모양이 아닙니다 ({wrong})", spent_usd=out[1], equiv_usd=out[2])
     saved.parent.mkdir(parents=True, exist_ok=True)
     write_json(saved, out[0])
     return out
@@ -373,6 +380,9 @@ def _candidate_schema() -> dict:
 def find_candidates(info: ProjectInfo, sources: list[Source], client, model: str,
                     work_dir: Path) -> tuple[list[Term], float, float]:
     """(후보 목록, API 비용, 요금제 환산). 확정 용어는 번역을 채운 채로 함께 돌려준다(새 후보만 모델에 묻는다)."""
+    from app.extract import Paused
+    from app.extract_cc import CardError, NotAvailable
+
     existing = {t["source"]: t for t in load_glossary(info).get("terms", [])}
     local = local_candidates(sources)
     uniq, seen = [], set()
@@ -425,10 +435,15 @@ def find_candidates(info: ProjectInfo, sources: list[Source], client, model: str
                         note="")
     for t in terms.values():
         t.verdict, t.verdict_keys = term_verdict(t.source, sources, t.variants)
-    a2, e2 = assess_terms(info, list(terms.values()), client, model, work_dir)
+    try:
+        a2, e2 = assess_terms(info, list(terms.values()), client, model, work_dir)
+    except (Paused, CardError, NotAvailable) as e:  # 후보는 남겨 두었다 (_ask_part): 다시 하면 확인만 다시 묻는다
+        e.spent_usd += api_usd
+        e.equiv_usd += equiv
+        raise
     api_usd += a2
     equiv += e2
-    for p in Path(work_dir).glob(f"{LOCAL_PART}*.json"):  # 끝까지 했다: 다음에 다시 만들 때는 새로 묻는다
+    for p in Path(work_dir).glob(f"{SAVED_ANSWER}*.json"):  # 끝까지 했다: 다음에 다시 만들 때는 새로 묻는다
         p.unlink(missing_ok=True)
     order = sorted(terms.values(), key=lambda t: (not t.confirmed, CATEGORIES.index(t.category)
                                                   if t.category in CATEGORIES else 99, -t.count, t.source))

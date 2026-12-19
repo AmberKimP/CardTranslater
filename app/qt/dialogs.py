@@ -216,6 +216,9 @@ _CAUSES = [
       "being used by another process", "액세스가 거부"),
      "파일이 다른 프로그램(엑셀·PDF 보기 등)에서 열려 있어 쓸 수 없습니다.",
      "이 프로젝트의 엑셀·PDF 파일을 닫고 다시 하세요."),
+    (("쓸 수 없는 모델",),  # 아래 ‘API 키’보다 먼저: 키는 맞는데 모델이 안 되는 것이라 로그인을 다시 해도 같다
+     "이 API 키로는 이 작업에 쓰는 Claude 모델을 쓸 수 없습니다.",
+     "Anthropic 콘솔에서 그 모델을 쓸 수 있는지 확인하거나, 프로그램을 새 버전으로 바꾼 뒤 다시 하세요."),
     (("NotAvailable", "로그인되어 있지 않", "인증 오류", "claude 명령", "API 키", "api key", "authentication",
       "invalid x-api-key", "error code: 401"),
      "Claude에 연결하지 못했습니다 (로그인이 풀렸거나, Claude 프로그램이나 API 키를 찾지 못함).",
@@ -227,7 +230,7 @@ _CAUSES = [
     (("API 서버", "overloaded", "error code: 529"),
      "Claude 서버가 바쁘거나 오류가 났습니다.",
      "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
-    (("사용 한도", "한도", "rate limit", "rate_limit", "usage limit", "error code: 429"),
+    (("사용 한도", "한도", "속도 제한", "rate limit", "rate_limit", "usage limit", "error code: 429"),
      "Claude 사용 한도에 걸렸습니다.",
      "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
     (("ConnectionError", "connection error", "timed out", "Timeout", "연결이 끊", "연결할 수 없",

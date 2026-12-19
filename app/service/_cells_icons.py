@@ -391,7 +391,7 @@ def _read_cell(client, proj, page: int, reg, model_id: str, base: Path):
         return RereadResult("blocked", reason=str(e))
     except CardError as e:
         log.warning("칸 다시 읽기 실패 (%d쪽 %s): %s", page, reg.name, e)
-        return RereadResult("blocked", reason=f"다시 읽지 못했습니다: {e}")
+        return RereadResult("blocked", reason=f"다시 읽지 못했습니다: {e}", spent_usd=e.spent_usd, equiv_usd=e.equiv_usd)
     r = got.get(reg.name)
     if r is None:
         return RereadResult("blocked", reason="응답에 이 칸의 결과가 없습니다", spent_usd=spent, equiv_usd=equiv)

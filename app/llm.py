@@ -4,7 +4,7 @@
 
 - client가 ClaudeCodeClient면 `claude -p`(요금제), LocalClient(app.llm_local)면 내 PC 서버, 아니면 Anthropic API client.
 - 한도·과부하·네트워크 -> app.extract.Paused (다시 부르면 이어 간다)
-- 이 요청만의 문제 -> app.extract_cc.CardError
+- 이 요청만의 문제 -> app.extract_cc.CardError (답이 잘림·깨짐이면 쓴 비용이 spent_usd·equiv_usd에 있다)
 - 로그인·키 문제 -> app.extract_cc.NotAvailable
 """
 
@@ -41,7 +41,7 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
     if getattr(client, "engine", "api") == "claude-code":
         reply = client.ask_json(prompt, schema, model, system, work_dir, images=images)
         if not isinstance(reply.regions_json, dict):
-            raise CardError("구조화 출력이 없음")
+            raise CardError("구조화 출력이 없음", equiv_usd=reply.cost_equiv_usd)
         return reply.regions_json, 0.0, reply.cost_equiv_usd
     params = {
         "model": model,
@@ -57,11 +57,12 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
         if p is None:
             raise CardError(f"요청 오류: {getattr(e, 'message', e)}") from e
         raise p from e
+    spent = cost_usd(msg.usage, model) if getattr(msg, "usage", None) else 0.0
     if getattr(msg, "stop_reason", None) in ("refusal", "max_tokens"):
-        raise CardError(f"응답이 끝나지 않음: {msg.stop_reason}")
+        raise CardError(f"응답이 끝나지 않음: {msg.stop_reason}", spent_usd=spent)
     try:
         text = next(b.text for b in msg.content if getattr(b, "type", "") == "text")
         data = json.loads(text)
     except (StopIteration, json.JSONDecodeError) as e:
-        raise CardError(f"응답 오류: {e}") from e
-    return data, cost_usd(msg.usage, model) if getattr(msg, "usage", None) else 0.0, 0.0
+        raise CardError(f"응답 오류: {e}", spent_usd=spent) from e
+    return data, spent, 0.0

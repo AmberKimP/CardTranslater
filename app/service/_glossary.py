@@ -99,9 +99,11 @@ def finish_extraction(project_dir: Path | str, *, accept_issues: bool = False, e
     except Paused as p:
         from app.extract import _iso_after
 
-        return GlossaryReviewResult("paused", issues=issues, reason=p.reason, retry_after=_iso_after(p.retry_after_s))
+        return GlossaryReviewResult("paused", issues=issues, reason=p.reason, retry_after=_iso_after(p.retry_after_s),
+                                    equiv_usd=p.equiv_usd, spent_usd=p.spent_usd)
     except (CardError, NotAvailable) as e:
-        return GlossaryReviewResult("blocked", issues=issues, reason=str(e))
+        return GlossaryReviewResult("blocked", issues=issues, reason=str(e), equiv_usd=e.equiv_usd,
+                                    spent_usd=e.spent_usd)
     _carry_choices(terms, info.game_dir / "용어집_검증.xlsx")  # 다시 만들 때 사람이 고친 번역은 지킨다
     out = glossary.export_review(info, terms, info.game_dir / "용어집_검증.xlsx")
     _translate_erase._retire_legacy(info, ["용어집_검증.xlsx"])

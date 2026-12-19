@@ -120,6 +120,7 @@ class Paused(Exception):
     """API 쪽 한도(속도·크레딧)나 예산 때문에 멈춘다. 다시 실행하면 이어 간다."""
 
     expected_stop = True  # 이벤트 로그: 오류가 아니라 ‘멈춤’(stopped)으로 센다
+    spent_usd = equiv_usd = 0.0  # 멈추기 전에 쓴 비용 (부르는 쪽이 채운다. 결과를 돌려주지 못해도 비용은 알 수 있게)
 
     def __init__(self, reason: str, retry_after_s: float | None = None):
         super().__init__(reason)
@@ -600,29 +601,55 @@ def _write_page(base: Path, page_no: int, regions: dict, msg, batch: bool) -> fl
 def send_message(client, params: dict, fallback: bool = False):
     """Messages API 요청 한 번. 응답이 길 수 있어(max_tokens가 크면 SDK가 스트리밍을 요구함) 스트리밍으로 받아
     완성된 메시지를 돌려준다. fallback이면 거절 시 서버가 대체 모델로 다시 하는 베타를 쓴다.
-    stream이 없는 클라이언트(테스트의 가짜 등)는 create로."""
+    stream이 없는 클라이언트(테스트의 가짜 등)는 create로.
+    취소하면(active_cancel) 다음 응답 조각이 올 때 연결을 닫고 Cancelled: 첫 조각을 기다리는 동안은 바로 끊지 못한다."""
     api = client.beta.messages if fallback else client.messages
     kw = {"betas": [FALLBACK_BETA], "fallbacks": "default"} if fallback else {}
     stream = getattr(api, "stream", None)
+    cancel = active_cancel()
     with eventlog.op("ai", engine="api", model=params.get("model")) as op:
+        def log_usage(m):
+            usage = getattr(m, "usage", None)
+            if usage is not None and eventlog.enabled():
+                op.add(**eventlog.token_counts(usage), cost_usd=round(cost_usd(usage, params.get("model", MODEL)), 6))
+
+        if cancel:
+            cancel.check()  # 이미 취소함: 보내지 않는다
         if stream is None:
             msg = api.create(**params, **kw)
         else:
             with stream(**params, **kw) as s:
+                started = False  # 첫 조각(message_start)을 받아야 그때까지의 사용량을 알 수 있다
+                for event in s:
+                    kind = getattr(event, "type", "")
+                    started = started or kind == "message_start"
+                    if cancel and cancel.cancelled and kind != "message_stop":  # 다 받았으면 버리지 않는다
+                        if started:  # 청구될 몫의 하한: 입력은 다, 출력은 받은 만큼보다 적게 적혀 있다
+                            log_usage(s.current_message_snapshot)
+                        raise Cancelled()  # with를 나가며 연결을 닫는다
                 msg = s.get_final_message()
-        usage = getattr(msg, "usage", None)
-        if usage is not None and eventlog.enabled():
-            op.add(**eventlog.token_counts(usage), cost_usd=round(cost_usd(usage, params.get("model", MODEL)), 6))
+        log_usage(msg)
         op.add(stop_reason=getattr(msg, "stop_reason", None))
-        cancel = active_cancel()
         if cancel and cancel.cancelled:
             op.add(cancel_requested=True)  # 기다리는 사이 취소함: 요청은 잘 끝났고, 답은 대개 버려진다
         return msg
 
 
+STREAM_ERROR_STATUS = {  # 응답을 받는 중에 온 오류의 종류(error.type) -> 같은 뜻의 상태 번호
+    "invalid_request_error": 400, "authentication_error": 401, "billing_error": 402, "permission_error": 403,
+    "not_found_error": 404, "request_too_large": 413, "rate_limit_error": 429, "api_error": 500,
+    "timeout_error": 504, "overloaded_error": 529,
+}
+
+
 def classify_error(e: Exception) -> Paused | None:
-    """멈추고 나중에 이어 할 오류면 Paused, 그 카드만 실패로 볼 오류면 None. 그 밖은 그대로 던진다."""
+    """멈추고 나중에 이어 할 오류면 Paused, 그 카드만 실패로 볼 오류면 None. 모델·주소를 찾지 못하면 NotAvailable을,
+    그 밖은 그대로 던진다.
+
+    응답을 받기 시작한 뒤(HTTP 200)에 난 오류는 SDK가 상태 번호 200인 APIStatusError로 던지므로 본문의 error.type
+    (e.type)으로 가른다. 받는 중에 끊기면 SDK가 감싸지 않은 httpx2 오류가 그대로 온다."""
     import anthropic
+    import httpx2
 
     def retry_after(err) -> float | None:
         try:
@@ -631,19 +658,26 @@ def classify_error(e: Exception) -> Paused | None:
         except Exception:  # noqa: BLE001
             return None
 
-    if isinstance(e, anthropic.RateLimitError):
-        return Paused("API 속도 제한(429)에 걸림", retry_after(e) or 60)
-    if isinstance(e, (anthropic.OverloadedError, anthropic.InternalServerError, anthropic.ServiceUnavailableError)):
-        return Paused(f"API 서버가 바쁨·오류({getattr(e, 'status_code', '')})", retry_after(e) or 120)
-    if isinstance(e, (anthropic.APIConnectionError, anthropic.APITimeoutError)):
+    if isinstance(e, (anthropic.APIConnectionError, httpx2.TransportError)):  # 시간 초과도 여기에 든다
         return Paused("네트워크 연결 오류", 60)
-    if isinstance(e, anthropic.AuthenticationError):
-        raise e  # 키 문제: 기다려도 안 풀린다
-    if isinstance(e, (anthropic.BadRequestError, anthropic.PermissionDeniedError)):
-        if eventlog.out_of_credit(e):
-            return Paused("API 크레딧·사용 한도 부족 (충전하거나 한도를 올린 뒤 다시 실행)")
-        return None  # 이 카드의 요청 문제: 그 카드만 실패로 표시하고 계속
-    raise e
+    if not isinstance(e, anthropic.APIStatusError):
+        raise e
+    code = e.status_code
+    if code < 400:  # 받는 중에 난 오류: 종류를 모르면 서버 오류로 본다
+        code = STREAM_ERROR_STATUS.get(getattr(e, "type", None) or "", 500)
+    if eventlog.out_of_credit(e):
+        return Paused("API 크레딧·사용 한도 부족 (충전하거나 한도를 올린 뒤 다시 실행)")
+    if code == 429:
+        return Paused("API 속도 제한(429)에 걸림", retry_after(e) or 60)
+    if code == 408 or code >= 500:
+        return Paused(f"API 서버가 바쁨·오류({code})", retry_after(e) or 120)
+    if code == 404:
+        from app.extract_cc import NotAvailable
+
+        raise NotAvailable(f"이 API 키로 쓸 수 없는 모델이거나 주소가 틀렸습니다(404): {e.message}") from e
+    if code in (400, 403, 413, 422):
+        return None  # 이 카드의 요청 문제(너무 큼 등): 그 카드만 실패로 표시하고 계속
+    raise e  # 키 문제(401) 등: 기다려도 안 풀린다
 
 
 # 동시에 보내는 요청 수: 카드마다 Claude 응답을 기다리는 시간이 대부분이라 여러 장을 함께 보낸다.
@@ -892,6 +926,9 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
             with eventlog.op("ai", engine="api", model=model, call="batch.retrieve"):
                 b = client.messages.batches.retrieve(st.batch["id"])
         except Exception as e:  # noqa: BLE001
+            if getattr(e, "status_code", None) == 404:  # 다른 키로 보냈거나 오래되어 지워짐: 붙들고 있으면 늘 여기서 멈춘다
+                gone, st.batch = st.batch["id"], None
+                raise Paused(f"보낸 일괄 작업 {gone}이 이 API 키에 없음. 다시 실행하면 그 카드를 새로 보낸다") from e
             p = classify_error(e)
             raise p if p else e
         if b.processing_status != "ended":
@@ -908,6 +945,8 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
                         regions.update(json.loads(ct.read_text(encoding="utf-8")))
                 except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:
                     st.failed[pno] = f"응답 오류: {e}"
+                    usage = getattr(r.result.message, "usage", None)
+                    st.spent_usd += cost_usd(usage, model, batch=True) if usage else 0
                     continue
                 st.spent_usd += _write_page(base, pno, regions, r.result.message, batch=True)
                 done.add(pno)
@@ -1002,6 +1041,7 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
         if exc is not None:
             if isinstance(exc, CardError):
                 st.failed[pno] = str(exc)
+                st.equiv_usd += exc.equiv_usd
                 st.save(spath)
                 return
             if isinstance(exc, Paused):
@@ -1011,6 +1051,7 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
             regions = {**regions_from_json(reply.regions_json, kinds, no_icon_names(project, pno)), **color_tags}
         except (KeyError, TypeError, ValueError) as e:
             st.failed[pno] = f"응답 오류: {e}"
+            st.equiv_usd += reply.cost_equiv_usd
             st.save(spath)
             return
         rec = {
@@ -1336,7 +1377,7 @@ def _prepare_read(client, project, pno, src_doc, model, base, regions):
             try:
                 return regions_from_json(reply.regions_json, kinds, no_icons), 0.0, reply.cost_equiv_usd
             except (KeyError, TypeError, ValueError) as e:
-                raise CardError(f"응답 오류: {e}") from e
+                raise CardError(f"응답 오류: {e}", equiv_usd=reply.cost_equiv_usd) from e
         return run_cc
     params = build_params(project, pno, src_doc, model, regions)
 
@@ -1352,7 +1393,7 @@ def _prepare_read(client, project, pno, src_doc, model, base, regions):
         try:
             return parse_response(msg, kinds, no_icons), c, 0.0
         except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:
-            raise CardError(f"응답 오류: {e}") from e
+            raise CardError(f"응답 오류: {e}", spent_usd=c) from e
     return run_api
 
 
@@ -1522,6 +1563,10 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
         pno, f, snap, names = item
         from app.workspace import EXTRACT_LOCK
 
+        # 쓴 비용부터 더한다 (답이 깨졌거나 그 사이 쪽이 지워졌어도 청구된다)
+        second, c, eq = got if exc is None else ({}, getattr(exc, "spent_usd", 0.0), getattr(exc, "equiv_usd", 0.0))
+        out.spent_usd += c
+        out.equiv_usd += eq
         # Claude가 읽는 동안 ② 원문 확인 등에서 같은 쪽을 고쳤을 수 있다: 잠근 뒤 다시 읽고, 처음 읽은 뒤 바뀌지 않은
         # 칸만 고친다 (처음 읽은 내용으로 통째로 덮어쓰면 그 사이 고친 칸이 사라진다)
         with EXTRACT_LOCK:
@@ -1531,15 +1576,13 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
                 return
             if isinstance(exc, CardError):
                 log.warning("%d쪽 다시 읽기 실패 (%s): %s", pno, ", ".join(names), exc)
-                rec["recheck"] = {"model": check_model, "error": str(exc), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+                rec["recheck"] = {"model": check_model, "error": str(exc), "cost_usd": round(c, 6),
+                                  "cost_equiv_usd": round(eq, 6), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
                 _set_pending(rec, [n for n in rec.get("recheck_pending") or [] if n not in names])
                 formats.write_page(f, rec, mkdir=False)
                 return
             if exc is not None:
                 raise exc
-            second, c, eq = got
-            out.spent_usd += c
-            out.equiv_usd += eq
             first_model = rec.get("model") or "1차"
             done = []
             for n in names:

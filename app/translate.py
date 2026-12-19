@@ -333,7 +333,7 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             try:
                 data2, api2, eq2 = ask(retry, extra=f"Previous attempt broke these required terms/icons: {notes}")
             except Exception as e:  # noqa: BLE001 - 첫 번역은 저장하고 나서 멈춘다
-                return entries, api, eq, e
+                return entries, api + getattr(e, "spent_usd", 0.0), eq + getattr(e, "equiv_usd", 0.0), e
             api, eq = api + api2, eq + eq2
             for it in data2.get("items", []):
                 # 답의 id가 숫자가 아니거나 범위 밖이면 그 답만 버린다 (예외로 멈추면 첫 번역까지 저장되지 않는다)
@@ -360,6 +360,8 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
         if isinstance(exc, CardError):  # 이 묶음만 실패: 다른 묶음은 계속
             failed.append(str(exc))
             res.failed += len(batch)
+            res.spent_usd += exc.spent_usd
+            res.equiv_usd += exc.equiv_usd
             log.warning("번역 묶음 실패 (%d칸): %s", len(batch), exc)
             return
         if exc is not None:

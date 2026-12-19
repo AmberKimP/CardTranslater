@@ -454,11 +454,15 @@ def _message(exc: BaseException) -> str:
 
 
 def out_of_credit(exc: BaseException) -> bool:
-    """API 크레딧·지출 한도 부족 (400·402·403으로 온다: 번호만으로는 요청이 잘못된 것과 가를 수 없다)."""
-    if getattr(exc, "status_code", None) not in (400, 402, 403):
+    """API 크레딧·지출 한도 부족. 402나 billing_error면 그것이고, 400·403은 번호만으로는 요청이 잘못된 것과 가를 수 없어
+    글을 본다."""
+    code = getattr(exc, "status_code", None)
+    if code == 402 or getattr(exc, "type", None) == "billing_error":
+        return True
+    if code not in (400, 403):
         return False
     msg = str(getattr(exc, "message", None) or _message(exc)).lower()
-    return any(w in msg for w in ("credit", "billing", "balance", "spend limit"))
+    return any(w in msg for w in ("credit", "billing", "balance", "spend limit", "usage limit"))
 
 
 def _is_stop(exc: BaseException) -> bool:
