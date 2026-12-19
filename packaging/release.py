@@ -114,6 +114,9 @@ def fill_changelog_date() -> str | None:
 
 
 def main(argv: list[str]) -> int:
+    # 출력을 파일로 돌리면 Windows 기본(cp949)이 되어 '—' 같은 글자에서 죽는다 (빌드는 끝났는데 종료 코드 1)
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     bad = checks()
     for b in bad:
         print("멈춤:", b)

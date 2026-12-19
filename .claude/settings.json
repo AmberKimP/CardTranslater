@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR/.venv/Scripts/python.exe\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/block_inline_edit.py\"",
+            "command": "py=\"$CLAUDE_PROJECT_DIR/.venv/Scripts/python.exe\"; [ -x \"$py\" ] || { py=python; \"$py\" -c 1 2>/dev/null || py=py; \"$py\" -c 1 2>/dev/null || { echo \"훅 block_inline_edit.py 건너뜀: 돌아가는 python 없음 (.venv·python·py 모두 실패)\" >&2; exit 1; }; }; \"$py\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/block_inline_edit.py\"",
             "timeout": 15
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$CLAUDE_PROJECT_DIR/.venv/Scripts/python.exe\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/check_python.py\"",
+            "command": "py=\"$CLAUDE_PROJECT_DIR/.venv/Scripts/python.exe\"; [ -x \"$py\" ] || { py=python; \"$py\" -c 1 2>/dev/null || py=py; \"$py\" -c 1 2>/dev/null || { echo \"훅 check_python.py 건너뜀: 돌아가는 python 없음 (.venv·python·py 모두 실패)\" >&2; exit 1; }; }; \"$py\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/check_python.py\"",
             "timeout": 30
           }
         ]
