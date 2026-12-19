@@ -43,21 +43,22 @@ def _event(pages: list, workers: int, per_page: dict[int, float], **more) -> Non
 def log_erase(name: str, page_metas: list[dict], wall: float, workers: int) -> None:
     """지우기 한 번: 쪽마다 주의할 점(그림 배경·찾은 글자가 적음·원문에 없어 남긴 조각 …)과 단계별 시간."""
     erase_t, verify_t = {}, {}
+    stages: dict[str, float] = {}  # 쪽 안의 단계별 시간 (모든 쪽의 합: 동시에 돌면 전체 시간보다 크다)
     lines = 0
     notes: dict[tuple[str, str], list] = {}  # (영역, 참고) -> [쪽 (방식)]: 같은 참고는 한 줄로 모은다
     for m in page_metas:
         p = m.get("source_page")
         t = m.get("timing") or {}
         erase_t[p], verify_t[p] = float(t.get("erase_s") or 0), float(t.get("verify_s") or 0)
+        for k, s in {**(t.get("stages_s") or {}), "verify": verify_t[p]}.items():
+            stages[k] = stages.get(k, 0.0) + float(s)
         for w in m.get("warnings") or []:
             if lines < MAX_LINES:
                 log.warning("[%s] %s쪽 지우기 경고: %s", name, p, w)
                 lines += 1
         for r in m.get("regions") or []:
             tmm = ((r.get("erase") or {}).get("text_mask")) or {}
-            bits = list((r.get("erase") or {}).get("flags") or [])
-            if tmm.get("few_text"):
-                bits.append("글자를 거의 못 찾음 (영역 위치 확인)")
+            bits = list((r.get("erase") or {}).get("flags") or [])  # ‘글자를 거의 못 찾음’도 여기에 있다
             bits += [n for n in tmm.get("notes") or [] if "지우지 않음" in n or "더 찾아" in n]
             used = tmm.get("used") or (r.get("erase") or {}).get("method") or ""
             for b in bits:
@@ -65,7 +66,8 @@ def log_erase(name: str, page_metas: list[dict], wall: float, workers: int) -> N
     for (region, note), pages in sorted(notes.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
         log.info("[%s] 지우기 참고 %s: %s — %d쪽: %s", name, region, note, len(pages), ", ".join(pages[:30]))
     _event(page_metas, workers, {p: erase_t[p] + verify_t[p] for p in erase_t},
-           warnings=sum(len(m.get("warnings") or []) for m in page_metas) or None)
+           warnings=sum(len(m.get("warnings") or []) for m in page_metas) or None,
+           stages_ms={k: round(s * 1000) for k, s in stages.items() if s} or None)
     parts = [f"쪽 {len(page_metas)}", f"동시 {workers}" if workers > 1 else "",
              f"지우기 {_sum(erase_t)}" if any(erase_t.values()) else "",
              f"확인·비교 이미지 {_sum(verify_t)}" if any(verify_t.values()) else "",

@@ -289,10 +289,11 @@ def reread_cells(cells: list[dict], *, model: str | None = None, engine: str | N
         if cancel:
             cancel.check()
         progress(_base.ProgressEvent("reread", i, len(cells), f"{c['page']}쪽 {c['region']} 다시 읽는 중"))
-        if model is None:
-            r = reread_region(c["file_dir"], c["page"], c["region"], engine=engine, client=client, double=True)
-        else:
-            r = reread_region(c["file_dir"], c["page"], c["region"], model=model, engine=engine, client=client)
+        with _base.cancelling(cancel):  # 취소하면 읽던 칸도 기다리지 않는다
+            if model is None:
+                r = reread_region(c["file_dir"], c["page"], c["region"], engine=engine, client=client, double=True)
+            else:
+                r = reread_region(c["file_dir"], c["page"], c["region"], model=model, engine=engine, client=client)
         out["spent_usd"] += r.spent_usd
         if r.state == "done":
             out["done"] += 1

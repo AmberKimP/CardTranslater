@@ -453,9 +453,18 @@ def _message(exc: BaseException) -> str:
         return "?"
 
 
+def out_of_credit(exc: BaseException) -> bool:
+    """API 크레딧·지출 한도 부족 (400·402·403으로 온다: 번호만으로는 요청이 잘못된 것과 가를 수 없다)."""
+    if getattr(exc, "status_code", None) not in (400, 402, 403):
+        return False
+    msg = str(getattr(exc, "message", None) or _message(exc)).lower()
+    return any(w in msg for w in ("credit", "billing", "balance", "spend limit"))
+
+
 def _is_stop(exc: BaseException) -> bool:
-    """고장이 아니라 사용 한도·과부하로 멈춘 것 (app.extract.Paused, API의 429·529)."""
-    return bool(getattr(exc, "expected_stop", False)) or getattr(exc, "status_code", None) in (429, 529)
+    """고장이 아니라 사용 한도·과부하·크레딧 부족으로 멈춘 것 (app.extract.Paused, API의 429·529)."""
+    return (bool(getattr(exc, "expected_stop", False)) or getattr(exc, "status_code", None) in (429, 529)
+            or out_of_credit(exc))
 
 
 def _error(rec: _Recorder, exc: BaseException, op: "Op | None") -> dict:
@@ -591,6 +600,9 @@ def _summary(res, hide: bool) -> dict:
                 out[f.name] = v
             elif isinstance(v, (list, dict, tuple, set)) and v:
                 out[f"n_{f.name}"] = len(v)
+        if isinstance(get("issue_kinds"), dict) and get("issue_kinds"):  # 확인 항목의 종류(코드가 정한 이름)별 개수
+            out["issue_kinds"] = get("issue_kinds")
+            out.pop("n_issue_kinds", None)
     files = get("files")
     if isinstance(files, list) and files and all(isinstance(x, dict) for x in files):
         counts: dict[str, int] = {}

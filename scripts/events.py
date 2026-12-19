@@ -207,7 +207,8 @@ def cmd_stops(runs, args, live):
         if e["outcome"] == "ok" and not failed:
             continue
         out.append({"ts": e["ts"], "run": r.id, "what": _label(e), "outcome": e["outcome"],
-                    **_keep(e, "job", "op", "project", "file", "state", "reason", "retry_after", "exit_code", "err"),
+                    **_keep(e, "job", "op", "project", "file", "state", "reason", "retry_after", "exit_code", "err",
+                            "n_issues", "issue_kinds", "n_blocking"),
                     **({"failed": failed} if failed else {}), **_keep(e, "failed_pages", "failed_why")})
     return sorted(out, key=lambda x: x["ts"], reverse=True)
 
@@ -250,8 +251,8 @@ def cmd_slow(runs, args, live):
                     spawn.append((a, a + x["end"]["first_ms"] / 1000))
             lock = [(x["mono"] - x["wait_ms"] / 1000, x["mono"]) for x in r.events
                     if x["ev"] == "lock.wait" and x.get("job") == oid]
-            steps = sorted(((_label(x["end"]), x["end"].get("file") or "", x["end"]["dur_ms"]) for x in inside
-                            if x.get("end", {}).get("ev") == "file.end"), key=lambda t: -t[2])[:5]
+            steps = sorted((x["end"] for x in inside if x.get("end", {}).get("ev") in ("file.end", "icons.end")),
+                           key=lambda s: -s["dur_ms"])[:5]
             waited = _union(ai + spawn + lock, lo, hi)
             dur = round((hi - lo) * 1000)
             out.append({"run": r.id, "job": oid, "what": _label(e), "start": (o.get("start") or {}).get("ts"),
@@ -260,7 +261,8 @@ def cmd_slow(runs, args, live):
                         "ai_wait_ms": _union(ai, lo, hi), "ai_requests": len(ai),
                         "pool_start_ms": _union(spawn, lo, hi), "lock_wait_ms": _union(lock, lo, hi),
                         "work_ms": dur - waited,
-                        "slowest_steps": [{"what": a, "file": b, "dur_ms": c} for a, b, c in steps]})
+                        "slowest_steps": [{"what": _label(s), "file": s.get("file") or "", "dur_ms": s["dur_ms"],
+                                           **_keep(s, "stages_ms")} for s in steps]})  # 쪽마다의 단계 시간을 더한 값
     return sorted(out, key=lambda x: -(x["dur_ms"] + x["queue_ms"]))
 
 
@@ -298,7 +300,7 @@ def cmd_files(runs, args, live):
         key = (e.get("project"), e.get("file"), e.get("step"))
         n[key] += 1
         last[key] = {"ts": e["ts"], "run": r.id, **_keep(e, "project", "file", "step", "outcome", "state", "reason"),
-                     "times": n[key], **_keep(e, "dur_ms", "pages", "workers", "slowest", "failed_pages", "failed_why",
+                     "times": n[key], **_keep(e, "dur_ms", "pages", "workers", "slowest", "stages_ms", "failed_pages", "failed_why",
                                               "warnings", "status", "problems", "err")}
     return sorted(last.values(), key=lambda x: (x["outcome"] == "ok" and not x.get("problems"), x["ts"]))
 

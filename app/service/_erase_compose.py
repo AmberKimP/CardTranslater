@@ -350,7 +350,8 @@ def _erase_chunk_pages(project, pages, run_dir, pdf_name, progress, cancel) -> t
         if whole:  # 결과 보기에서 알린다 (아이콘 문단만 남기려 했는데 칸 전체가 원본 그대로)
             r.meta["keep_fallback_regions"] = whole
         page_metas.append({
-            "timing": {"erase_s": round(time.monotonic() - t_page, 3)},
+            "timing": {"erase_s": round(time.monotonic() - t_page, 3),
+                       "stages_s": {k: round(v, 3) for k, v in r.stages_s.items()}},
             "schema": _base.SCHEMA,
             "source_pdf": str(src_path),
             "source_page": pno,

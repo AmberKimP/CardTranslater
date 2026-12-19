@@ -210,6 +210,86 @@ def test_reread_then_erase_sounds_only_at_the_very_end(qapp, tmp_path, monkeypat
     assert [(j.chime, j.since) for j in jobs] == ([] if job_chime is None else [(job_chime, 12.5)])
 
 
+def _reading(acts, monkeypatch, answer: int):
+    """② 원문 확인을 닫은 뒤 영역 하나를 아직 읽는 중. answer: 묻는 창에서 누를 단추. 돌려줌: (창, 물은 글, 연 ③)."""
+    from app.qt import steps
+
+    asked, opened = [], []
+    monkeypatch.setattr(service, "stale_erase_files", lambda dirs, cells=None: [])
+    monkeypatch.setattr(steps, "ask_choice", lambda _p, _t, text, *a, **k: (asked.append(text), answer)[1])
+    _FakeDlg.reading_after_exec = {("x",)}
+    acts._open_source_check(service.check_files(acts.pdir), None, "api", {"state": "ok"})
+    monkeypatch.setattr(acts, "_text_engine", lambda: opened.append(1))  # ③이 실제로 시작되는 첫 자리 (엔진 없음 → 멈춤)
+    return acts._sc_dlg, asked, opened
+
+
+def _finish_reading(qapp, dlg, ok=True):
+    dlg.reading, dlg.reread_since, dlg.reread_ok = set(), 1.0, ok
+    dlg.on_idle()
+    qapp.processEvents()
+
+
+def test_glossary_waits_for_background_reread_then_continues(qapp, tmp_path, monkeypatch, fake_window):
+    """다시 읽는 중에 ③: 곧 풀릴 영역을 문제로 묻지 않고, 몇 개를 읽는 중인지 알린 뒤 다 읽으면 이어서 한다."""
+    _info, _fd, acts = _acts(tmp_path, "wait")
+    dlg, asked, opened = _reading(acts, monkeypatch, 0)
+    acts.glossary()
+    assert len(asked) == 1 and "영역 1개" in asked[0] and opened == []
+    _finish_reading(qapp, dlg)
+    assert opened == [1] and len(asked) == 1 and acts.glossary_wait is None
+
+
+def test_glossary_continues_when_reading_ends_while_window_is_reopened(qapp, tmp_path, monkeypatch, fake_window):
+    """기다리는 중에 ②를 다시 열었고 그 사이 다 읽었으면, 창을 닫을 때 ③을 이어서 한다."""
+    _info, _fd, acts = _acts(tmp_path, "reopen")
+    _dlg, _asked, opened = _reading(acts, monkeypatch, 0)
+    acts.glossary()
+    _FakeDlg.reading_after_exec = set()
+    acts._open_source_check(service.check_files(acts.pdir), None, "api", {"state": "ok"})
+    qapp.processEvents()
+    assert opened == [1] and acts.glossary_wait is None
+
+
+def test_cancelled_erase_drops_the_waiting_glossary(qapp, tmp_path, monkeypatch, fake_window):
+    """다 읽은 뒤의 다시 지우기를 취소하면 기다리던 ③도 접고 알린다 (나중에 저절로 열리지 않게)."""
+    from app.qt import bg_erase
+
+    _info, _fd, acts = _acts(tmp_path, "erc")
+    jobs = []
+    dlg, _asked, opened = _reading(acts, monkeypatch, 0)
+    acts.glossary()
+    monkeypatch.setattr(service, "stale_erase_files", lambda dirs, cells=None: [Path(d) for d in dirs])
+    monkeypatch.setattr(bg_erase, "run_exclusive", lambda _p, _t, job, *a, **k: jobs.append(job))
+    _finish_reading(qapp, dlg)
+    assert len(jobs) == 1 and opened == []
+    jobs[0].signals.cancelled.emit()
+    assert acts.glossary_wait is None and "취소해" in acts.page.notice_label.text() and opened == []
+
+
+@pytest.mark.parametrize("answer, now", [(1, [1]), (2, []), (None, [])])
+def test_glossary_can_start_now_or_be_cancelled_while_rereading(qapp, tmp_path, monkeypatch, fake_window, answer, now):
+    _info, _fd, acts = _acts(tmp_path, "now")
+    dlg, _asked, opened = _reading(acts, monkeypatch, answer)
+    acts.glossary()
+    assert opened == now
+    _finish_reading(qapp, dlg)
+    assert opened == now  # 기다리겠다고 하지 않았으면 다 읽어도 저절로 열지 않는다
+
+
+def test_glossary_does_not_continue_when_reread_failed_or_project_changed(qapp, tmp_path, monkeypatch, fake_window):
+    _info, _fd, acts = _acts(tmp_path, "bad")
+    dlg, _asked, opened = _reading(acts, monkeypatch, 0)
+    acts.glossary()
+    _finish_reading(qapp, dlg, ok=False)
+    assert opened == [] and "다 읽지 못해" in acts.page.notice_label.text()
+    dlg, _asked, opened = _reading(acts, monkeypatch, 0)
+    acts.glossary()
+    info2, _fd2 = _project(tmp_path, "bad2", pages=1)
+    acts.page.project_dir = info2.dir
+    _finish_reading(qapp, dlg)
+    assert opened == []
+
+
 def test_erase_before_glossary_is_silent(qapp, tmp_path, monkeypatch):
     """‘닫고 ③ 용어집으로’: 지우기 뒤에 ③이 이어지므로 지우기는 소리 없이."""
     from app.qt import bg_erase

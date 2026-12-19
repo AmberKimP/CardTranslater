@@ -269,7 +269,7 @@ def find_icons(project_dir: Path | str, *, engine: str = "claude-code", client=N
     """원문의 아이콘(이름 없는 [[?]]와 이미 이름이 있는 [[이름]])을 모두 찾아 카드의 아이콘 하나 = 한 줄로 만든다.
     사전과 모양이 같은 [[?]]는 이름을 미리 채워 두기만 한다 (원문은 확정할 때 바꾼다). ‘아이콘_검증.xlsx’도 만든다.
     아이콘이 하나도 없으면 state="done"."""
-    from app import icons, workspace
+    from app import eventlog, icons, workspace
 
     info = workspace.load_project_info(project_dir)
     if not icons.token_count(info):
@@ -279,8 +279,12 @@ def find_icons(project_dir: Path | str, *, engine: str = "claude-code", client=N
     out = IconScanResult("done", auto=res.auto)
     if not res.occurrences:
         return out
-    note = suggest_missing_names(info, work, res, engine=engine, client=client) if suggest else ""
-    xlsx = icons.export_review(info, res, info.game_dir / "아이콘_검증.xlsx")  # 아이콘 검증은 게임 단위
+    note = ""
+    if suggest:
+        with eventlog.op("icons", step="suggest"):
+            note = suggest_missing_names(info, work, res, engine=engine, client=client)
+    with eventlog.op("icons", step="export"):
+        xlsx = icons.export_review(info, res, info.game_dir / "아이콘_검증.xlsx")  # 아이콘 검증은 게임 단위
     _translate_erase._retire_legacy(info, ["아이콘_검증.xlsx"])
     rows = [gi for gi in res.groups.values() if not (gi.get("auto") and gi.get("absorbed"))]
     return IconScanResult("icons_review", xlsx, res.auto, len(rows), len(res.occurrences),

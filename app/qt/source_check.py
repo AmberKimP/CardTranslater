@@ -1201,7 +1201,7 @@ class SourceCheckDialog(QDialog):
         worker.start(job)
 
     def cancel_reread(self) -> None:
-        """뒤에서 다시 읽기를 멈춘다 (앱을 닫을 때 ‘멈추고 닫기’). 줄에 선 것은 버리고, 읽는 중인 것은 다음 칸에서 멈춘다.
+        """뒤에서 다시 읽기를 멈춘다 (앱을 닫을 때 ‘멈추고 닫기’). 줄에 선 것은 버리고, 읽는 중인 것도 멈춘다.
         읽은 칸은 이미 저장돼 있고 남은 칸은 ‘확인 필요’로 남아 다시 읽을 수 있다."""
         for c in self._queue:
             self.reading.discard(_nk((c["file_dir"], c["page"], c["region"])))

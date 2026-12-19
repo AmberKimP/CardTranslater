@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import functools
 import datetime as _dt
 import re
 from pathlib import Path
@@ -368,12 +369,24 @@ class StepActions:
                 def nothing_left():
                     if ok and since is not None:
                         worker.chime_all_done(since, getattr(dlg, "_reread_job", None))
-                erase(chime=ok, since=since, on_none=nothing_left)
+
+                def resume():
+                    self._glossary_after_reread(ok)
+                if not erase(resume if self._glossary_waits(pdir) else None, chime=ok, since=since,
+                             on_none=nothing_left):
+                    resume()
             dlg.on_idle = idle
             if go_next:  # 다시 읽기는 뒤에서 계속: 지우기는 다 읽은 뒤에 하므로 ③을 먼저 연다
                 go_glossary()
-        elif not erase(go_next and go_glossary or None) and go_next:
-            go_glossary()  # 다시 지우는 일이 없었으면 바로 (있으면 그 작업이 끝난 뒤에 go_glossary가 불린다)
+            return
+        nxt = go_glossary if go_next else None
+        if self._glossary_waits(pdir):  # 기다리던 다시 읽기가 이 창이 열린 사이 끝났다 (그때는 on_idle이 없었다)
+            if go_next:
+                self.glossary_wait = None
+            else:
+                nxt = functools.partial(self._glossary_after_reread, getattr(dlg, "reread_ok", True))
+        if not erase(nxt) and nxt is not None:
+            nxt()  # 다시 지우는 일이 없었으면 바로 (있으면 그 작업이 끝난 뒤에 go_glossary가 불린다)
 
     @staticmethod
     def _changed_cells(files: list[dict]) -> list[dict]:
@@ -420,6 +433,12 @@ class StepActions:
             finally:
                 if after is not None:
                     after()
+
+        def cancelled():
+            if self.glossary_wait is not None:  # 기다리던 ③도 하지 않는다 (남겨 두면 다음 다시 읽기 뒤에 저절로 열린다)
+                self.glossary_wait = None
+                self._note("글자 다시 지우기를 취소해 ③ 용어집을 이어서 하지 않았습니다", "③ 용어집", self.glossary)
+        job.signals.cancelled.connect(cancelled)
         bg_erase.run_exclusive(self.page, f"원문이 바뀐 파일 {len(stale)}개 글자 다시 지우는 중", job, done, failed)
         return True
 
@@ -438,12 +457,62 @@ class StepActions:
     def glossary(self):
         """③ 용어집. 용어 후보가 없으면(추출 중이거나 아직 안 만듦) 만들고(끝나면 확정 창), 있으면 바로 확정 창.
         후보를 다시 만들려면 확정 창의 ‘용어 후보 다시 만들기…’."""
+        self.glossary_wait = None  # 사람이 직접 열었으면 더 기다리지 않는다
         if self.page.ov.get("status") == "extracting" or service.glossary_review_rows(self.pdir) is None:
             self.finish()
             return
         self.review_glossary()
 
+    glossary_wait: Path | None = None  # 다시 읽기가 끝나면 ③을 이어서 할 프로젝트
+
+    def _glossary_waits(self, pdir: Path) -> bool:
+        return self.glossary_wait is not None and Path(self.glossary_wait) == Path(pdir)
+
+    def _wait_for_reread(self) -> bool:
+        """② 원문 확인이 뒤에서 다시 읽는 중에 용어 후보를 만들려 함: 곧 풀릴 영역까지 ‘남은 항목’으로 묻지 않게, 다 읽은
+        뒤 이어서 할지 묻는다. 지금 만들지 않으면 True."""
+        self.glossary_wait = None
+        n = self.reread_count()
+        src = getattr(getattr(self, "_sc_dlg", None), "project_dir", None)
+        if not n or (src is not None and service.game_dir(src) != service.game_dir(self.pdir)):
+            return False  # 용어집은 게임 단위: 다른 게임을 읽는 중이면 상관없다
+        r = ask_choice(self.page, "원문을 다시 읽는 중", f"② 원문 확인에서 고친 영역 {n}개를 뒤에서 다시 읽는 중입니다.",
+                       [("다 읽으면 이어서", "accept"), ("지금 만들기", "destructive"), ("취소", "reject")], default=0,
+                       informative="지금 만들면 아직 읽지 않은 영역은 예전 원문으로 용어 후보를 만듭니다.")
+        if r == 1:
+            return False
+        if r == 0:
+            if not self.reread_count():  # 묻는 사이 다 읽었다
+                return False
+            self.glossary_wait = Path(self.pdir)
+            self._note(f"영역 {n}개를 다 읽으면 ③ 용어집을 이어서 합니다")
+        return True
+
+    def _glossary_after_reread(self, ok: bool) -> None:
+        """다시 읽기(와 이어진 다시 지우기)가 끝남: 기다리던 ③을 이어서 한다. 다 읽지 못했거나 다른 창이 열려 있으면
+        열지 않고 알림 줄에 단추로 남긴다."""
+        from PySide6.QtWidgets import QApplication
+
+        try:
+            if self.glossary_wait is None:
+                return
+            same = self._glossary_waits(self.pdir)
+            self.glossary_wait = None
+            if not same:
+                return
+            if not ok:
+                self._note("영역을 다 읽지 못해 ③ 용어집을 이어서 하지 않았습니다", "③ 용어집", self.glossary)
+            elif QApplication.activeModalWidget() is not None:
+                self._note("영역을 다 읽었습니다. ③ 용어집을 이어서 하세요", "③ 용어집", self.glossary)
+            else:
+                self._note("영역을 다 읽어 ③ 용어집을 이어서 합니다")
+                QTimer.singleShot(0, self.glossary)
+        except RuntimeError:  # 지워진 화면
+            return
+
     def finish(self, accept: bool = False):
+        if not accept and self._wait_for_reread():
+            return
         if not accept and self.page.ov.get("status") in ("glossary_confirmed", "translating", "translated"):
             ver = self.page.ov.get("glossary_version")
             r = ask_choice(self.page, "용어집 다시 만들기",

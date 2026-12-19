@@ -4,6 +4,8 @@ service는 이것을 다시 내보내기만 한다(`app.service.ProgressEvent` �
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import threading
 from dataclasses import dataclass
 from typing import Callable
@@ -41,6 +43,24 @@ class CancelToken:
     def check(self) -> None:
         if self._ev.is_set():
             raise Cancelled()
+
+
+_active: contextvars.ContextVar["CancelToken | None"] = contextvars.ContextVar("cardtranslater_cancel", default=None)
+
+
+@contextlib.contextmanager
+def cancelling(token: "CancelToken | None"):
+    """이 안에서 부르는 오래 걸리는 바깥 일(claude 실행)이 token을 보고 스스로 끝낸다 (active_cancel).
+    인자로 넘기지 않는 까닭: 요청까지 여러 층(추출·번역·용어)을 지나고, 테스트의 가짜 runner도 그대로 쓰게."""
+    old = _active.set(token)
+    try:
+        yield
+    finally:
+        _active.reset(old)
+
+
+def active_cancel() -> "CancelToken | None":
+    return _active.get()
 
 
 def noop(_: ProgressEvent) -> None:

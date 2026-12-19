@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox  # noqa: E4
 from app import applog, extract_cc, service  # noqa: E402
 from tests.test_applog import _read, logdir  # noqa: E402,F401  (고정 장치 재사용)
 
-_REAL_RUN = extract_cc._run_subprocess  # conftest가 막기 전의 진짜 함수 (subprocess.run은 가짜로 바꿔 쓴다)
+_REAL_RUN = extract_cc._run_subprocess  # conftest가 막기 전의 진짜 함수 (subprocess.Popen은 가짜로 바꿔 쓴다)
 
 
 @pytest.fixture(scope="module")
@@ -126,13 +126,18 @@ def test_show_error가_기록된다(qapp, logdir):
 def _fake_run(monkeypatch, rc=0, out="ok", err="", raise_=None):
     seen = {}
 
-    def run(args, **kw):
-        seen["args"], seen["kw"] = args, kw
-        if raise_:
-            raise raise_
-        return subprocess.CompletedProcess(args, rc, out, err)
+    class FakePopen:
+        returncode = rc
 
-    monkeypatch.setattr(subprocess, "run", run)
+        def __init__(self, args, stdin=None, **kw):
+            if raise_:
+                raise raise_
+            seen["input"] = stdin.read().decode("utf-8") if stdin else None
+
+        def communicate(self, timeout=None):
+            return out, err
+
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
     return seen
 
 
@@ -140,7 +145,7 @@ def test_claude_호출_성공이_기록되고_결과는_그대로(logdir, tmp_pa
     """긴 지시문은 줄여 기록하고, 반환값(코드·stdout·stderr)은 바뀌지 않는다."""
     seen = _fake_run(monkeypatch, out="결과")
     r = _REAL_RUN(["claude", "-p", "x" * 500], tmp_path, 5, "입력")
-    assert r == (0, "결과", "") and seen["kw"]["input"] == "입력"
+    assert r == (0, "결과", "") and seen["input"] == "입력"
     text = _read(logdir)
     assert "claude 실행: claude -p " in text and "(+340자)" in text and "x" * 200 not in text
     assert "claude 끝: 코드 0" in text and "stdout 끝" not in text

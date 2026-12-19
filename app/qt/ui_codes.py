@@ -37,6 +37,7 @@ WINDOW_CODES: dict[str, tuple[str, str]] = {
     "LicenseDialog": ("0K", "라이선스"),
     "CutPreviewDialog": ("0L", "자를 자리 미리 보기"),
     "TrashDialog": ("0M", "휴지통"),
+    "QProgressDialog": ("0Y", "진행 중"),
     "QMessageBox": ("0Z", "알림·질문"),
     "ExtractDialog": ("1A", "글자 추출"),
     "SourceCheckDialog": ("2A", "원문 확인"),
@@ -73,7 +74,7 @@ def owner_of(w: QWidget) -> QWidget | None:
     while p is not None:
         if code_of(p):
             return p
-        if p.isWindow():  # 번호 없는 창(입력 상자·진행 상자): 바깥 화면 번호를 쓰지 않는다
+        if p.isWindow():  # 번호 없는 창(입력 상자): 바깥 화면 번호를 쓰지 않는다
             return None
         p = p.parentWidget()
     return None

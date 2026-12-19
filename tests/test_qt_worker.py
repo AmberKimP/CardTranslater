@@ -200,7 +200,7 @@ def test_run_with_dialog_done_updates_progress_and_calls_on_done(qapp, times, mo
     job = worker.Job(fn)
     assert worker.run_with_dialog(None, "지우는 중", job, got.append) is job
     dlg = made[0]
-    assert dlg.windowTitle() == "지우는 중" and dlg.isVisible()
+    assert dlg.windowTitle().removeprefix("[0Y] ") == "지우는 중" and dlg.isVisible()
     job.run()
     assert seen == [(4, 1, "1쪽")] and got == ["결과"] and not dlg.isVisible()
 

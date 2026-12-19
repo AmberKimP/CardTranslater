@@ -29,6 +29,7 @@ from pathlib import Path
 
 from app import eventlog, formats
 from app.jsonio import write_json
+from app.progress import Cancelled, active_cancel
 from app.regions import text_only
 
 log = logging.getLogger("cardtranslater.extract")
@@ -613,6 +614,9 @@ def send_message(client, params: dict, fallback: bool = False):
         if usage is not None and eventlog.enabled():
             op.add(**eventlog.token_counts(usage), cost_usd=round(cost_usd(usage, params.get("model", MODEL)), 6))
         op.add(stop_reason=getattr(msg, "stop_reason", None))
+        cancel = active_cancel()
+        if cancel and cancel.cancelled:
+            op.add(cancel_requested=True)  # 기다리는 사이 취소함: 요청은 잘 끝났고, 답은 대개 버려진다
         return msg
 
 
@@ -636,8 +640,7 @@ def classify_error(e: Exception) -> Paused | None:
     if isinstance(e, anthropic.AuthenticationError):
         raise e  # 키 문제: 기다려도 안 풀린다
     if isinstance(e, (anthropic.BadRequestError, anthropic.PermissionDeniedError)):
-        msg = str(getattr(e, "message", e)).lower()
-        if "credit" in msg or "billing" in msg or "balance" in msg or "spend limit" in msg:
+        if eventlog.out_of_credit(e):
             return Paused("API 크레딧·사용 한도 부족 (충전하거나 한도를 올린 뒤 다시 실행)")
         return None  # 이 카드의 요청 문제: 그 카드만 실패로 표시하고 계속
     raise e
@@ -664,9 +667,18 @@ def _pipelined(todo: list, prepare, finish, workers: int, cancel=None, before=No
     - before(i, item)는 보내기 전에 부른다 (예산 확인·진행 표시). 예외를 던지면 새로 보내지 않는다.
     - 작업 함수의 예외는 finish에 넘긴다. finish가 예외를 던지면(Paused 등) 새로 보내지 않고, 이미 보낸 요청은
       끝까지 받아 저장한 뒤(돈을 낸 결과를 버리지 않게) 처음 예외를 던진다.
-    - cancel.check()가 던지면 기다리지 않고 바로 던진다 (보낸 요청의 결과는 버린다).
+    - cancel.check()가 던지면 기다리지 않고 바로 던진다 (보낸 요청의 결과는 버린다. claude 프로세스는 스스로
+      취소를 보고 끝난다: app.progress.cancelling).
     """
     from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+
+    from app.progress import cancelling
+
+    def cancellable(job):
+        def run():
+            with cancelling(cancel):
+                return job()
+        return run
 
     workers = max(1, workers)
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="extract")
@@ -702,7 +714,7 @@ def _pipelined(todo: list, prepare, finish, workers: int, cancel=None, before=No
                     stop = e
                     break
                 if job is not None:
-                    running[pool.submit(eventlog.bind(job))] = item  # 요청에도 같은 작업 id가 붙게
+                    running[pool.submit(eventlog.bind(cancellable(job)))] = item  # 요청에도 같은 작업 id가 붙게
             if not running:
                 break
             finished, _ = wait(list(running), timeout=0.2, return_when=FIRST_COMPLETED)
@@ -850,6 +862,10 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
     except Paused as p:
         st.reason, st.retry_after = p.reason, _iso_after(p.retry_after_s)
         return result("paused")
+    except Cancelled:  # 고장이 아니다: 읽은 카드는 저장했고 다시 실행하면 남은 카드부터
+        st.status, st.reason = "paused", "취소함"
+        st.save(spath)
+        raise
     except Exception as e:  # noqa: BLE001
         from app.extract_cc import NotAvailable
 

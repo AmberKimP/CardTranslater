@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
+from app.applog import Laps
 from app.colors import hex_to_rgb01  # noqa: F401 - 예전처럼 app.erase.hex_to_rgb01로도 쓴다
 from app.regions import (
     Box,
@@ -331,6 +332,7 @@ class PageErase:
     region_px: dict  # 영역 이름 -> 작업 bbox (px, 정수)
     warnings: list[str]
     cleaned: np.ndarray | None = None  # 패치를 반영한 배경 이미지 (확인용, PDF에는 패치만 들어감)
+    stages_s: dict = field(default_factory=dict)  # 단계별 시간 (로그용. 벡터 쪽은 비어 있다)
 
 
 def patch_rect_pt(box_px: tuple[int, int, int, int], bg: BackgroundImage) -> Box:
@@ -650,6 +652,7 @@ def erase_page(page, template: RegionTemplate, sample: dict | None = None, seed:
     icon_boxes: ② 원문 확인에서 사람이 확정한 아이콘 자리 {영역 이름: [(이름, 같은 이름의 몇째, 원본 쪽 pt 상자)]}.
     찾기 결과보다 먼저 쓴다 (찾기가 그 아이콘을 못 찾아 지우지 않고 남기던 것: 4·6쪽 human, 8쪽 house)."""
     warnings: list[str] = []
+    laps = Laps()
     doc = page.parent
     prect: Box = tuple(page.rect)
     bg = find_background_image_or_none(page)
@@ -671,14 +674,17 @@ def erase_page(page, template: RegionTemplate, sample: dict | None = None, seed:
         }
         return PageErase(meta, before, None, (0, 0, 0, 0), {}, warnings, None)
 
+    laps.lap("render")
     protect_pt = [ratio_to_pt(p.rect, prect) for p in template.protect]
     ctx = _PageCtx(page, template, bg, raw, before, size, prect, protect_pt, warnings)
     # ---- 1. 영역마다 지울 글자·라벨·작업 범위 모으기
     _erase_collect_regions(ctx, sample, modes)
     # ---- 2. 레드랙션 (텍스트만)
     removed_inline = _erase_redact(ctx)
+    laps.lap("collect")
     # ---- 3. 이미지 정리
     cs = _erase_clean_image(ctx, params, seed, keep_lines)
+    laps.lap("clean")
     # ---- 3b. 글자 모양만 지우기 (그림 카드): 글자 픽셀만 찾아 그 자리만 채운다 (app.erase_text)
     text_mask_meta: dict[str, dict] = {}
     layout_meta: dict[str, dict] = {}
@@ -687,12 +693,14 @@ def erase_page(page, template: RegionTemplate, sample: dict | None = None, seed:
         _cancel_point()
         _erase_text_region(ctx, cs, name, mode, regs_by_name, seed, sources, icon_templates, keep_lines,
                            icon_boxes, text_mask_meta, layout_meta)
+    laps.lap("text")
     # ---- 4. 패치 덮기
     patches = _erase_place_patches(ctx, cs, params)
     # ---- 5. 라벨 다시 그리기
     _erase_redraw_labels(ctx)
     # ---- 영역별 통계
     _erase_region_stats(ctx, cs, removed_inline, text_mask_meta, layout_meta)
+    laps.lap("patch")
 
     res, crop = cs.res, cs.crop
     meta = {
@@ -713,7 +721,7 @@ def erase_page(page, template: RegionTemplate, sample: dict | None = None, seed:
         "regions": ctx.region_metas,
         "warnings": warnings,
     }
-    return PageErase(meta, before, res, crop, cs.work_px, warnings, cs.new_img)
+    return PageErase(meta, before, res, crop, cs.work_px, warnings, cs.new_img, laps.s)
 
 
 def _erase_collect_regions(ctx: _PageCtx, sample: dict | None, modes: dict | None) -> None:

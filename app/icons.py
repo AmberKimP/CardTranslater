@@ -30,7 +30,8 @@ from pathlib import Path
 
 import numpy as np
 
-from app import formats
+from app import eventlog, formats
+from app.applog import Laps
 from app.jsonio import write_json
 from app import workspace
 from app.regions import text_only
@@ -1672,6 +1673,8 @@ class PictureCells:
         return mode == "auto" and self._used(page, region) == "picture"
 
 
+@eventlog.traced("icons", lambda info, work, only=None: {
+    "step": "scan", **({"cells": len(only)} if only else {})})
 def scan(info, work: Path, only: set | None = None) -> ScanResult:
     """원문의 아이콘 토큰을 모두 찾아 자리마다 위치·그림을 만든다 (카드의 아이콘 하나 = 한 줄).
     [[?]]는 사전과 모양이 같으면 그 이름을 줄에 미리 채워 두기만 하고 원문은 바꾸지 않는다 (사람이 확정할 때 바꾼다).
@@ -1683,12 +1686,14 @@ def scan(info, work: Path, only: set | None = None) -> ScanResult:
     from app.project import load_project
     from app.workspace import data_root, game_file_dirs, game_file_key, included_pages
 
+    laps = Laps()
     root = data_root(info)
     work = Path(work)
     if work.exists():
         shutil.rmtree(work)
     (work / "crops").mkdir(parents=True)
     known = _known_shapes(info)
+    laps.lap("dictionary")
     res = ScanResult()
     n = 0
     for fd in game_file_dirs(info):
@@ -1710,7 +1715,9 @@ def scan(info, work: Path, only: set | None = None) -> ScanResult:
                     continue
                 if text_only(reg):  # ‘글자만’ 영역: 아이콘을 찾지 않는다 (예전에 읽은 [[?]]가 남아 있어도)
                     continue
+                laps.lap("load")
                 img = region_image(doc[pno - 1], reg)
+                laps.lap("render")
                 tokens = list(TOKEN_RE.finditer(text))
                 ph = [i for i, t in enumerate(tokens) if t.group(1) == "?"]
                 # 글자 없이 붙은 [[?]] 덩어리 (줄이 바뀌어도 하나): 같은 자리로 잡혀도 서로 겹친다고 보지 않는다
@@ -1718,6 +1725,7 @@ def scan(info, work: Path, only: set | None = None) -> ScanResult:
                 # 같은 줄에 붙은 [[?]]만 세트 후보 (위아래로 이어진 것은 사람이 카드 보기에서 묶을 때만)
                 run_of = {k: ri for ri, run in enumerate(_place.placeholder_runs(text, same_line=True)) for k in run}
                 located = [locate(img, text, ti) for ti in ph]
+                laps.lap("locate")
                 clash = _place.shared_boxes([b for b, _w in located], [adj_of.get(k) for k in range(len(ph))])
                 set_host: dict[tuple, Occurrence] = {}  # (덩어리, 찾은 자리) -> 그 자리를 처음 찾은 아이콘
                 host_k: dict[tuple, int] = {}  # 그 아이콘의 [[?]] 순번 (같은 줄인지 볼 때)
@@ -1787,6 +1795,7 @@ def scan(info, work: Path, only: set | None = None) -> ScanResult:
                     if oc.match:
                         oc.match, oc.hint = "", oc.match
                 # 이미 이름이 있는 아이콘 [[이름]]: 그 자리도 한 줄로 보여 고칠 수 있게 (그대로 두면 원문은 바뀌지 않는다)
+                laps.lap("match")
                 for ti, t in enumerate(tokens):
                     if t.group(1) == "?":
                         continue
@@ -1824,10 +1833,14 @@ def scan(info, work: Path, only: set | None = None) -> ScanResult:
                 _drop_shared_named(left)
                 left.sort(key=lambda o: o.ti)  # 원문 순서 (읽는 순서)
                 res.occurrences.extend(left)
+                laps.lap("named")
         finally:
             doc.close()
+    laps.lap("load")
     _group(res)
     save_scan(work, res)
+    laps.lap("group")
+    eventlog.add(stages_ms=laps.ms())
     return res
 
 

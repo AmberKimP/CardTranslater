@@ -50,8 +50,19 @@ def test_window_classes_in_table_exist():
     for m in pkgutil.iter_modules(pkg.__path__):
         mod = importlib.import_module(f"app.qt.{m.name}")
         names |= {n for n, o in inspect.getmembers(mod, inspect.isclass) if o.__module__ == mod.__name__}
-    missing = set(WINDOW_CODES) - names - {"QMessageBox"}
+    missing = set(WINDOW_CODES) - names - {"QMessageBox", "QProgressDialog"}  # Qt 것
     assert not missing
+
+
+def test_progress_window_cancel_button_has_a_code(ui):
+    """진행 창의 취소 단추가 클릭 기록에 ‘??-00’으로 남지 않는다."""
+    from PySide6.QtWidgets import QProgressDialog, QPushButton
+
+    from app.qt.ui_codes import button_code
+
+    d = QProgressDialog("하는 중", "취소", 0, 0)
+    assert button_code(d.findChild(QPushButton)) == "0Y-01"
+    d.close()
 
 
 def test_title_gets_code_and_keeps_it_after_retitle(ui):

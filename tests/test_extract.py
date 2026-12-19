@@ -249,6 +249,7 @@ def test_claude_code_engine_reads_with_crops_and_schema(tmp_path):
     assert args[:2] == ["claude", "-p"] and "--bare" not in args
     assert args[args.index("--model") + 1] == "sonnet"
     assert all(json.loads(a[a.index("--settings") + 1]) == {"disableAllHooks": True} for a, _ in run.calls)
+    assert all("--strict-mcp-config" in a for a, _ in run.calls)  # 사용자의 MCP 커넥터를 싣지 않는다 (입력의 94%였다)
     assert args[args.index("--tools") + 1] == "Read"
     assert json.loads(args[args.index("--json-schema") + 1])["required"] == ["regions"]
     assert (cwd / "region01.png").exists()  # 영역 이미지를 파일로 만들어 읽게 한다
@@ -469,6 +470,8 @@ def test_concurrent_cancel_stops_without_waiting(tmp_path, monkeypatch):
         service.extract(proj, client=SlowClient(delay=1.0), model="opus", engine="api", mode="opus",
                         progress=progress, cancel=tok)
     assert _t.perf_counter() - t0 < 0.9  # 보낸 요청(1초)을 기다리지 않는다
+    st = json.loads((extract_dir(proj) / "state.json").read_text(encoding="utf-8"))
+    assert st["status"] == "paused" and st["reason"] == "취소함"  # 고장(‘예상하지 못한 오류’)이 아니다
 
 
 def test_claude_code_engine_reads_two_cards_at_once(tmp_path, monkeypatch):

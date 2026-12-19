@@ -21,6 +21,7 @@ class GlossaryReviewResult:
     new_terms: int = 0
     confirmed_terms: int = 0
     issues: list[str] = field(default_factory=list)
+    issue_kinds: dict[str, int] = field(default_factory=dict)  # 종류 -> 파일·칸 수 (이벤트 로그용: issues에는 파일 이름이 있다)
     reason: str = ""
     retry_after: str | None = None
     equiv_usd: float = 0.0
@@ -42,20 +43,28 @@ def finish_extraction(project_dir: Path | str, *, accept_issues: bool = False, e
     status = glossary.extraction_status(info, game=True)  # 용어집 검증은 게임 단위 (모든 프로젝트)
     if not status:
         return GlossaryReviewResult("blocked", reason="프로젝트에 파일이 없습니다 (add-files로 넣으세요)")
-    issues = []
+    issues: list[str] = []
+    kinds: dict[str, int] = {}
+
+    def issue(kind: str, n: int, text: str) -> None:
+        issues.append(text)
+        kinds[kind] = kinds.get(kind, 0) + n
     for s in status:
         if not s["has_regions"]:
-            issues.append(f"영역 템플릿이 없어 추출하지 못함: {s['file']}")
+            issue("files_without_regions", 1, f"영역 템플릿이 없어 추출하지 못함: {s['file']}")
         elif s["extracted"] < s["pages"] - len(s["failed"]):
-            issues.append(f"일부만 읽음: {s['file']} ({s['pages']}장 중 {s['extracted']}장)")
+            issue("files_partly_read", 1, f"일부만 읽음: {s['file']} ({s['pages']}장 중 {s['extracted']}장)")
         if s["failed"]:
-            issues.append(f"실패한 카드 (용어 후보에서 빠짐): {s['file']} {len(s['failed'])}장")
+            issue("cards_failed", len(s["failed"]),
+                  f"실패한 카드 (용어 후보에서 빠짐): {s['file']} {len(s['failed'])}장")
         if s.get("icon_changed"):
-            issues.append(f"아이콘이 바뀐 칸 (② 원문 확인 필요): {s['file']} {s['icon_changed']}칸")
+            issue("cells_icon_changed", s["icon_changed"],
+                  f"아이콘이 바뀐 칸 (② 원문 확인 필요): {s['file']} {s['icon_changed']}칸")
         if s["no_verdict"]:
-            issues.append(f"‘결론 못 냄’ 칸 (원문이 틀렸을 수 있음): {s['file']} {s['no_verdict']}칸")
+            issue("cells_no_verdict", s["no_verdict"],
+                  f"‘결론 못 냄’ 칸 (원문이 틀렸을 수 있음): {s['file']} {s['no_verdict']}칸")
     if issues and not accept_issues:
-        return GlossaryReviewResult("needs_confirmation", issues=issues)
+        return GlossaryReviewResult("needs_confirmation", issues=issues, issue_kinds=kinds)
     # 이름 없는 아이콘이 남아 있으면 용어집으로 넘어가지 않는다 (PRD 2장 3단계 뒤 안전장치).
     # 이름이 모두 정해졌으면 찾지 않는다 (찾기는 확정된 아이콘도 표에 보이므로 늘 ‘정할 것 있음’이 된다)
     from app import icons as _icons

@@ -1457,7 +1457,7 @@ class MainWindow(QMainWindow):
                 r = ask_choice(self, "작업이 아직 돌고 있습니다", " · ".join(lines) + "이(가) 있습니다.",
                                [("기다리기", "accept"), ("멈추고 닫기", "destructive"), ("취소", "reject")], default=0,
                                informative="기다리면 끝나는 대로 닫습니다 (그동안 다른 일은 할 수 없습니다). 멈추고 닫으면 "
-                                           "지금 읽는 칸은 끝까지 읽고 멈춥니다. 남은 칸은 목록에 ‘볼 것’으로 남고, "
+                                           "하던 일을 바로 멈춥니다. 아직 못 읽은 칸은 목록에 ‘볼 것’으로 남고, "
                                            "지우던 파일은 다음에 다시 지웁니다.")
             else:
                 r = ask_choice(self, "예약이 있습니다", " · ".join(lines) + " — 닫으면 예약이 사라집니다.",
@@ -1491,7 +1491,7 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QProgressDialog
 
         self.project.steps.cancel_reread()
-        box = QProgressDialog("멈추는 중… 지금 읽는 칸은 끝까지 읽고 멈춥니다", None, 0, 0, self)
+        box = QProgressDialog("하던 일을 멈추는 중… (몇 초)", None, 0, 0, self)
         box.setWindowTitle("닫는 중")
         box.setWindowModality(Qt.WindowModality.WindowModal)
         box.setMinimumDuration(0)

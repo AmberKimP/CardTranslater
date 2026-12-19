@@ -74,6 +74,22 @@ def _fmt_ctx(ctx: dict) -> str:
     return ", ".join(f"{k}={v}" for k, v in ctx.items())
 
 
+class Laps:
+    """한 줄로 이어지는 일의 단계별 시간(초): lap(이름)을 부르면 바로 앞 lap부터 지금까지를 그 이름에 더한다."""
+
+    def __init__(self):
+        self.s: dict[str, float] = {}
+        self._t = time.monotonic()
+
+    def lap(self, name: str) -> None:
+        now = time.monotonic()
+        self.s[name] = self.s.get(name, 0.0) + now - self._t
+        self._t = now
+
+    def ms(self) -> dict[str, int]:
+        return {k: round(v * 1000) for k, v in self.s.items()}
+
+
 class Timings:
     """작업 하나 안의 단계별 시간. part()/add()는 여러 스레드에서 불러도 된다.
     단계 시간을 더한 값은 동시에 한 일(동시 요청 등) 때문에 전체 시간보다 클 수 있다."""

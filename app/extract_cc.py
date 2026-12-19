@@ -11,9 +11,11 @@ Read 도구로 읽게 한 뒤 결과를 JSON 스키마(--json-schema)로 받는�
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,12 +23,17 @@ from pathlib import Path
 from app import eventlog
 from app.claude_setup import find_claude
 from app.extract import SYSTEM_PROMPT, Paused, ocr_excludes, region_crop_png
+from app.progress import Cancelled, active_cancel
 
 CC_MODEL_ALIAS = {"claude-opus-5-5": "opus", "claude-sonnet-5-5": "sonnet", "claude-haiku-5-5": "haiku"}
 CALL_TIMEOUT_S = 600
+CANCEL_POLL_S = 0.2
 # 사용자가 자기 Claude Code에 걸어 둔 훅(플러그인 포함)은 돌리지 않는다: ‘끝나면 소리’ 같은 Stop 훅이 카드 한 장마다 울렸다.
 # 로그인 등 다른 설정은 그대로 쓴다 (--bare·--setting-sources로 설정을 통째로 빼지 않는다).
 NO_HOOKS = ("--settings", json.dumps({"disableAllHooks": True}))
+# 사용자가 이어 둔 MCP 서버(claude.ai 커넥터 포함)도 싣지 않는다: 쓰지 않는 도구 설명이 요청마다 입력으로 들어갔다
+# (같은 그림 한 장 읽기: 입력 합계 99,422 → 5,775토큰. --disable-slash-commands는 줄지 않아 넣지 않았다)
+NO_MCP = ("--strict-mcp-config",)
 CC_SYSTEM_PROMPT = SYSTEM_PROMPT + """
 
 The region images are PNG files in the current directory. Use the Read tool to open every listed file
@@ -49,8 +56,49 @@ class CCReply:
     usage: dict
 
 
+def _kill_tree(p: subprocess.Popen) -> None:
+    """이 프로세스와 그것이 띄운 것만 끝낸다 (claude.cmd면 진짜 일은 자식 node가 한다: 부모만 끝내면 계속 돈다)."""
+    import psutil
+
+    try:
+        kids = psutil.Process(p.pid).children(recursive=True)
+    except psutil.Error:
+        kids = []
+    p.kill()
+    for c in kids:
+        try:
+            c.kill()
+        except psutil.Error:  # 이미 끝남
+            pass
+
+
+def _communicate(p: subprocess.Popen, args: list[str], timeout: float) -> tuple[str, str]:
+    """끝날 때까지 기다려 (stdout, stderr). 화면에서 취소하면 Cancelled, 너무 오래 걸리면 TimeoutExpired —
+    어느 쪽이든 프로세스를 끝내고 나서 던진다."""
+    cancel = active_cancel()
+    end = time.monotonic() + timeout
+    try:
+        while True:
+            left = end - time.monotonic()
+            try:
+                return p.communicate(timeout=max(0.0, min(left, CANCEL_POLL_S) if cancel else left))
+            except subprocess.TimeoutExpired:
+                if cancel:
+                    cancel.check()
+                if time.monotonic() >= end:
+                    raise subprocess.TimeoutExpired(args, timeout) from None
+    except BaseException:
+        _kill_tree(p)
+        try:
+            p.communicate(timeout=5)  # 파이프를 닫고 프로세스를 거둔다
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass  # 막 새로 생긴 자식이 파이프를 쥐고 있음: 더 기다리지 않는다
+        raise
+
+
 def _run_subprocess(args: list[str], cwd: Path, timeout: float, input_text: str | None = None) -> tuple[int, str, str]:
-    """input_text: 긴 지시문은 명령줄 대신 표준 입력으로 (Windows 명령줄 길이 제한 ≈ 32K자)."""
+    """input_text: 긴 지시문은 명령줄 대신 표준 입력으로 (Windows 명령줄 길이 제한 ≈ 32K자).
+    app.progress.cancelling 안에서 불렀으면 취소할 때 프로세스를 끝내고 Cancelled를 던진다."""
     import logging
 
     from app.applog import shorten
@@ -59,17 +107,29 @@ def _run_subprocess(args: list[str], cwd: Path, timeout: float, input_text: str 
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # 창 프로그램(exe)에서 콘솔 창이 깜빡이지 않게
     t0 = time.monotonic()
     lg.info("claude 실행: %s (입력 %d자)", shorten(args), len(input_text or ""))
+    cancel = active_cancel()
+    if cancel:
+        cancel.check()  # 취소한 뒤에는 새로 띄우지 않는다 (번역의 다시 묻기 등)
     try:
-        p = subprocess.run(args, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, input=input_text, creationflags=flags)
+        # 입력은 파이프가 아니라 임시 파일로: 상대가 읽지 않으면 파이프에 쓰다 멈춰 취소도 제한 시간도 듣지 않는다
+        with tempfile.TemporaryFile() if input_text is not None else contextlib.nullcontext() as stdin:
+            if stdin is not None:
+                stdin.write(input_text.encode("utf-8", "replace"))
+                stdin.seek(0)
+            p = subprocess.Popen(args, cwd=str(cwd), stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 text=True, encoding="utf-8", errors="replace", creationflags=flags)
+            out, err = _communicate(p, args, timeout)
+    except Cancelled:
+        lg.info("claude 취소: 프로세스를 끝냄 (%.1f초)", time.monotonic() - t0)
+        raise
     except Exception:
         lg.exception("claude 실행 실패 (%.1f초)", time.monotonic() - t0)
         raise
     ok = p.returncode == 0
     lg.log(logging.INFO if ok else logging.WARNING, "claude 끝: 코드 %s, %.1f초, 출력 %d자%s", p.returncode,
-           time.monotonic() - t0, len(p.stdout or ""),
-           "" if ok else f"\n  stdout 끝: {(p.stdout or '')[-1500:]}\n  stderr 끝: {(p.stderr or '')[-1500:]}")
-    return p.returncode, p.stdout, p.stderr
+           time.monotonic() - t0, len(out or ""),
+           "" if ok else f"\n  stdout 끝: {(out or '')[-1500:]}\n  stderr 끝: {(err or '')[-1500:]}")
+    return p.returncode, out, err
 
 
 class ClaudeCodeClient:
@@ -112,7 +172,7 @@ class ClaudeCodeClient:
                 "--system-prompt", CC_SYSTEM_PROMPT,
                 "--tools", "Read", "--allowedTools", "Read",
                 "--permission-prompts", "none",
-                "--no-session-persistence", *NO_HOOKS]
+                "--no-session-persistence", *NO_HOOKS, *NO_MCP]
         return args, crop_dir, model
 
     def run_card(self, prepared: tuple) -> CCReply:
@@ -157,7 +217,7 @@ class ClaudeCodeClient:
                 "--system-prompt", system,
                 "--tools", tools, *(["--allowedTools", "Read"] if tools else []),
                 "--permission-prompts", "none",
-                "--no-session-persistence", *NO_HOOKS]
+                "--no-session-persistence", *NO_HOOKS, *NO_MCP]
         return self._request(args, work_dir, model, input_text=prompt)
 
 

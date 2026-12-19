@@ -120,6 +120,44 @@ def test_result_states_decide_outcome(events):
     assert ends[1]["reason"] == "사용 한도" and ends[2]["reason"] == "해시"
 
 
+def test_credit_shortage_is_a_stop_not_an_error(events):
+    """크레딧 부족은 작업과 AI 요청이 같은 결과(stopped)로 남는다. 요청이 잘못된 400은 그대로 오류."""
+    class Api(Exception):
+        status_code = 400
+
+    for msg in ("Your credit balance is too low to access the Anthropic API", "max_tokens: too large"):
+        with pytest.raises(Api), eventlog.op("ai"):
+            raise Api(msg)
+    assert [e["outcome"] for e in events("ai.end")] == ["stopped", "error"]
+
+
+def test_confirmation_reasons_are_counted_by_kind(events, capsys):
+    """확인이 필요해 멈춘 까닭: 종류별 개수만 (파일 이름이 든 issues 글은 남기지 않는다)."""
+    from app.service import GlossaryReviewResult
+
+    with eventlog.job("finish_extraction", "gui") as o:
+        o.result(GlossaryReviewResult("needs_confirmation", issues=["일부만 읽음: 비밀 파일"],
+                                      issue_kinds={"files_partly_read": 1}))
+    got = ask(capsys, "stops")["items"][0]
+    assert got["n_issues"] == 1 and got["issue_kinds"] == {"files_partly_read": 1}
+    assert "비밀 파일" not in json.dumps(events(), ensure_ascii=False)
+
+
+def test_erase_stage_times_reach_the_file_event(events, caplog):
+    """쪽 안의 단계별 시간을 모아 파일 단계에 남기고, ‘글자를 거의 못 찾음’은 한 번만 적는다."""
+    import logging
+
+    from app import runlog
+
+    flag = "글자를 거의 못 찾음: 영역 위치 확인"
+    metas = [{"source_page": p, "timing": {"erase_s": 2.0, "verify_s": 0.5, "stages_s": {"render": 0.5, "text": 1.5}},
+              "regions": [{"name": "본문", "erase": {"flags": [flag], "text_mask": {"few_text": True}}}]} for p in (1, 2)]
+    with caplog.at_level(logging.INFO, logger="cardtranslater.run"), eventlog.op("file", step="erase"):
+        runlog.log_erase("p", metas, 3.0, 1)
+    assert events("file.end")[0]["stages_ms"] == {"render": 1000, "text": 3000, "verify": 1000}
+    assert sum("거의 못 찾음" in r.getMessage() for r in caplog.records) == 1
+
+
 def test_progress_keeps_every_page_but_not_every_tick(events):
     with eventlog.job("j", "cli"):
         for page in (1, 1, 2, None, None, None):

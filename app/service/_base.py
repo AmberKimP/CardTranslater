@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from app.progress import Cancelled, CancelToken, ProgressEvent, ProgressFn  # noqa: F401
+from app.progress import Cancelled, CancelToken, ProgressEvent, ProgressFn, cancelling  # noqa: F401
 from app.progress import noop as _noop  # noqa: F401
 
 SCHEMA = "cardtranslater.erase-page/2"  # 2: 원본 이미지 유지 + patches
