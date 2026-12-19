@@ -25,6 +25,18 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+def _keep_look(app):
+    """main()이 앱 전체의 글꼴·스타일·색을 바꾸므로 다른 화면 테스트에 남지 않게 되돌리는 함수를 준다."""
+    font, style, sheet, pal = app.font(), app.style().name(), app.styleSheet(), app.palette()
+
+    def back():
+        app.setStyleSheet(sheet)
+        app.setStyle(style)
+        app.setPalette(pal)
+        app.setFont(font)
+    return back
+
+
 @pytest.fixture(autouse=True)
 def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("CARDTRANSLATER_SETTINGS", str(tmp_path / "settings.json"))
@@ -39,11 +51,11 @@ def test_selftest와_테스트는_로그를_열지_않는다(qapp, tmp_path):
     from app.qt import main as qmain
 
     applog._state.clear()
-    old_font = qapp.font()  # main()이 앱 글꼴을 바꾸므로 다른 화면 테스트에 남지 않게 되돌린다
+    back = _keep_look(qapp)
     try:
         assert qmain.main(["x", "--selftest", str(tmp_path / "st.json")]) in (0, 1)
     finally:
-        qapp.setFont(old_font)
+        back()
     assert not applog._state
     assert not (tmp_path / "logs").exists()
 
@@ -57,11 +69,11 @@ def test_일반_시작은_로그를_연다(qapp, monkeypatch):
     monkeypatch.setattr(qmain, "MainWindow", lambda *a, **k: type("W", (), {
         "show": lambda s: None})())
     monkeypatch.setattr(QApplication, "exec", lambda self: 0)
-    old_font = qapp.font()
+    back = _keep_look(qapp)
     try:
         assert qmain.main(["x", "--no-login"]) == 0
     finally:
-        qapp.setFont(old_font)
+        back()
     assert calls == [1]
 
 

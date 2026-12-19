@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from app.extract import SERVER_FALLBACK_MODELS, classify_error, cost_usd, send_message
+from app.extract import SERVER_FALLBACK_MODELS, classify_error, message_cost, send_message
 
 
 def _content(prompt: str, images: list[Path] | None):
@@ -57,7 +57,7 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
         if p is None:
             raise CardError(f"요청 오류: {getattr(e, 'message', e)}") from e
         raise p from e
-    spent = cost_usd(msg.usage, model) if getattr(msg, "usage", None) else 0.0
+    spent = message_cost(msg, model)
     if getattr(msg, "stop_reason", None) in ("refusal", "max_tokens"):
         raise CardError(f"응답이 끝나지 않음: {msg.stop_reason}", spent_usd=spent)
     try:

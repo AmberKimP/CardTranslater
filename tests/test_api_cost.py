@@ -255,3 +255,19 @@ def test_budget_stop_asks_and_resumes_only_with_room(qapp, tmp_path, monkeypatch
     page.steps._extract_done(r, ("f", "m", "api"), Path(info.dir))
     assert len(ran) == again
     win.close()
+
+
+def test_glossary_step_can_be_cancelled_from_the_window(qapp, tmp_path, monkeypatch):
+    """용어 후보 만들기 창에 취소가 있고, 취소하면 이어서 할 수 있다는 것과 쓴 금액을 알린다."""
+    from app.qt import steps
+
+    win, page, info = _page(tmp_path)
+    seen = {}
+    monkeypatch.setattr(page.steps, "_text_engine", lambda: "api")
+    monkeypatch.setattr(steps.worker, "run_with_dialog", lambda _p, _t, job, *_a, **kw: seen.update(job=job, **kw))
+    page.steps.finish(accept=True)
+    assert seen["job"].with_progress and seen.get("cancellable", True)  # 취소가 service까지 간다
+    costs.add(costs.attach(NS(), info.dir), 0.25)
+    seen["on_cancelled"]()
+    assert "이어서" in page.notice_label.text() and "$0.25" in page.notice_label.text()
+    win.close()

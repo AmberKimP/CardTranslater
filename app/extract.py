@@ -45,6 +45,13 @@ PRICE_PER_MTOK = {  # (입력, 출력) $/100만 토큰. 일괄 처리는 절반
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-haiku-5-5": (0.10, 0.50),  # 요청 10만 토큰 이하 (카드 한 장은 훨씬 작다)
 }
+# 거절된 요청을 서버가 넘길 수 있는 모델의 단가 (비용 계산에만 쓴다. 2026-12-19 공식 가격표)
+FALLBACK_PRICE_PER_MTOK = {
+    "claude-opus-5": (5.0, 25.0), "claude-opus-4-8": (5.0, 25.0), "claude-opus-4-7": (5.0, 25.0),
+    "claude-opus-4-6": (5.0, 25.0), "claude-opus-4-5": (5.0, 25.0), "claude-sonnet-5": (2.0, 10.0),
+    "claude-sonnet-4-6": (3.0, 15.0), "claude-haiku-4-5": (1.0, 5.0),
+}
+BILLED_REFUSALS = {"bio", "frontier_llm", "reasoning_extraction"}  # 아무것도 내지 않고 거절해도 청구되는 분류
 # 거절 시 서버 쪽 대체 모델(fallbacks: "default")을 쓸 수 있는 모델. Haiku는 지원하지 않는다
 SERVER_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
 
@@ -128,8 +135,43 @@ class Paused(Exception):
         self.retry_after_s = retry_after_s
 
 
-def cost_usd(usage, model: str = MODEL, batch: bool = False) -> float:
-    pin, pout = PRICE_PER_MTOK.get(model, PRICE_PER_MTOK[MODEL])
+def price_of(model: str | None, default: str = MODEL) -> tuple[float, float]:
+    """모델의 (입력, 출력) 단가. 날짜가 붙은 ID도 안다. 모르는 모델이면 default의 단가."""
+    table = {**FALLBACK_PRICE_PER_MTOK, **PRICE_PER_MTOK}
+    known = [m for m in table if (model or "").startswith(m)]
+    return table[max(known, key=len)] if known else table.get(default, table[MODEL])
+
+
+def message_cost(msg, model: str, batch: bool = False) -> float:
+    """답 하나에 청구되는 비용. model: 요청한 모델 (답에 모델 이름이 없을 때).
+    거절되어 대체 모델이 답했으면 usage에는 마지막 시도만 있다: usage.iterations의 시도마다 그 모델의 단가로 더한다.
+    아무것도 내지 않고 거절한 시도는 BILLED_REFUSALS만 청구된다."""
+    usage = getattr(msg, "usage", None)
+    if usage is None:
+        return 0.0
+    tries = [t for t in getattr(usage, "iterations", None) or []
+             if getattr(t, "type", "") in ("message", "fallback_message")]
+    if not any(t.type == "fallback_message" for t in tries):
+        tries = [usage]
+    why = [getattr(getattr(b, "trigger", None), "category", None) for b in getattr(msg, "content", None) or []
+           if getattr(b, "type", "") == "fallback"]  # 앞에서 거절한 시도의 까닭 (순서대로)
+    total = 0.0
+    for i, t in enumerate(tries):
+        last = i == len(tries) - 1
+        if last:
+            refused = getattr(msg, "stop_reason", None) == "refusal"
+            category = getattr(getattr(msg, "stop_details", None), "category", None)
+        else:
+            refused, category = True, why[i] if i < len(why) else None
+        if refused and not getattr(t, "output_tokens", 0) and category not in BILLED_REFUSALS:
+            continue
+        used = getattr(t, "model", None) or (getattr(msg, "model", None) if last else None) or model
+        total += cost_usd(t, used, batch, default=model)
+    return total
+
+
+def cost_usd(usage, model: str = MODEL, batch: bool = False, default: str = MODEL) -> float:
+    pin, pout = price_of(model, default)
     inp = (getattr(usage, "input_tokens", 0) or 0)
     inp += (getattr(usage, "cache_creation_input_tokens", 0) or 0) * 1.25
     inp += (getattr(usage, "cache_read_input_tokens", 0) or 0) * 0.1
@@ -582,7 +624,7 @@ def translate_source(r: dict | None):
 
 def _write_page(base: Path, page_no: int, regions: dict, msg, batch: bool) -> float:
     usage = getattr(msg, "usage", None)
-    c = cost_usd(usage, getattr(msg, "model", MODEL), batch) if usage else 0.0
+    c = message_cost(msg, getattr(msg, "model", MODEL), batch)
     rec = {
         "page": page_no,
         "model": getattr(msg, "model", MODEL),
@@ -612,8 +654,7 @@ def send_message(client, params: dict, fallback: bool = False):
             usage = getattr(m, "usage", None)
             if usage is None:
                 return
-            used = getattr(m, "model", None)  # 거절되면 대체 모델이 답한다: 답한 모델의 단가로
-            usd = cost_usd(usage, used if used in PRICE_PER_MTOK else params.get("model", MODEL))
+            usd = message_cost(m, params.get("model", MODEL))
             costs.add(client, usd)
             if eventlog.enabled():
                 op.add(**eventlog.token_counts(usage), cost_usd=round(usd, 6))
@@ -892,7 +933,7 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
                 regions = {**parse_response(msg, kinds, no_icon_names(project, pno)), **color_tags}
             except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:
                 st.failed[pno] = f"응답 오류: {e}"
-                st.spent_usd += cost_usd(msg.usage, model) if getattr(msg, "usage", None) else 0
+                st.spent_usd += message_cost(msg, model)
                 st.save(spath)
                 return
             with tm.part("저장"):
@@ -955,8 +996,7 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
                         regions.update(json.loads(ct.read_text(encoding="utf-8")))
                 except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:
                     st.failed[pno] = f"응답 오류: {e}"
-                    usage = getattr(r.result.message, "usage", None)
-                    st.spent_usd += cost_usd(usage, model, batch=True) if usage else 0
+                    st.spent_usd += message_cost(r.result.message, model, batch=True)
                     continue
                 st.spent_usd += _write_page(base, pno, regions, r.result.message, batch=True)
                 done.add(pno)
@@ -1401,7 +1441,7 @@ def _prepare_read(client, project, pno, src_doc, model, base, regions):
             if p is None:
                 raise CardError(f"요청 오류: {getattr(e, 'message', e)}") from e
             raise p from e
-        c = cost_usd(msg.usage, model) if getattr(msg, "usage", None) else 0.0
+        c = message_cost(msg, model)
         try:
             return parse_response(msg, kinds, no_icons), c, 0.0
         except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:

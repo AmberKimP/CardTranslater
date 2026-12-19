@@ -10,7 +10,7 @@ import httpx2
 import pytest
 
 from app import eventlog, service, workspace
-from app.extract import ExtractState, Paused, classify_error, extract_dir, page_file, send_message
+from app.extract import ExtractState, Paused, classify_error, extract_dir, message_cost, page_file, price_of, send_message
 from app.extract_cc import CardError, NotAvailable
 from app.glossary import Source
 from app.llm import complete_json
@@ -249,3 +249,81 @@ def test_failed_check_keeps_the_candidates(tmp_path, failure, state, cost):
     r = service.finish_extraction(info.dir, engine="api", client=again)
     assert (r.state, r.new_terms) == ("review_ready", 1) and r.spent_usd == pytest.approx(COST)
     assert len(again.prompts) == 1 and not list(info.game_dir.rglob("local_part_*"))
+
+
+# ---------------------------------------------------------------- 용어집 취소
+def _glossary_project(tmp_path):
+    pdf, regions = _pdf_and_regions(tmp_path)
+    info, _ = workspace.create_project("p", "G", root=tmp_path)
+    workspace.add_files(info, [pdf], "g", new_group=True, regions_from=regions)
+    for page in (1, 2):
+        _extracted(workspace.file_dirs(info)[0], page, "勇者の剣")
+    return info
+
+
+def test_glossary_can_be_cancelled_and_goes_on_later(tmp_path):
+    """번역 확인을 받는 중에 취소: 후보는 남고, 다시 하면 확인만 묻는다."""
+    info = _glossary_project(tmp_path)
+    terms = answer(json.dumps({"terms": [{"term": "勇者", "category": "기타", "suggested_ko": "용사", "reason": ""}]}))
+    tok = CancelToken()
+    body = Body([*sse(start(), BLOCK, delta("가")), tok.cancel, *sse(*[delta("나")] * 50)])
+    with pytest.raises(Cancelled):
+        service.finish_extraction(info.dir, engine="api", client=client(terms, body), cancel=tok)
+    again = client(answer('{"items": []}'))
+    assert service.finish_extraction(info.dir, engine="api", client=again).state == "review_ready"
+    assert len(again.prompts) == 1
+
+
+def test_cancelled_icon_names_stop_the_step(tmp_path, monkeypatch):
+    """아이콘 이름 제안을 받는 중의 취소를 ‘제안 없음’으로 삼키지 않는다."""
+    from types import SimpleNamespace as NS
+
+    from app import icons
+    from app.service import _extract
+
+    def cancelled(*_a):
+        raise Cancelled()
+    monkeypatch.setattr(icons, "suggest_names", cancelled)
+    monkeypatch.setattr(icons, "needs_suggest", lambda _g: True)
+    with pytest.raises(Cancelled):
+        _extract.suggest_missing_names(NS(dir=tmp_path), tmp_path, NS(groups={"g": {}}), client=NS())
+
+
+# ---------------------------------------------------------------- 대체 모델이 답한 요청의 비용
+def _fallback_answer(category, declined_out=0, served="claude-opus-4-8"):
+    it = {"cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+    first = start()
+    first["message"]["model"] = served
+    return sse(first,
+               {"type": "content_block_start", "index": 0, "content_block": {
+                   "type": "fallback", "from": {"model": MODEL}, "to": {"model": served},
+                   "trigger": {"type": "refusal", "category": category}}},
+               {"type": "content_block_stop", "index": 0},
+               {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": {"input_tokens": 1000, "output_tokens": 100, "iterations": [
+                    {"type": "message", "model": MODEL, "input_tokens": 2000, "output_tokens": declined_out, **it},
+                    {"type": "fallback_message", "model": served, "input_tokens": 1000, "output_tokens": 100, **it}]}},
+               {"type": "message_stop"})
+
+
+@pytest.mark.parametrize("category, out, declined", [
+    ("cyber", 0, 0), (None, 0, 0), ("bio", 0, 2000 * 4 / 1e6), ("cyber", 50, (2000 * 4 + 50 * 20) / 1e6)])
+def test_each_attempt_is_priced_at_its_own_model(category, out, declined):
+    msg = send_message(client(_fallback_answer(category, out)),
+                       {"model": MODEL, "max_tokens": 10, "messages": []}, fallback=True)
+    assert message_cost(msg, MODEL) == pytest.approx((1000 * 5 + 100 * 25) / 1e6 + declined)
+
+
+def test_refusal_without_output_is_billed_only_for_some_categories():
+    from types import SimpleNamespace as NS
+
+    def refusal(category):
+        return NS(model=MODEL, stop_reason="refusal", stop_details=NS(category=category), content=[],
+                  usage=NS(input_tokens=1000, output_tokens=0))
+    assert message_cost(refusal("cyber"), MODEL) == 0
+    assert message_cost(refusal("bio"), MODEL) == pytest.approx(0.004)
+
+
+def test_price_of_dated_and_unknown_models():
+    assert price_of("claude-opus-5-20990101") == (5.0, 25.0) and price_of(MODEL) == (4.0, 20.0)
+    assert price_of("claude-new", "claude-sonnet-5-5") == (2.0, 10.0)

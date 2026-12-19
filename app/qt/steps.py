@@ -564,9 +564,14 @@ class StepActions:
         if eng is None:
             return
         self._cost_start()
-        job = worker.Job(service.finish_extraction, self.pdir, accept_issues=accept, engine=eng, with_progress=False)
+        job = worker.Job(service.finish_extraction, self.pdir, accept_issues=accept, engine=eng)
         worker.run_with_dialog(self.page, "용어 후보를 만드는 중 (몇 분 걸릴 수 있음)", job, self._finish_done,
-                               _fail_as(self.page, "용어 후보를 만들지 못했습니다"), cancellable=False)
+                               _fail_as(self.page, "용어 후보를 만들지 못했습니다"), on_cancelled=self._finish_cancelled)
+
+    def _finish_cancelled(self):
+        self.page.refresh()
+        cost = self._cost_note()
+        self._note("용어 후보 만들기를 멈췄습니다. ‘③ 용어집’을 다시 누르면 이어서 합니다" + (f" · {cost}" if cost else ""))
 
     def _finish_done(self, r):
         self.page.refresh()

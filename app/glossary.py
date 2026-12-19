@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.progress import active_cancel
 from app.workspace import ProjectInfo, file_dirs, file_key, read_json, write_json
 
 log = logging.getLogger("cardtranslater.glossary")
@@ -288,6 +289,9 @@ def _ask_part(client, model: str, system: str, prompt: str, schema: dict, work_d
     from app.llm import complete_json
     from app.llm_local import schema_error
 
+    cancel = active_cancel()
+    if cancel:
+        cancel.check()  # 로컬 엔진은 묻는 동안 끊지 못하므로 묶음 사이에서 본다
     key = hashlib.sha256("\0".join((model, system, prompt)).encode("utf-8")).hexdigest()[:24]
     saved = Path(work_dir) / f"{SAVED_ANSWER}{key}.json"
     try:

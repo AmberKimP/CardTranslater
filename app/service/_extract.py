@@ -339,6 +339,8 @@ def suggest_missing_names(info, work: Path, res, *, engine: str = "claude-code",
             except Exception:  # noqa: BLE001 - 그 줄만 겹침 확인 없이 둔다
                 continue
         icons.save_scan(work, res)
+    except _base.Cancelled:
+        raise
     except (Paused, CardError, NotAvailable, Exception) as e:  # noqa: BLE001 - 제안 없이도 검증은 할 수 있다
         return f"이름 제안을 받지 못함: {getattr(e, 'reason', e)}"
     return ""

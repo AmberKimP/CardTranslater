@@ -8,6 +8,7 @@ from pathlib import Path
 from app import costs
 from app.josa import fit_josa, is_hangul, josa_after
 from app.project import load_project
+from app.service import _base
 from app.service import _extract
 from app.service import _review
 from app.service import _settings
@@ -33,9 +34,16 @@ GLOSSARY_MODEL = "claude-opus-5-5"  # 용어 후보는 한 번만 묻고 전체 
 
 
 def finish_extraction(project_dir: Path | str, *, accept_issues: bool = False, engine: str = "claude-code",
-                      client=None) -> GlossaryReviewResult:
+                      client=None, progress: _base.ProgressFn | None = None,
+                      cancel: _base.CancelToken | None = None) -> GlossaryReviewResult:
     """‘추출 완료’: 모든 그룹·파일의 원문을 모아 용어 후보를 뽑고 용어집 검증 엑셀을 만든다.
-    engine: 용어 후보를 뽑을 엔진 (claude-code | api | local)."""
+    engine: 용어 후보를 뽑을 엔진 (claude-code | api | local).
+    취소하면 Cancelled: 이미 받은 답은 남아 다시 하면 이어서 한다. progress는 화면 작업과 모양을 맞춘 것 (알리지 않는다)."""
+    with _base.cancelling(cancel):
+        return _finish_extraction(project_dir, accept_issues, engine, client)
+
+
+def _finish_extraction(project_dir: Path | str, accept_issues: bool, engine: str, client) -> GlossaryReviewResult:
     from app import glossary, workspace
     from app.extract import Paused
     from app.extract_cc import CardError, NotAvailable
