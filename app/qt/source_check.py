@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize, Qt, QTimer
@@ -96,6 +97,12 @@ class SourceCheckDialog(QDialog):
         self._closed = False
         # 다시 읽기 줄이 모두 끝났을 때 부를 함수 (창을 닫은 뒤에도: 프로젝트 화면이 지웠던 파일을 다시 지운다)
         self.on_idle = None
+        self._viewer_start: tuple | None = None  # 카드 보기를 여는 동안 처음 보일 영역 (목록에서 빠졌어도 그 영역으로 열리게)
+        self._reread_t0: float | None = None  # 다시 읽기를 시작한 시각 (줄 선 묶음까지 모두 끝나면 소리 한 번)
+        self._reread_ok = True
+        self.reread_since: float | None = None  # 마지막으로 끝난 다시 읽기의 시작 시각·성공 여부 (on_idle이 본다)
+        self.reread_ok = True
+        self._reread_job: worker.Job | None = None
         self.go_next_requested = False  # ‘닫고 ③ 용어집으로’를 눌러 닫혔는지 (steps.py가 뒷일 뒤에 ③을 연다)
         self._cards: list[dict] = []
         self._kinds: list[dict] = []
@@ -536,8 +543,38 @@ class SourceCheckDialog(QDialog):
         return {r["key"] for r in self._regions() if _nk(r["key"]) in self.reading}
 
     def current_rows(self) -> list[dict]:
-        """지금 목록의 카드 (보이는 순서·거른 영역만). 카드 보기의 rows_fn."""
+        """지금 목록의 카드 (보이는 순서·거른 영역만)."""
         return self._visible
+
+    def viewer_rows(self) -> list[dict]:
+        """카드 보기의 rows_fn: 지금 목록 + 카드 보기가 보고 있는 영역. 마지막 문제를 풀면 그 카드가 ‘문제 있는 카드만’
+        목록에서 빠지는데, 그때 카드 보기까지 잃어버려 확정을 누르지 않아도 첫 카드로 넘어갔다: 사람이 확인하고 옮길
+        때까지 제자리에 남겨 둔다."""
+        rows = self._visible
+        try:
+            key = getattr(self._viewer, "key", None) or self._viewer_start
+        except RuntimeError:  # 지워진 창
+            key = None
+        if key is None or any(_nk(r["key"]) == _nk(key) for c in rows for r in c["regions"]):
+            return rows
+        full = next((c for c in self._cards if any(_nk(r["key"]) == _nk(key) for r in c["regions"])), None)
+        if full is None:  # 카드·영역이 정말 없어짐
+            return rows
+        regs = list(full["regions"])
+        if self._narrowed():  # 찾기로 거른 목록: 보이던 영역과 지금 영역만 (아니면 카드의 모든 영역)
+            shown = {_nk(r["key"]) for c in rows for r in c["regions"]} | {_nk(key)}
+            regs = [r for r in regs if _nk(r["key"]) in shown]
+        card = {**full, "regions": regs, "status": self._worst(full)}
+        return sorted([c for c in rows if _nk(c["key"]) != _nk(full["key"])] + [card], key=self._card_order())
+
+    def _narrowed(self) -> bool:
+        """찾기·‘곳 보기’로 영역을 거르는 중인가."""
+        return bool(self.search.text().strip()) or self._group_filter is not None
+
+    def _card_order(self):
+        """목록의 카드 순서: 파일 차례, 쪽 차례."""
+        fidx = {str(f["dir"]): i for i, f in enumerate(self.files)}
+        return lambda c: (fidx.get(c["file_dir"], 0), c["page"])
 
     def _sync_primary(self, n: int, fix: int = 0) -> None:
         """주 단추: 확정 전이 남았으면 ‘모두 확정 (n)’, 0이면 ‘닫고 ③ 용어집으로’ (뒤에서 다시 읽는 중이면 끄고 이유를 말풍선으로)."""
@@ -603,9 +640,8 @@ class SourceCheckDialog(QDialog):
     def _filtered_cards(self) -> list[dict]:
         q = self.search.text().strip().lower()
         fdir = self.file_combo.currentData()
-        narrow = bool(q) or self._group_filter is not None
+        narrow = self._narrowed()
         only_problem = self.mode_problem.isChecked() and not narrow
-        fidx = {str(f["dir"]): i for i, f in enumerate(self.files)}
         out = []
         for c in self._cards:
             if isinstance(fdir, list):
@@ -620,7 +656,7 @@ class SourceCheckDialog(QDialog):
                 continue
             out.append({**c, "regions": regs, "status": self._worst(c)})
         # 쪽 순서만 (문제 카드를 위로 올리지 않는다: 사용자 요청). 처음 열 때 첫 문제 카드를 고른다 (select_first_problem)
-        out.sort(key=lambda c: (fidx.get(c["file_dir"], 0), c["page"]))
+        out.sort(key=self._card_order())
         return out
 
     def _pick_start_mode(self):
@@ -907,8 +943,12 @@ class SourceCheckDialog(QDialog):
             except RuntimeError:
                 pass
             self._viewer = None
-        v = CardViewer(self.project_dir, self.current_rows, start, parent=self, engine=self.engine,
-                       reading_fn=self.reading_keys, all_done_fn=self.finish_rest)
+        self._viewer_start = tuple(start) if len(start) > 2 else None
+        try:
+            v = CardViewer(self.project_dir, self.viewer_rows, start, parent=self, engine=self.engine,
+                           reading_fn=self.reading_keys, all_done_fn=self.finish_rest)
+        finally:
+            self._viewer_start = None
         v.changed.connect(self._on_viewer_changed)
         v.confirmed.connect(self._on_viewer_confirmed)
         self._viewer = v
@@ -1150,12 +1190,14 @@ class SourceCheckDialog(QDialog):
         batch, self._queue = self._queue, []
         self._running = True
         eng = self.engine or service.get_settings().engine
-        job = worker.Job(service.reread_cells, batch, engine=eng)
+        if self._reread_t0 is None:
+            self._reread_t0, self._reread_ok = time.monotonic(), True
+        job = worker.Job(service.reread_cells, batch, engine=eng, chime=False)
         self._reread_job = job
         job.signals.progress.connect(lambda ev, s=self: s._guard(lambda: s._reread_progress(ev, len(batch))))
         job.signals.done.connect(lambda r, s=self, b=batch: s._guard(lambda: s._reread_done(r, b)))
         job.signals.failed.connect(lambda m, s=self, b=batch: s._guard(lambda: s._reread_failed(m, b)))
-        job.signals.cancelled.connect(lambda s=self, b=batch: s._guard(lambda: s._reread_finish(b)))
+        job.signals.cancelled.connect(lambda s=self, b=batch: s._guard(lambda: s._reread_finish(b, ok=False)))
         worker.start(job)
 
     def cancel_reread(self) -> None:
@@ -1175,7 +1217,8 @@ class SourceCheckDialog(QDialog):
                                    f" (남은 영역 {len(self.reading)}개)")
         self.reading_label.setVisible(True)
 
-    def _reread_finish(self, batch: list[dict]):
+    def _reread_finish(self, batch: list[dict], ok: bool = True):
+        self._reread_ok = self._reread_ok and ok
         for c in batch:
             self.reading.discard(_nk((c["file_dir"], c["page"], c["region"])))
         self._running = False
@@ -1190,11 +1233,16 @@ class SourceCheckDialog(QDialog):
             except RuntimeError:  # 지워진 창
                 self._viewer = None
         self._start_next()
+        if not self._running and self._reread_t0 is not None:
+            t0, self._reread_t0 = self._reread_t0, None
+            self.reread_since, self.reread_ok = t0, self._reread_ok
+            if self._reread_ok and self.on_idle is None:  # on_idle이 있으면 이어서 지울 수 있으므로 소리도 그쪽이 맡는다
+                worker.chime_all_done(t0, self._reread_job)
         if not self._running and not self._queue and self.on_idle is not None:
             self.on_idle()
 
     def _reread_done(self, r: dict, batch: list[dict]):
-        self._reread_finish(batch)
+        self._reread_finish(batch, ok=worker.is_complete(r) and not r.get("failed"))
         from PySide6.QtWidgets import QApplication
 
         if any(getattr(w, "_stopping", False) for w in QApplication.topLevelWidgets()):
@@ -1206,7 +1254,7 @@ class SourceCheckDialog(QDialog):
                               [f"{k}: {why}" for k, why in r.get("failed") or []], r.get("retry_after"))
 
     def _reread_failed(self, msg: str, batch: list[dict]):
-        self._reread_finish(batch)
+        self._reread_finish(batch, ok=False)
         self._problem_box("다시 읽지 못했습니다", msg.splitlines()[0] if msg else "", "", [], None, detail=msg)
 
     def _problem_box(self, title, reason, todo, items, retry_after, detail=None):

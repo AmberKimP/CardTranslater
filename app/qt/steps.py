@@ -245,7 +245,7 @@ class StepActions:
                            + (f"확인할 칸 {n_check}개" if n_check else "확인할 칸 없음"))
                 if not self._same_project(pdir):
                     return
-                if self._auto_open("auto_open_source_check", pdir, self.source_check):
+                if self._auto_open("auto_open_source_check", pdir, lambda: self.source_check(chime=False)):
                     self._note(summary + " — ‘② 원문 확인’을 엽니다")
                 else:
                     self._note(summary, "② 원문 확인 열기", self.source_check)
@@ -278,10 +278,12 @@ class StepActions:
                      retry_after=r.retry_after, detail="\n".join(lines))
 
     # ---- ② 원문 확인 (아이콘 정의 + 원문 확인 한 창)
-    def source_check(self, focus_key: str | None = None, focus_label: str | None = None):
+    def source_check(self, focus_key: str | None = None, focus_label: str | None = None,
+                     chime: bool = True):
         """② 원문 확인. 창을 열기 전에 아이콘 찾기 결과를 원문에 맞춘다 (없으면 게임 전체를 찾고, 있으면 원문이 바뀐
         칸만 다시 찾는다). 찾지 못해도 창은 연다. 범위는 늘 이 프로젝트의 모든 파일 (목록 창에서 파일로 거른다).
-        focus_key: 처음 보일 파일 키 (용어집 만들기에서 남은 항목을 고치러 왔을 때). focus_label은 예전 이름 (안 씀)."""
+        focus_key: 처음 보일 파일 키 (용어집 만들기에서 남은 항목을 고치러 왔을 때). focus_label은 예전 이름 (안 씀).
+        chime=False: 추출 뒤 저절로 열림 — 추출이 끝날 때 이미 소리를 냈으므로 아이콘 찾기는 소리 없이."""
         mine = [f for g in self.page.ov.get("groups", []) for f in g["files"]]
         if not mine:
             return
@@ -295,7 +297,8 @@ class StepActions:
             focus = (str(f["dir"]), None) if f else None
         eng = self.extract_engine or service.get_settings().engine
         ok = bool(service.engine_status().get(eng))
-        job = worker.Job(service.ensure_icon_scan, self.pdir, engine=eng, suggest=ok, with_progress=False)
+        job = worker.Job(service.ensure_icon_scan, self.pdir, engine=eng, suggest=ok, with_progress=False,
+                         chime=chime)
         worker.run_with_dialog(self.page, "아이콘 찾는 중", job,
                                lambda r: self._open_source_check(files, focus, eng, r),
                                lambda m: self._open_source_check(files, focus, eng, {"state": "failed", "note": m}),
@@ -348,16 +351,24 @@ class StepActions:
         # 파일은 확인한 뒤에). 다시 읽는 중이면 다 읽은 뒤에
         pdir = Path(self.pdir)  # 다 읽은 뒤에 지울 때 그사이 다른 프로젝트를 열었으면 지우지 않는다
 
-        def erase(after=None) -> bool:
+        def erase(after=None, on_none=None, **kw) -> bool:
             if Path(self.pdir) != pdir:
+                if on_none is not None:
+                    on_none()
                 return False
-            return self._erase_stale(all_dirs, self._changed_cells(files), after)
+            return self._erase_stale(all_dirs, self._changed_cells(files), after, on_none=on_none, **kw)
         if dlg.reading:
             def idle():
                 dlg.on_idle = None
                 if Path(self.pdir) == pdir:
                     self.page.refresh()
-                erase()
+                # 다시 읽기의 끝 소리는 여기서: 이어서 지울 파일이 있으면 다 지운 뒤에 (다 읽지 못했으면 내지 않는다)
+                since, ok = getattr(dlg, "reread_since", None), getattr(dlg, "reread_ok", True)
+
+                def nothing_left():
+                    if ok and since is not None:
+                        worker.chime_all_done(since, getattr(dlg, "_reread_job", None))
+                erase(chime=ok, since=since, on_none=nothing_left)
             dlg.on_idle = idle
             if go_next:  # 다시 읽기는 뒤에서 계속: 지우기는 다 읽은 뒤에 하므로 ③을 먼저 연다
                 go_glossary()
@@ -373,21 +384,27 @@ class StepActions:
                     for c in service.extracted_cells(f["dir"]) if c.get("icon_changed")]
         return out
 
-    def _erase_stale(self, dirs: list[str], cells: list[dict] | None = None, after=None) -> bool:
+    def _erase_stale(self, dirs: list[str], cells: list[dict] | None = None, after=None,
+                     chime: bool = True, since: float | None = None, on_none=None) -> bool:
         """② 원문 확인을 닫은 뒤: 이미 글자를 지운 파일 중 원문이 바뀐 쪽이 있고 바뀐 칸이 모두 확인된(두 번 읽어 같음·
         사람이 확인) 파일을 묻지 않고 다시 지운다 (지운 결과가 예전 원문 기준이면 한글 넣기가 어긋난다). 확인이 남은
-        파일은 지우지 않고 알린다. 판정은 service.stale_erase_files."""
+        파일은 지우지 않고 알린다. 판정은 service.stale_erase_files.
+        chime=False·after가 있음(이어서 ③ 용어집): 끝 소리 없이. since: 앞선 다시 읽기를 시작한 시각 (걸린 시간에 넣는다).
+        on_none: 다시 지울 파일이 없을 때 부를 함수 (알림 창보다 먼저: 창을 닫을 때까지 소리가 밀리지 않게)."""
         from app.qt import bg_erase
 
         stale = service.stale_erase_files(dirs, cells or [])
         waiting = [d for d in service.stale_erase_files(dirs) if d not in stale] if cells else []
+        if not stale and on_none is not None:
+            on_none()
         if waiting:
             QMessageBox.information(self.page, "글자 다시 지우기",
                                     f"아이콘이 바뀐 칸 중 아직 확인하지 않은 칸이 있어 파일 {len(waiting)}개는 다시 지우지 "
                                     "않았습니다.\n② 원문 확인에서 그 칸을 확정하면 ⑥ 한글 넣기가 다시 지웁니다.")
         if not stale:
             return False
-        job = worker.Job(service.erase_game_files, self.pdir, stale)
+        job = worker.Job(service.erase_game_files, self.pdir, stale, chime=chime and after is None)
+        job.since = since
         fail = _fail_as(self.page, "글자를 다시 지우지 못했습니다")
 
         def done(r):
@@ -542,7 +559,8 @@ class StepActions:
         """확정한 뒤: 번역이 바뀐 용어가 있으면 그 용어가 든 칸을 찾아 바뀜 후보로 (F20), 없으면 알린다.
         then: 다 끝나면 이어서 할 일 (‘번역 시작’이면 번역). 바뀐 용어가 없으면 확정 알림 없이 바로 한다."""
         if getattr(r, "changed_detail", None):  # 번역이 바뀐 용어: 그 용어가 든 칸을 찾아 바뀜 후보로 (F20)
-            job = worker.Job(service.term_change_candidates, self.pdir, r.changed_detail, with_progress=False)
+            job = worker.Job(service.term_change_candidates, self.pdir, r.changed_detail, with_progress=False,
+                             chime=False)  # 중간 단계: 찾은 칸을 보여 주거나 바로 이어서 반영한다
             worker.run_with_dialog(self.page, "바뀐 용어가 든 칸을 찾는 중", job,
                                    lambda rows: self._term_changes(r, rows, then),
                                    _fail_as(self.page, "바뀐 용어가 든 칸을 찾지 못했습니다"), cancellable=False)
@@ -570,11 +588,12 @@ class StepActions:
                 if then is not None:
                     then()
             job = worker.Job(service.apply_term_changes, self.pdir, [], r.changed_detail, prev_status=prev,
-                             with_progress=False)
+                             with_progress=False, chime=then is None)  # 이어서 할 일(번역)이 있으면 그것이 끝날 때
             worker.run_with_dialog(self.page, "초벌 번역을 새 용어로 맞추는 중", job, done,
                                    _fail_as(self.page, "바뀐 용어를 반영하지 못했습니다"), cancellable=False)
             return
         dlg = TermChangesDialog(self.pdir, r.changed_detail, rows, prev, self.page)
+        dlg.chime = then is None
         if not dlg.exec() or dlg.result is None:
             self._note(head + redo)  # 알림은 창 대신 0B 알림 한 줄에
             if then is not None:

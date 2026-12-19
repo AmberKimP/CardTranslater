@@ -24,6 +24,9 @@ from app.extract import SYSTEM_PROMPT, Paused, ocr_excludes, region_crop_png
 
 CC_MODEL_ALIAS = {"claude-opus-5-5": "opus", "claude-sonnet-5-5": "sonnet", "claude-haiku-5-5": "haiku"}
 CALL_TIMEOUT_S = 600
+# 사용자가 자기 Claude Code에 걸어 둔 훅(플러그인 포함)은 돌리지 않는다: ‘끝나면 소리’ 같은 Stop 훅이 카드 한 장마다 울렸다.
+# 로그인 등 다른 설정은 그대로 쓴다 (--bare·--setting-sources로 설정을 통째로 빼지 않는다).
+NO_HOOKS = ("--settings", json.dumps({"disableAllHooks": True}))
 CC_SYSTEM_PROMPT = SYSTEM_PROMPT + """
 
 The region images are PNG files in the current directory. Use the Read tool to open every listed file
@@ -109,7 +112,7 @@ class ClaudeCodeClient:
                 "--system-prompt", CC_SYSTEM_PROMPT,
                 "--tools", "Read", "--allowedTools", "Read",
                 "--permission-prompts", "none",
-                "--no-session-persistence"]
+                "--no-session-persistence", *NO_HOOKS]
         return args, crop_dir, model
 
     def run_card(self, prepared: tuple) -> CCReply:
@@ -155,7 +158,7 @@ class ClaudeCodeClient:
                 "--system-prompt", system,
                 "--tools", tools, *(["--allowedTools", "Read"] if tools else []),
                 "--permission-prompts", "none",
-                "--no-session-persistence"]
+                "--no-session-persistence", *NO_HOOKS]
         return self._request(args, work_dir, model, input_text=prompt)
 
 

@@ -30,15 +30,19 @@ class JobSignals(QObject):
 class Job(QRunnable):
     """fn(*args, progress=..., cancel=..., **kwargs)를 작업 스레드에서 부른다.
     with_progress=False면 progress·cancel 인자를 넘기지 않는다 (진행률이 없는 함수).
+    chime=False면 오래 걸려도 끝 소리를 내지 않는다 (다음 작업이 바로 이어지는 중간 작업, 여러 작업으로 나눠 하는 일의 한 조각).
     secret_args=True면 인자를 로그에 남기지 않는다 (API 키처럼 가려야 하는 값: 형식이 틀린 키도 그대로 새지 않게)."""
 
     source = "gui"  # 이벤트 로그: 어디서 시작한 작업인가
 
-    def __init__(self, fn: Callable, *args, with_progress: bool = True, secret_args: bool = False, **kwargs):
+    def __init__(self, fn: Callable, *args, with_progress: bool = True, secret_args: bool = False, chime: bool = True,
+                 **kwargs):
         super().__init__()
         self.fn, self.args, self.kwargs = fn, args, kwargs
         self.with_progress = with_progress
         self.secret_args = secret_args
+        self.chime = chime
+        self.since: float | None = None  # 끝 소리를 정할 때 걸린 시간을 재는 시작 (앞 작업에 이어지는 일이면 앞 작업의 시작)
         self.queued_at: float | None = None  # start()가 줄에 세운 시각 (스레드를 기다린 시간을 잰다)
         self.signals = JobSignals()
         self.token = service.CancelToken()
@@ -134,11 +138,36 @@ def start(job: Job) -> Job:
     _running.add(job)
     for sig in (job.signals.done, job.signals.failed, job.signals.cancelled):
         sig.connect(lambda *_a, j=job: _running.discard(j))
-    t0 = time.monotonic()
-    job.signals.done.connect(lambda *_a, t=t0: _done_sound(time.monotonic() - t))
+    t0 = time.monotonic() if job.since is None else job.since
+    if job.chime:
+        job.signals.done.connect(lambda r=None, t=t0: is_complete(r) and _done_sound(time.monotonic() - t))
     job.queued_at = time.perf_counter()
     QThreadPool.globalInstance().start(job)
     return job
+
+
+INCOMPLETE_STATES = frozenset(("paused", "blocked", "failed", "cancelled", "waiting_batch", "needs_confirmation",
+                               "icons_review"))  # icons_review: ③을 눌렀지만 아이콘부터 정해야 해 용어 후보를 만들지 않음
+
+
+def is_complete(result) -> bool:
+    """작업이 정말 다 끝났나. 한도로 멈춤·막힘·취소·확인 필요도 예외 없이 done 신호로 오므로 결과의 상태를 본다.
+    추출은 실패하거나 남은 카드가 있어도 상태가 done이라 파일마다의 수도 본다."""
+    st = result.get("state") if isinstance(result, dict) else getattr(result, "state", None)
+    if st in INCOMPLETE_STATES or getattr(result, "ok", None) is False:
+        return False
+    files = getattr(result, "files", None)
+    return not (isinstance(files, list)
+                and any(isinstance(f, dict) and (f.get("failed") or f.get("remaining")) for f in files))
+
+
+def chime_all_done(started: float, last: Job | None = None) -> None:
+    """뒤에서 여러 작업으로 나눠 한 일(chime=False인 작업들)이 모두 끝남: started(time.monotonic())부터 오래 걸렸으면 소리 한 번.
+    다른 작업(예: 화면의 번역)이 아직 돌고 있으면 내지 않는다: 그 작업이 끝난 것처럼 들린다.
+    last: 방금 끝난 마지막 작업 (아직 _running에 남아 있을 수 있어 세지 않는다)."""
+    if any(j is not last for j in _running):
+        return
+    _done_sound(time.monotonic() - started)
 
 
 def _done_sound(elapsed: float) -> None:

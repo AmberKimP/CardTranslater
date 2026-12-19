@@ -248,6 +248,7 @@ def test_claude_code_engine_reads_with_crops_and_schema(tmp_path):
     args, cwd = run.calls[0]
     assert args[:2] == ["claude", "-p"] and "--bare" not in args
     assert args[args.index("--model") + 1] == "sonnet"
+    assert all(json.loads(a[a.index("--settings") + 1]) == {"disableAllHooks": True} for a, _ in run.calls)
     assert args[args.index("--tools") + 1] == "Read"
     assert json.loads(args[args.index("--json-schema") + 1])["required"] == ["regions"]
     assert (cwd / "region01.png").exists()  # 영역 이미지를 파일로 만들어 읽게 한다

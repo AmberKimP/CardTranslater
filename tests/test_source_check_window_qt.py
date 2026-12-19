@@ -189,6 +189,97 @@ def test_reread_failure_shows_problem_once(qapp, tmp_path, monkeypatch):
     dlg.close()
 
 
+@pytest.mark.parametrize("first, n", [("done", 1), ("paused", 0)])
+def test_reread_batches_sound_once_at_the_end(qapp, tmp_path, monkeypatch, first, n):
+    """읽는 중에 줄을 더 세우면 묶음이 나뉜다: 소리는 묶음마다가 아니라 모두 잘 끝났을 때 한 번."""
+    from app.qt import sound, source_check
+
+    _info, fd, dlg = _open(tmp_path, "chime", pages=2)
+    played, jobs, states = [], [], [first, "done"]
+    monkeypatch.setattr(service, "DONE_SOUND_MIN_S", 0.0)
+    monkeypatch.setattr(sound, "play_done", lambda: played.append(1) or True)
+    monkeypatch.setattr(source_check, "show_problem", lambda *a, **k: None)
+    monkeypatch.setattr(service, "reread_cells", lambda cells, **k: {
+        "state": states.pop(0), "done": 1, "failed": [], "reason": "", "retry_after": None})
+    monkeypatch.setattr(source_check.worker, "start", jobs.append)
+    dlg.enqueue_reread([{"file_dir": fd, "page": 1, "region": "본문"}])
+    dlg.enqueue_reread([{"file_dir": fd, "page": 2, "region": "본문"}])
+    assert len(jobs) == 1 and not jobs[0].chime
+    jobs[0].run()
+    assert len(jobs) == 2 and played == []
+    jobs[1].run()
+    assert len(played) == n and not dlg._running
+    dlg.close()
+
+
+def test_viewer_stays_on_card_after_its_last_problem_is_solved(qapp, tmp_path, monkeypatch):
+    """2B에서 마지막 문제를 풀면 그 카드가 2A 목록(문제만)에서 빠진다: 예전에는 확정을 누르지 않았는데 첫 카드로
+    넘어갔다. 사람이 확인하고 ‘확정 → 다음 문제’를 누를 때까지 그대로 보인다."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    monkeypatch.setattr(service, "engine_status", lambda: {"message": "시험: 연결 안 함"})
+    info, fd, dlg = _open(tmp_path, "stay", pages=3)
+    dlg.mode_problem.setChecked(True)
+    assert len(dlg.current_rows()) == 3
+    v = dlg.open_viewer((str(fd), 2, "본문"))
+    v.same_shape.setChecked(False)  # 2쪽 아이콘만 이름을 정한다
+    row = v.icon_list.itemWidget(v.icon_list.item(0))
+    row.name.setText("lily")
+    QTest.keyClick(row.name, Qt.Key.Key_Return)
+    QTest.qWait(50)
+    assert [c["page"] for c in dlg.current_rows()] == [1, 3]  # 2A 목록에서는 빠진다 (그대로)
+    assert v.key == (str(fd), 2, "본문") and "2쪽" in v.windowTitle()
+    assert v.edit.toPlainText() == "AB[[lily]]CD" and v.confirm_btn.isEnabled()
+    assert [c["page"] for c in v.cards] == [1, 2, 3]  # 쪽 순서 자리에 남는다
+    v.refresh()  # 뒤에서 다시 읽기가 끝나 새로 그려도
+    assert v.key == (str(fd), 2, "본문")
+    v.confirm_btn.click()
+    assert v.key == (str(fd), 3, "본문")  # 눌렀을 때만 다음 문제로
+    v.close()
+    dlg.close()
+
+
+def test_viewer_keeps_all_regions_of_the_solved_card(qapp, tmp_path):
+    """‘문제만’ 목록에서 빠진 카드도 2B에는 모든 영역이 남는다 (찾기로 거른 때는 지금 영역만)."""
+    info, fd, dlg = _open(tmp_path, "regs", pages=2)
+    v = dlg.open_viewer((str(fd), 2, "본문"))
+    card = next(c for c in dlg._cards if c["page"] == 2)
+    card["regions"].append({**card["regions"][0], "key": (str(fd), 2, "이름"), "region": "이름"})
+    dlg._visible = [c for c in dlg._visible if c["page"] == 1]
+    assert [[r["region"] for r in c["regions"]] for c in dlg.viewer_rows()] == [["본문"], ["본문", "이름"]]
+    dlg.search.blockSignals(True)
+    dlg.search.setText("x")
+    assert [[r["region"] for r in c["regions"]] for c in dlg.viewer_rows()] == [["본문"], ["본문"]]
+    v.close()
+    dlg.close()
+
+
+def test_viewer_opens_requested_region_even_if_it_left_the_list(qapp, tmp_path):
+    info, fd, dlg = _open(tmp_path, "start", pages=3)
+    dlg._visible = [c for c in dlg._visible if c["page"] != 2]  # 먼저 열린 카드 보기를 닫으며 확정해 빠진 카드
+    v = dlg.open_viewer((str(fd), 2, "본문"))
+    assert v.key == (str(fd), 2, "본문")
+    v._select((str(fd), 3, "본문"))
+    assert v.key == (str(fd), 3, "본문") and [c["page"] for c in v.cards] == [1, 2, 3]
+    v.refresh()
+    assert [c["page"] for c in v.cards] == [1, 3]  # 떠난 뒤에는 목록대로
+    v.close()
+    dlg.close()
+
+
+def test_viewer_stays_when_search_hides_its_region(qapp, tmp_path):
+    info, fd, dlg = _open(tmp_path, "hide", pages=3)
+    v = dlg.open_viewer((str(fd), 2, "본문"))
+    dlg.search.setText("없는 글")
+    dlg._rebuild_tree()
+    assert dlg.current_rows() == []
+    v.refresh()
+    assert v.key == (str(fd), 2, "본문") and [c["page"] for c in v.cards] == [2]
+    v.close()
+    dlg.close()
+
+
 def test_viewer_opens_at_region_and_confirmed_signal_queues(qapp, tmp_path, monkeypatch):
     from PySide6.QtCore import Signal
     from PySide6.QtWidgets import QDialog

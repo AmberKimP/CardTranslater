@@ -43,6 +43,7 @@ class TermChangesDialog(QDialog):
         super().__init__(parent)
         self.pdir = Path(project_dir)
         self.changes, self.rows, self.prev_status = changes, rows, prev_status
+        self.chime = True  # 오래 걸리면 끝 소리를 낸다 (바로 이어서 번역하면 steps.py가 끈다)
         self.result = None  # 바꾼 뒤 service.TermApplyResult
         self.setWindowTitle("바뀐 용어 반영")
         heads = "\n".join(f"{c['source']}: {c['old']} → {c['new']}" for c in changes)
@@ -122,7 +123,7 @@ class TermChangesDialog(QDialog):
         """고른 칸을 작업 스레드에서 바꾼다 (검수 엑셀·캐시를 읽고 쓰므로 화면이 멈추지 않게)."""
         self.ok.setEnabled(False)
         job = worker.Job(service.apply_term_changes, self.pdir, self.picks(), self.changes,
-                         prev_status=self.prev_status, with_progress=False)
+                         prev_status=self.prev_status, with_progress=False, chime=self.chime)
         worker.run_with_dialog(self, "바뀐 용어를 반영하는 중", job, self._applied, self._failed, cancellable=False)
 
     def _applied(self, result):

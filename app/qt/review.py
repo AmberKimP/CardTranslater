@@ -1102,7 +1102,8 @@ class TranslationReviewDialog(QDialog):
             return
         gen = self._pv_gen
         self.pv_note.setText("그리는 중…")
-        job = worker.Job(render_preview, r["file_dir"], r["page"], r["region"], self.edit.toPlainText(), with_progress=False)
+        job = worker.Job(render_preview, r["file_dir"], r["page"], r["region"], self.edit.toPlainText(), with_progress=False,
+                         chime=False)  # 글을 고칠 때마다 저절로 그리는 미리 보기
         job.signals.done.connect(lambda png, g=gen: self._preview_done(g, png))
         job.signals.failed.connect(lambda _m, g=gen: self._preview_done(g, None))
         worker.start(job)

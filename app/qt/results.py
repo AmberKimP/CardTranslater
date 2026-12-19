@@ -1404,7 +1404,7 @@ class OutputActions:
             return
         need = sorted({str(d) for d in service.files_needing_erase(self.pdir, self.page.scope()[1], include_paused=True)})
         if need:  # 뒤에서 지우는 중이면 run_exclusive가 그 쪽을 마무리하기를 기다린 뒤 지운다
-            job = worker.Job(service.erase_project, self.pdir, files=need)
+            job = worker.Job(service.erase_project, self.pdir, files=need, chime=False)  # 중간 단계: ⑥이 다 끝나면 소리
             bg_erase.run_exclusive(self.page, "한글 넣기 전에 글자 지우기", job, self._erased_for_compose,
                                    self._erase_failed)
             return
@@ -1422,7 +1422,7 @@ class OutputActions:
         self._ask_fonts()
 
     def _ask_fonts(self):
-        job = worker.Job(service.font_plans, self.pdir, files=self.page.scope()[1])
+        job = worker.Job(service.font_plans, self.pdir, files=self.page.scope()[1], chime=False)
         worker.run_with_dialog(self.page, "글꼴 추천 받는 중", job, self._fonts_ready,
                                lambda m: show_failure(self.page, "글꼴 추천을 받지 못했습니다", m))
 

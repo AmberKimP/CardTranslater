@@ -188,6 +188,40 @@ def test_reerase_waits_until_background_reread_finishes_and_window_is_reused(qap
     assert len(jobs) == 1
 
 
+@pytest.mark.parametrize("stale, ok, sounds, job_chime", [
+    (True, True, 0, True), (True, False, 0, False), (False, True, 1, None), (False, False, 0, None)])
+def test_reread_then_erase_sounds_only_at_the_very_end(qapp, tmp_path, monkeypatch, fake_window, stale, ok, sounds,
+                                                       job_chime):
+    """창을 닫은 뒤 다시 읽기가 끝남: 이어서 지울 파일이 있으면 소리는 지우기가 맡고(다시 읽기 시작부터 잰 시간), 없으면 바로."""
+    from app.qt import bg_erase, steps, worker
+
+    _info, _fd, acts = _acts(tmp_path, "snd")
+    jobs, played = [], []
+    monkeypatch.setattr(service, "stale_erase_files", lambda dirs, cells=None: [Path(d) for d in dirs] if stale else [])
+    monkeypatch.setattr(bg_erase, "run_exclusive", lambda _p, _t, job, *a, **k: jobs.append(job))
+    monkeypatch.setattr(steps.QMessageBox, "information", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "chime_all_done", lambda t0, last=None: played.append(t0))
+    _FakeDlg.reading_after_exec = {("x",)}
+    acts._open_source_check(service.check_files(acts.pdir), None, "api", {"state": "ok"})
+    dlg = acts._sc_dlg
+    dlg.reading, dlg.reread_since, dlg.reread_ok = set(), 12.5, ok
+    dlg.on_idle()
+    assert len(played) == sounds
+    assert [(j.chime, j.since) for j in jobs] == ([] if job_chime is None else [(job_chime, 12.5)])
+
+
+def test_erase_before_glossary_is_silent(qapp, tmp_path, monkeypatch):
+    """‘닫고 ③ 용어집으로’: 지우기 뒤에 ③이 이어지므로 지우기는 소리 없이."""
+    from app.qt import bg_erase
+
+    _info, fd, acts = _acts(tmp_path, "after")
+    jobs = []
+    monkeypatch.setattr(service, "stale_erase_files", lambda dirs, cells=None: [Path(d) for d in dirs])
+    monkeypatch.setattr(bg_erase, "run_exclusive", lambda _p, _t, job, *a, **k: jobs.append(job))
+    assert acts._erase_stale([str(fd)]) and acts._erase_stale([str(fd)], after=lambda: None)
+    assert [j.chime for j in jobs] == [True, False]
+
+
 def test_window_lists_other_projects_of_the_game(tmp_path):
     from app import workspace as ws
 

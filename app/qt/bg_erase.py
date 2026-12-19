@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QThread, QThreadPool, Signal
@@ -106,6 +107,8 @@ class BackgroundEraser(QObject):
         self.text = ""
         self.failed: set[str] = set()  # 이번에 실패한 파일 (같은 세션에서 다시 하지 않음: 무한 반복 방지)
         self._current: Path | None = None
+        self._t0 = 0.0  # 이번 묶음을 시작한 시각 (끝 소리는 파일마다가 아니라 묶음이 다 끝나면 한 번)
+        self._batch_ok = True  # 이번 묶음에 실패한 파일이 없다
 
     # ---- 상태
     @property
@@ -194,6 +197,7 @@ class BackgroundEraser(QObject):
         self.project_dir = Path(pdir)
         self.queue = list(files)
         self.total = len(files)
+        self._t0, self._batch_ok = time.monotonic(), True
         self._next()
 
     def boost(self):
@@ -240,7 +244,7 @@ class BackgroundEraser(QObject):
         label = f"뒤에서 글자 지우기 {n}/{self.total} 파일"
         self._set_text(f"{label} {self._pace()}")
         job = _BgJob(self, service.erase_project, self.project_dir, files=[fd], stale=True,
-                     workers=1)  # 뒤에서는 한 프로세스로 (화면 작업·다른 프로그램을 방해하지 않게)
+                     workers=1, chime=False)  # 뒤에서는 한 프로세스로 (화면 작업·다른 프로그램을 방해하지 않게)
         self.job = job
         job.signals.progress.connect(lambda ev, b=label: self._progress(b, ev))
         for sig in (job.signals.done, job.signals.failed, job.signals.cancelled):
@@ -276,6 +280,7 @@ class BackgroundEraser(QObject):
         if job is not self.job:  # 멈춘 뒤에 끝난 옛 작업
             return
         if failed:
+            self._batch_ok = False
             self.failed.add(str(fd))  # 같은 세션에서 다시 하지 않음 (프로젝트를 다시 열면 다시 한다)
             if service.ResultLockedError.MARK in str(message or ""):  # 결과 PDF를 다른 프로그램이 열고 있음: 알린다
                 win = getattr(self.page, "win", None)
@@ -283,5 +288,7 @@ class BackgroundEraser(QObject):
                     win.statusBar().showMessage(
                         f"{Path(fd).name}: 지운 결과 PDF가 다른 프로그램에서 열려 있어 바꾸지 못했습니다. "
                         "PDF를 닫고 프로젝트를 다시 열면 다시 지웁니다.", 30_000)
+        if not self.queue and self._batch_ok:  # 마지막 파일까지 잘 지움
+            worker.chime_all_done(self._t0, job)
         self.file_done.emit()
         self._next()
