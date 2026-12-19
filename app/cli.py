@@ -39,11 +39,13 @@ import sys
 from pathlib import Path
 
 from app import service
+from app.service import eventlog
 from app.service import ProgressEvent
 
 
 def _print_progress(prefix: str):
     def cb(ev: ProgressEvent) -> None:
+        eventlog.progress(ev)
         if ev.stage in ("erase", "compose", "extract", "recheck", "translate"):
             print(f"[{prefix}] {ev.done + 1}/{ev.total} {ev.message}", flush=True)
     return cb
@@ -434,7 +436,33 @@ def cmd_log_times(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def run(argv: list[str] | None = None) -> int:
+    """명령줄 시작점: 이벤트 로그(app.eventlog)를 켜고 main()을 돌린다. main()만 부르면 로그를 남기지 않는다."""
+    code = 1
+    try:
+        code = main(argv, log_events=True)
+        return code
+    except KeyboardInterrupt:
+        code = 130
+        raise
+    finally:
+        eventlog.stop(code)
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    """명령 하나 = 이벤트 로그의 작업 하나 (이름은 화면 작업의 함수 이름과 같은 모양으로: 함께 통계 내게)."""
+    target = eventlog.where(args.project) if getattr(args, "project", None) else {}
+    picked = {k: getattr(args, k) for k in ("engine", "model", "mode", "redo", "test")
+              if getattr(args, k, None) is not None}
+    with eventlog.job(args.cmd.replace("-", "_"), "cli", **target, **picked) as op:
+        code = args.func(args)
+        if code:
+            op.add(exit_code=code)
+            op.outcome = "cancelled" if code == 130 else "stopped"
+        return code
+
+
+def main(argv: list[str] | None = None, *, log_events: bool = False) -> int:
     ap = argparse.ArgumentParser(prog="python -m app.cli")
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("erase", help="영역 글자 지우기 (레드랙션 + 배경 이미지 정리 + 태그 라벨 다시 그리기)")
@@ -554,8 +582,10 @@ def main(argv: list[str] | None = None) -> int:
     lt.add_argument("--last", type=int, default=400, help="최근 몇 줄까지 (기본 400)")
     lt.set_defaults(func=cmd_log_times)
     args = ap.parse_args(argv)
+    if log_events and args.cmd != "log-times":  # 로그를 보기만 하는 명령은 남기지 않는다
+        eventlog.start("cli")
     try:
-        return args.func(args)
+        return _dispatch(args)
     except service.NewerFormatError as e:  # 새 버전이 만든 프로젝트·파일: traceback 대신 알림
         print(f"[cardtranslater] {e}", file=sys.stderr)
         return 1
@@ -576,4 +606,4 @@ if __name__ == "__main__":
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
-    raise SystemExit(main())
+    raise SystemExit(run())

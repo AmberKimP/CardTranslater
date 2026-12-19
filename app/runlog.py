@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 
+from app import eventlog
 from app.applog import TIME_TAG
 
 log = logging.getLogger("cardtranslater.run")
@@ -30,6 +31,13 @@ def _sum(per_page: dict[int, float]) -> str:
         return ""
     vals = list(per_page.values())
     return f"{sum(vals):.1f}초 (평균 {sum(vals) / len(vals):.2f}초, 최대 {max(vals):.2f}초)"
+
+
+def _event(pages: list, workers: int, per_page: dict[int, float], **more) -> None:
+    """이벤트 로그: 지금 파일 단계(file)의 끝 줄에 쪽 수·느린 쪽·문제 칸을 더한다."""
+    top = sorted(per_page.items(), key=lambda kv: -kv[1])[:3]
+    eventlog.add(pages=len(pages), workers=workers, page_work_ms=round(sum(per_page.values()) * 1000),
+                 slowest=[{"page": p, "ms": round(s * 1000)} for p, s in top if s > 0] or None, **more)
 
 
 def log_erase(name: str, page_metas: list[dict], wall: float, workers: int) -> None:
@@ -56,6 +64,8 @@ def log_erase(name: str, page_metas: list[dict], wall: float, workers: int) -> N
                 notes.setdefault((str(r.get("name")), b), []).append(f"{p}" + (f"({used})" if used else ""))
     for (region, note), pages in sorted(notes.items(), key=lambda kv: (kv[0][0], -len(kv[1]))):
         log.info("[%s] 지우기 참고 %s: %s — %d쪽: %s", name, region, note, len(pages), ", ".join(pages[:30]))
+    _event(page_metas, workers, {p: erase_t[p] + verify_t[p] for p in erase_t},
+           warnings=sum(len(m.get("warnings") or []) for m in page_metas) or None)
     parts = [f"쪽 {len(page_metas)}", f"동시 {workers}" if workers > 1 else "",
              f"지우기 {_sum(erase_t)}" if any(erase_t.values()) else "",
              f"확인·비교 이미지 {_sum(verify_t)}" if any(verify_t.values()) else "",
@@ -68,6 +78,7 @@ def log_compose(name: str, page_recs: list[dict], wall: float, workers: int) -> 
     counts: dict[str, int] = {}
     comp_t, rend_t = {}, {}
     lines = 0
+    problems = []  # 이벤트 로그용
     for pr in page_recs:
         p = pr.get("page")
         t = pr.get("timing") or {}
@@ -77,6 +88,8 @@ def log_compose(name: str, page_recs: list[dict], wall: float, workers: int) -> 
             for s in st:
                 counts[s] = counts.get(s, 0) + 1
             bad = [s for s in st if s in COMPOSE_PROBLEMS]
+            if bad:
+                problems.append({"page": p, "region": rname, "status": ", ".join(bad)})
             if bad and lines < MAX_LINES:
                 why = [str(x) for x in (rec.get("errors") or []) + (rec.get("warnings") or [])][:3]
                 if rec.get("overflow_text"):
@@ -87,6 +100,8 @@ def log_compose(name: str, page_recs: list[dict], wall: float, workers: int) -> 
                 lines += 1
     if lines >= MAX_LINES:
         log.warning("[%s] 문제 칸이 많아 앞 %d개만 적었습니다 (report.json의 status_summary 참고)", name, MAX_LINES)
+    _event(page_recs, workers, {p: comp_t[p] + rend_t[p] for p in comp_t}, status=counts or None,
+           problems=problems or None)
     parts = [f"쪽 {len(page_recs)}", f"동시 {workers}" if workers > 1 else "",
              f"한글 넣기 {_sum(comp_t)}" if any(comp_t.values()) else "",
              f"미리보기·비교 이미지 {_sum(rend_t)}" if any(rend_t.values()) else "",

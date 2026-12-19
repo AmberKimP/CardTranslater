@@ -8,12 +8,14 @@ from __future__ import annotations
 import logging
 import time
 import traceback
+from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import QProgressDialog, QWidget
 
 from app import service
+from app.service import eventlog
 
 log = logging.getLogger("cardtranslater.job")
 
@@ -30,11 +32,14 @@ class Job(QRunnable):
     with_progress=False면 progress·cancel 인자를 넘기지 않는다 (진행률이 없는 함수).
     secret_args=True면 인자를 로그에 남기지 않는다 (API 키처럼 가려야 하는 값: 형식이 틀린 키도 그대로 새지 않게)."""
 
+    source = "gui"  # 이벤트 로그: 어디서 시작한 작업인가
+
     def __init__(self, fn: Callable, *args, with_progress: bool = True, secret_args: bool = False, **kwargs):
         super().__init__()
         self.fn, self.args, self.kwargs = fn, args, kwargs
         self.with_progress = with_progress
         self.secret_args = secret_args
+        self.queued_at: float | None = None  # start()가 줄에 세운 시각 (스레드를 기다린 시간을 잰다)
         self.signals = JobSignals()
         self.token = service.CancelToken()
         self.setAutoDelete(False)
@@ -50,13 +55,16 @@ class Job(QRunnable):
             if msg and msg != last[0]:  # 같은 문구가 계속 오면 한 번만
                 last[0] = msg
                 log.debug("  %s: [%s %s/%s] %s", name, ev.stage, ev.done, ev.total, msg)
+            eventlog.progress(ev)
             self.signals.progress.emit(ev)
 
         try:
             kw = dict(self.kwargs)
             if self.with_progress:
                 kw.update(progress=progress, cancel=self.token)
-            result = self.fn(*self.args, **kw)
+            with eventlog.job(name, self.source, hide=self.secret_args, **self._event_fields()) as op:
+                result = self.fn(*self.args, **kw)
+                op.result(result)
         except service.Cancelled:
             log.info("작업 취소: %s (%.1f초)", name, time.monotonic() - t0)
             service.log_job_time(name, time.monotonic() - t0, "취소")
@@ -74,6 +82,19 @@ class Job(QRunnable):
 
     def cancel(self) -> None:
         self.token.cancel()
+
+    def _event_fields(self) -> dict:
+        """이벤트 로그의 시작 줄: 줄 서서 기다린 시간, 대상, 작업을 가르는 선택 (내용은 넣지 않는다)."""
+        out = {"queue_ms": round((time.perf_counter() - self.queued_at) * 1000) if self.queued_at else 0}
+        if not self.secret_args:
+            if self.args and isinstance(self.args[0], Path):
+                out.update(eventlog.where(self.args[0]))
+            out.update((k, v) for k, v in self.kwargs.items()
+                       if k in ("engine", "model", "mode", "redo", "stale", "workers", "accept_issues"))
+            files = self.kwargs.get("files")
+            if isinstance(files, (list, tuple)):
+                out["files"] = len(files)
+        return out
 
     def _describe(self) -> str:
         if self.secret_args:
@@ -115,6 +136,7 @@ def start(job: Job) -> Job:
         sig.connect(lambda *_a, j=job: _running.discard(j))
     t0 = time.monotonic()
     job.signals.done.connect(lambda *_a, t=t0: _done_sound(time.monotonic() - t))
+    job.queued_at = time.perf_counter()
     QThreadPool.globalInstance().start(job)
     return job
 

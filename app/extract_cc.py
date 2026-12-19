@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from app import eventlog
 from app.claude_setup import find_claude
 from app.extract import SYSTEM_PROMPT, Paused, ocr_excludes, region_crop_png
 
@@ -114,13 +115,22 @@ class ClaudeCodeClient:
     def run_card(self, prepared: tuple) -> CCReply:
         """prepare_card로 준비한 요청을 실행한다 (PDF를 다루지 않아 여러 스레드에서 동시에 불러도 된다)."""
         args, crop_dir, model = prepared
-        try:
-            code, out, err = self.runner(args, crop_dir, CALL_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            raise Paused("Claude Code 응답이 너무 오래 걸림 (다시 실행하면 이어 감)", 60)
-        except FileNotFoundError:
-            raise NotAvailable("claude 명령을 실행하지 못했습니다")
-        return parse_cc_output(code, out, err, model)
+        return self._request(args, crop_dir, model)
+
+    def _request(self, args: list[str], cwd: Path, model: str, **kw) -> CCReply:
+        """`claude -p` 한 번 (모든 요청이 여기를 지난다: 이벤트 로그의 ai 동작 하나)."""
+        with eventlog.op("ai", engine=self.engine, model=model, in_chars=len(kw.get("input_text") or "")) as op:
+            try:
+                code, out, err = self.runner(args, cwd, CALL_TIMEOUT_S, **kw)
+            except subprocess.TimeoutExpired:
+                raise Paused("Claude Code 응답이 너무 오래 걸림 (다시 실행하면 이어 감)", 60)
+            except FileNotFoundError:
+                raise NotAvailable("claude 명령을 실행하지 못했습니다")
+            op.add(exit_code=code, out_chars=len(out or ""))
+            reply = parse_cc_output(code, out, err, model)
+            op.add(tokens_in=reply.usage.get("input_tokens"), tokens_out=reply.usage.get("output_tokens"),
+                   cost_equiv_usd=reply.cost_equiv_usd)
+            return reply
 
     def ask_json(self, prompt: str, schema: dict, model: str, system: str, work_dir: Path,
                  images: list[Path] | None = None) -> CCReply:
@@ -146,13 +156,7 @@ class ClaudeCodeClient:
                 "--tools", tools, *(["--allowedTools", "Read"] if tools else []),
                 "--permission-prompts", "none",
                 "--no-session-persistence"]
-        try:
-            code, out, err = self.runner(args, work_dir, CALL_TIMEOUT_S, input_text=prompt)
-        except subprocess.TimeoutExpired:
-            raise Paused("Claude Code 응답이 너무 오래 걸림 (다시 실행하면 이어 감)", 60)
-        except FileNotFoundError:
-            raise NotAvailable("claude 명령을 실행하지 못했습니다")
-        return parse_cc_output(code, out, err, model)
+        return self._request(args, work_dir, model, input_text=prompt)
 
 
 _LIMIT_RE = re.compile(r"usage limit|rate limit|limit reached|hit your limit|too many requests|overloaded|"
@@ -195,16 +199,16 @@ def parse_cc_output(code: int, out: str, err: str, model: str) -> CCReply:
     except json.JSONDecodeError:
         data = None
     if not isinstance(data, dict):
-        msg = (err or text or f"종료 코드 {code}").strip()[:300]
+        msg = eventlog.outside_text((err or text or f"종료 코드 {code}").strip()[:300])
         if _GIT_RE.search(msg):  # Windows의 Claude Code가 Git Bash를 찾지 못함
-            raise NotAvailable(GIT_NEEDED + f" ({msg[:160]})")
+            raise NotAvailable(GIT_NEEDED + f" ({eventlog.outside_text(msg[:160])})")
         if _LOGIN_RE.search(msg):
             raise NotAvailable(f"Claude Code에 로그인되어 있지 않습니다: {msg}")
         if _LIMIT_RE.search(msg):
             raise Paused(f"Claude Code 사용 한도: {msg}", _reset_seconds(msg) or 300)
         raise CardError(f"claude 실행 오류: {msg}")
     if data.get("is_error") or data.get("subtype") not in (None, "success"):
-        msg = str(data.get("result") or data.get("subtype") or "오류")[:300]
+        msg = eventlog.outside_text(str(data.get("result") or data.get("subtype") or "오류")[:300])
         status = data.get("api_error_status")
         if _LOGIN_RE.search(msg) or status in (401, 403):
             raise NotAvailable(f"Claude Code 인증 오류: {msg}")
@@ -212,7 +216,9 @@ def parse_cc_output(code: int, out: str, err: str, model: str) -> CCReply:
             raise Paused(f"Claude Code 사용 한도·과부하: {msg}", _reset_seconds(msg) or 300)
         if isinstance(status, int) and status >= 500:
             raise Paused(f"API 서버 오류({status})", 120)
-        raise CardError(f"Claude Code 오류: {msg}")
+        failed = CardError(f"Claude Code 오류: {msg}")
+        failed.status_code = status  # 이벤트 로그의 지문: 상태 번호가 다르면 다른 원인
+        raise failed
     so = data.get("structured_output")
     if not isinstance(so, dict):
         try:

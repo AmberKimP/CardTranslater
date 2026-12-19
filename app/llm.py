@@ -55,13 +55,13 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
     except Exception as e:  # noqa: BLE001
         p = classify_error(e)
         if p is None:
-            raise CardError(f"요청 오류: {getattr(e, 'message', e)}")
-        raise p
+            raise CardError(f"요청 오류: {getattr(e, 'message', e)}") from e
+        raise p from e
     if getattr(msg, "stop_reason", None) in ("refusal", "max_tokens"):
         raise CardError(f"응답이 끝나지 않음: {msg.stop_reason}")
     try:
         text = next(b.text for b in msg.content if getattr(b, "type", "") == "text")
         data = json.loads(text)
     except (StopIteration, json.JSONDecodeError) as e:
-        raise CardError(f"응답 오류: {e}")
+        raise CardError(f"응답 오류: {e}") from e
     return data, cost_usd(msg.usage, model) if getattr(msg, "usage", None) else 0.0, 0.0

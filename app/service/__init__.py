@@ -28,7 +28,7 @@ import numpy as np  # noqa: F401
 
 from app.version import VERSION  # noqa: F401 (화면이 버전을 service로 읽는다)
 # 예전 service.py가 불러 두던 엔진 이름들 (service.find_claude처럼 쓰거나 시험에서 바꿔 끼운다)
-from app import applog, report  # noqa: F401
+from app import applog, eventlog, report  # noqa: F401
 from app.claude_setup import find_claude  # noqa: F401
 from app.erase import erase_page, find_background_image, load_image_rgb, render_on_image_grid  # noqa: F401
 from app.formats import NewerFormatError  # noqa: F401 (새 버전이 만든 프로젝트·파일)

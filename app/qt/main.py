@@ -1390,7 +1390,7 @@ class MainWindow(QMainWindow):
         except OSError as e:
             show_error(self, "로그를 저장하지 못했습니다", str(e), "다른 폴더를 골라 다시 저장하세요.")
             return
-        QMessageBox.information(self, "로그 저장", f"저장했습니다:\n{out}\n\n이 파일을 보내 주세요. "
+        QMessageBox.information(self, "로그 저장", f"최근 이틀의 로그를 저장했습니다:\n{out}\n\n이 파일을 보내 주세요. "
                                 "(API 키는 가려져 있습니다. 카드 이미지·원문은 들어 있지 않습니다)")
 
     def open_log_folder(self):
@@ -1643,6 +1643,9 @@ def exit_process(code: int, wait_ms: int = -1) -> None:
             child.terminate()
     except Exception:  # noqa: BLE001 - 끝내는 중
         pass
+    from app.service import eventlog
+
+    eventlog.stop(int(code or 0))  # 정상 종료 기록 (작업 스레드가 모두 끝난 뒤)
     try:
         logging.shutdown()
     except Exception:  # noqa: BLE001 - 끝내는 중

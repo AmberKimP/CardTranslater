@@ -18,3 +18,19 @@
 - **글꼴**은 SIL OFL 1.1 등 PDF에 넣어도 되는 것만 `fonts/catalog.json`에 넣고 `OFL.txt`를 함께 둔다.
   수정(가변 글꼴 자르기 등)할 때는 그 글꼴의 예약된 이름(Reserved Font Name)을 쓰지 않는다.
 - **그림·아이콘(`assets/`)** 은 출처와 사용 허락을 확인한다. 실제 상품·상표가 보이는 그림은 넣지 않는다.
+
+## 문제 조사: 이벤트 로그에 먼저 묻기
+
+느림·멈춤·오류·강제 종료를 조사할 때는 `cardtranslater.log`를 훑기 전에 질의 도구를 먼저 쓴다 (JSON 출력, 기본은 이 PC의 최근 실행 20개).
+
+```bash
+.venv/Scripts/python scripts/events.py runs              # 정상 종료했나 (crashed = 끝 기록 없이 죽음)
+.venv/Scripts/python scripts/events.py open              # 죽거나 멈췄을 때 하던 동작과 쪽
+.venv/Scripts/python scripts/events.py stops             # 왜 멈췄나·빠졌나 (한도·오류·실패한 쪽)
+.venv/Scripts/python scripts/events.py errors --fp <지문>  # 오류의 전체 스택 (--fp 없이: 지문별 횟수)
+.venv/Scripts/python scripts/events.py slow              # 기다린 시간(AI·프로세스 시작·잠금)과 일한 시간
+```
+
+그 밖에 `stats`·`ai`·`files`·`recent`, 고르기는 `--run <id|last>`·`--file`·`--dir` (`--help`). 받은 ‘로그 묶어서 저장’ zip은 풀어서
+`--dir <푼 폴더>/events`로 본다 (최근 이틀치만 들어 있다). 새 긴 동작은 호출부가 아니라 공통 지점에서
+`app/eventlog.py`의 `op`·`traced`로 남기고, 원문·번역문·지시문·키는 넣지 않는다 (길이·개수만).

@@ -27,7 +27,7 @@ import re
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from app import formats
+from app import eventlog, formats
 from app.jsonio import write_json
 from app.regions import text_only
 
@@ -117,6 +117,8 @@ class ExtractState:
 
 class Paused(Exception):
     """API 쪽 한도(속도·크레딧)나 예산 때문에 멈춘다. 다시 실행하면 이어 간다."""
+
+    expected_stop = True  # 이벤트 로그: 오류가 아니라 ‘멈춤’(stopped)으로 센다
 
     def __init__(self, reason: str, retry_after_s: float | None = None):
         super().__init__(reason)
@@ -601,10 +603,18 @@ def send_message(client, params: dict, fallback: bool = False):
     api = client.beta.messages if fallback else client.messages
     kw = {"betas": [FALLBACK_BETA], "fallbacks": "default"} if fallback else {}
     stream = getattr(api, "stream", None)
-    if stream is None:
-        return api.create(**params, **kw)
-    with stream(**params, **kw) as s:
-        return s.get_final_message()
+    with eventlog.op("ai", engine="api", model=params.get("model")) as op:
+        if stream is None:
+            msg = api.create(**params, **kw)
+        else:
+            with stream(**params, **kw) as s:
+                msg = s.get_final_message()
+        usage = getattr(msg, "usage", None)
+        if usage is not None and eventlog.enabled():
+            op.add(tokens_in=getattr(usage, "input_tokens", None), tokens_out=getattr(usage, "output_tokens", None),
+                   cost_usd=round(cost_usd(usage, params.get("model", MODEL)), 6))
+        op.add(stop_reason=getattr(msg, "stop_reason", None))
+        return msg
 
 
 def classify_error(e: Exception) -> Paused | None:
@@ -693,7 +703,7 @@ def _pipelined(todo: list, prepare, finish, workers: int, cancel=None, before=No
                     stop = e
                     break
                 if job is not None:
-                    running[pool.submit(job)] = item
+                    running[pool.submit(eventlog.bind(job))] = item  # 요청에도 같은 작업 id가 붙게
             if not running:
                 break
             finished, _ = wait(list(running), timeout=0.2, return_when=FIRST_COMPLETED)
@@ -733,6 +743,9 @@ class ExtractRunResult:
     equiv_usd: float = 0.0
 
 
+@eventlog.traced("file", lambda project, pages, client, *, batch=False, model=MODEL, **k: {
+    "step": "extract", **eventlog.where(project.root), "pages": len(pages), "batch": batch, "model": model,
+    "engine": getattr(client, "engine", "api")})
 def run_extract(project, pages: list[int], client, *, batch: bool = False, budget_usd: float | None = None,
                 retry_failed: bool = False, model: str = MODEL, out_dir: Path | None = None,
                 progress=None, cancel=None) -> ExtractRunResult:
@@ -861,7 +874,8 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
 
     if st.batch:
         try:
-            b = client.messages.batches.retrieve(st.batch["id"])
+            with eventlog.op("ai", engine="api", model=model, call="batch.retrieve"):
+                b = client.messages.batches.retrieve(st.batch["id"])
         except Exception as e:  # noqa: BLE001
             p = classify_error(e)
             raise p if p else e
@@ -914,7 +928,8 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
         to_read = [r for r in project.template.regions_for(pno) if r.name not in color_tags]
         reqs.append({"custom_id": f"page-{pno}", "params": build_params(project, pno, src_doc, model, to_read)})
     try:
-        b = client.messages.batches.create(requests=reqs)
+        with eventlog.op("ai", engine="api", model=model, call="batch.create", cards=len(reqs)):
+            b = client.messages.batches.create(requests=reqs)
     except Exception as e:  # noqa: BLE001
         p = classify_error(e)
         raise p if p else e
@@ -1016,6 +1031,8 @@ def _log_run(tm, state, st, failed0, n_read, n_left, engine, model, batch, spent
     from app.applog import context
 
     new_failed = {p: r for p, r in st.failed.items() if failed0.get(p) != r}
+    if new_failed:
+        eventlog.add(failed_pages=sorted(new_failed), failed_why=sorted(set(new_failed.values()))[:5])
     with context(프로젝트=project.root.name):
         for p, r in sorted(new_failed.items()):
             log.warning("%d쪽 읽기 실패: %s", p, r)
@@ -1304,7 +1321,7 @@ def _prepare_read(client, project, pno, src_doc, model, base, regions):
             try:
                 return regions_from_json(reply.regions_json, kinds, no_icons), 0.0, reply.cost_equiv_usd
             except (KeyError, TypeError, ValueError) as e:
-                raise CardError(f"응답 오류: {e}")
+                raise CardError(f"응답 오류: {e}") from e
         return run_cc
     params = build_params(project, pno, src_doc, model, regions)
 
@@ -1314,13 +1331,13 @@ def _prepare_read(client, project, pno, src_doc, model, base, regions):
         except Exception as e:  # noqa: BLE001
             p = classify_error(e)
             if p is None:
-                raise CardError(f"요청 오류: {getattr(e, 'message', e)}")
-            raise p
+                raise CardError(f"요청 오류: {getattr(e, 'message', e)}") from e
+            raise p from e
         c = cost_usd(msg.usage, model) if getattr(msg, "usage", None) else 0.0
         try:
             return parse_response(msg, kinds, no_icons), c, 0.0
         except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:
-            raise CardError(f"응답 오류: {e}")
+            raise CardError(f"응답 오류: {e}") from e
     return run_api
 
 
@@ -1431,6 +1448,9 @@ def flag_lookalikes(base: Path, pages: list[int] | None = None) -> int:
     return n
 
 
+@eventlog.traced("file", lambda project, pages, client, *, check_model, **k: {
+    "step": "recheck", **eventlog.where(project.root), "pages": len(pages), "model": check_model,
+    "engine": getattr(client, "engine", "api")})
 def run_recheck(project, pages: list[int], client, *, base: Path, check_model: str,
                 progress=None, cancel=None) -> RecheckResult:
     """base의 추출 결과에서 '확인 필요' 칸만 check_model로 다시 읽는다. 끊겨도 다시 부르면 이어 간다.

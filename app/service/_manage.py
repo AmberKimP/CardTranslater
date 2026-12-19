@@ -418,10 +418,12 @@ def install_claude_code(progress: _base.ProgressFn = _base._noop, cancel: _base.
 
 def start_logging() -> Path:
     """동작 로그를 열고 시작 정보(버전·Windows·데이터 폴더·엔진·Claude Code 위치)를 남긴다. 로그 파일 경로."""
-    from app import applog
+    from app import applog, eventlog
 
     path = applog.setup()
-    applog.log_startup({"data_dir": str(_settings.data_dir()), "engine": _settings.engine_status(), "claude": find_claude()})
+    extra = {"data_dir": str(_settings.data_dir()), "engine": _settings.engine_status(), "claude": find_claude()}
+    applog.log_startup(extra)
+    eventlog.start("gui", extra)  # 기계 분석용 이벤트 로그 (scripts/events.py)
     return path
 
 
@@ -443,7 +445,8 @@ def timing_report(text: str | None = None, last: int = 400) -> str:
 
 
 def export_logs(dest: Path) -> Path:
-    """로그 파일과 환경 정보(버전·Windows·엔진·Claude Code 위치)를 zip 하나로 묶는다. API 키는 가린다."""
+    """최근 이틀의 로그(이벤트 로그 포함)와 환경 정보(버전·Windows·엔진·Claude Code 위치)를 zip 하나로 묶는다.
+    API 키는 가린다."""
     from app import applog
 
     extra = {"data_dir": str(_settings.data_dir()), "engine": _settings.engine_status(), "claude": find_claude()}

@@ -20,6 +20,8 @@ import queue as _queue
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from typing import Callable
 
+from app import eventlog
+
 MAX_WORKERS = 4  # 4보다 늘려도 거의 빨라지지 않는다 (프로세스 시작·캐시 데우기 비용)
 MIN_PAGES = 6  # 이보다 적으면 나누는 비용이 더 크다
 PARTS_PER_WORKER = 1  # 묶음 수 = 동시 수 × 이것 (20쪽: 2배로 나누면 16.5초, 1배 14.0초)
@@ -110,6 +112,17 @@ class WorkerCrashed(RuntimeError):
     """작업 프로세스가 일하던 중에 죽었다 (같은 일을 화면 프로세스에서 다시 하면 앱이 죽을 수 있다)."""
 
 
+def _call_part(fn: Callable, part: list, k: int, *args):
+    """(작업 프로세스) fn을 부른다. 예외는 프로세스를 건너며 스택을 잃으므로 난 곳을 붙여 보낸다 (이벤트 로그)."""
+    try:
+        return fn(part, k, *args)
+    except BaseException as e:
+        eventlog.tag_origin(e)
+        raise
+
+
+@eventlog.traced("pool", lambda fn, parts, part_args, workers, *a, **k: {
+    "name": fn.__name__, "workers": workers, "parts": len(parts), "items": sum(map(len, parts))})
 def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: int,
               on_tick: Callable[[dict], None] | None = None, cancel=None) -> list:
     """fn(part, k, *part_args[k])를 묶음마다 프로세스에서 돌려 결과를 묶음 순서대로 돌려준다.
@@ -133,12 +146,14 @@ def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: 
                 break
             counts[st] = counts.get(st, 0) + 1
             changed = True
+        if changed:
+            eventlog.mark("first_ms")  # 작업 프로세스가 떠서 첫 일을 알릴 때까지
         if changed and on_tick:
             on_tick(dict(counts))
 
     ex = ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init_worker,
                              initargs=(ticks, cancel_ev))
-    futs = {ex.submit(fn, part, k, *part_args[k]): k for k, part in enumerate(parts)}
+    futs = {ex.submit(_call_part, fn, part, k, *part_args[k]): k for k, part in enumerate(parts)}
     pending = set(futs)
     try:
         while pending:
@@ -212,6 +227,7 @@ def run_or_fallback(parallel_fn: Callable, serial_fn: Callable, run_dir):
         return parallel_fn()
     except (WorkersFailed, MergeMismatch) as e:
         logging.getLogger("cardtranslater.parallel").warning("동시 처리 대신 한 프로세스로: %s", e)
+        eventlog.emit("pool.fallback", err=e)
         cleanup_parts(run_dir)
         return serial_fn()
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import time
 import zipfile
 
 import pytest
@@ -406,3 +408,99 @@ def test_export_and_timing_report_read_archives(logdir):
         assert any(n.startswith(applog.LOG_STEM + "_") for n in names)
         t = z.read("timings.txt").decode("utf-8")
         assert "extract_project" in t and "translate_project" in t
+
+
+# ---------------------------------------------------------------- 묶어서 저장: 최근 이틀치·이벤트 로그
+def _ago(hours: float) -> str:
+    return applog._clock(time.time() - hours * 3600)
+
+
+def _zip(tmp_path) -> dict:
+    with zipfile.ZipFile(applog.export(tmp_path / "x.zip")) as z:
+        return {n: z.read(n).decode("utf-8").replace("\r\n", "\n") for n in z.namelist()}
+
+
+def test_export_keeps_only_last_two_days(logdir, tmp_path):
+    d = logdir.parent
+    (d / "cardtranslater_20200101-000000_20200102-000000.log").write_text(
+        "2020-01-01 00:00:00,000 INFO 아주 옛날 [시간] 작업 옛일\n", encoding="utf-8")
+    (d / "cardtranslater_20200103-000000_20200104-000000.log").write_text(
+        f"{_ago(49)},000 ERROR 옛 오류\nTraceback 옛 스택\n{_ago(47)},000 ERROR 새 오류\nTraceback 새 스택\n",
+        encoding="utf-8")
+    applog.log.info("지금")
+    got = _zip(tmp_path)
+    assert "cardtranslater_20200101-000000_20200102-000000.log" not in got
+    mixed = got["cardtranslater_20200103-000000_20200104-000000.log"]
+    assert "새 오류" in mixed and "새 스택" in mixed and "옛" not in mixed
+    assert "지금" in got[applog.LOG_NAME]
+    assert "옛일" not in "".join(got.values())
+
+
+def test_export_keeps_recent_crash_of_app_started_long_ago(logdir, tmp_path):
+    """스택에는 시각이 없다: 사흘 전에 켠 앱이 오늘 죽었으면 남고, 그 전에 끝난 구간은 빠진다."""
+    crash = applog._state["crash"]
+    crash.seek(0)
+    crash.truncate()
+    crash.write(f"\n=== 시작 {_ago(100)} ===\n옛 죽음\n\n=== 시작 {_ago(72)} ===\n오늘 죽음\n\n=== 시작 {_ago(1)} ===\n")
+    crash.flush()
+    got = _zip(tmp_path)["crash.log"]
+    assert "오늘 죽음" in got and "옛 죽음" not in got
+
+
+def test_export_event_log_stays_readable_after_trimming(logdir, tmp_path, capsys):
+    """오래된 줄은 빠지되, 실행 정보·끝나지 않은 동작·최근 오류의 스택이 남아 질의 도구로 읽힌다."""
+    from datetime import datetime, timedelta
+
+    from scripts import events
+
+    d = logdir.parent / "events"
+    d.mkdir()
+
+    def write(run, rows):
+        lines = [json.dumps({"ts": (datetime.now().astimezone() - timedelta(hours=h)).isoformat(timespec="milliseconds"),
+                             "mono": 1000.0 - h, "run": run, "ev": ev, **f}, ensure_ascii=False) for h, ev, f in rows]
+        f = d / f"events_20260101-000000_{run}_001.jsonl"
+        f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return f
+
+    err = {"id": 9, "fp": "abc", "type": "E", "cause": "E", "at": "a:1 f", "msg": "m"}
+    end = {"ok": True, "outcome": "ok", "dur_ms": 5}
+    old = write("a" * 12, [(90, "run.start", {"pid": 1}), (80, "run.end", {"exit_code": 0})])
+    t = time.time() - 80 * 3600
+    os.utime(old, (t, t))
+    write("b" * 12, [
+        (90, "run.start", {"pid": 1, "kind": "gui"}),
+        (80, "job.start", {"op": 1, "job": 1, "name": "옛작업"}), (79, "job.end", {"op": 1, "job": 1, "name": "옛작업", **end}),
+        (78, "error.stack", {**err, "stack": ["app/x.py:1 f"]}), (77, "error.stack", {**err, "fp": "zzz", "stack": []}),
+        (70, "job.start", {"op": 2, "job": 2, "name": "멈춘작업"}),
+        (3, "job.start", {"op": 3, "job": 3, "name": "새작업"}),
+        (2, "job.end", {"op": 3, "job": 3, "name": "새작업", **end, "ok": False, "outcome": "error", "err": err})])
+    got = _zip(tmp_path)
+    names = [n for n in got if n.startswith("events/")]
+    assert names == [f"events/events_20260101-000000_{'b' * 12}_001.jsonl"]
+    assert "옛작업" not in got[names[0]] and "zzz" not in got[names[0]]
+
+    out = tmp_path / "unpacked"
+    with zipfile.ZipFile(tmp_path / "x.zip") as z:
+        z.extractall(out)
+
+    def ask(*a):
+        assert events.main([*a, "--dir", str(out / "events")]) == 0
+        return json.loads(capsys.readouterr().out)["items"]
+
+    assert ask("runs")[0]["kind"] == "gui"
+    assert [x["what"] for x in ask("open")] == ["job:멈춘작업"]
+    assert ask("errors", "--fp", "abc")[0]["stack"] == ["app/x.py:1 f"]
+
+
+def test_export_includes_the_running_event_log(logdir, tmp_path):
+    from app import eventlog
+
+    eventlog.start("gui", directory=logdir.parent / "events")
+    try:
+        with eventlog.job("지금작업", "gui"):
+            got = _zip(tmp_path)
+    finally:
+        eventlog.stop()
+    (name,) = [n for n in got if n.startswith("events/")]
+    assert "run.start" in got[name] and "지금작업" in got[name]

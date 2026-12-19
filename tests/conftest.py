@@ -56,6 +56,15 @@ def _isolated_user_files(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _event_log_off():
+    """이벤트 로그를 켠 시험이 다음 시험에 켜진 채로 남기지 않게."""
+    yield
+    from app import eventlog
+
+    eventlog.stop()
+
+
+@pytest.fixture(autouse=True)
 def _no_installed_font_pack(monkeypatch, tmp_path_factory):
     """이 PC에 설치된 글꼴 묶음(%LOCALAPPDATA%)을 테스트가 보지 않게 (빈 폴더)."""
     monkeypatch.setenv("CARDTRANSLATER_FONT_PACK", str(tmp_path_factory.mktemp("fontpack")))

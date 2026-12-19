@@ -21,12 +21,12 @@ import json
 import logging
 import re
 import shutil
-import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from app import formats
+from app.eventlog import TimedRLock
 from app.jsonio import write_json
 from app.formats import NewerFormatError  # noqa: F401 (화면·service가 workspace에서 잡는다)
 
@@ -50,17 +50,17 @@ def read_json(p: Path) -> dict:
 
 # 추출 결과(쪽 파일) 읽고-고치고-쓰기를 한 번에: ② 원문 확인에서 뒤에서 다시 읽는 스레드와 화면이 같은 쪽 파일을
 # 고칠 때 한쪽 고침이 사라지지 않게 (_update_cell·save_source·apply_region 등이 잡는다. 같은 스레드는 다시 잡아도 됨)
-EXTRACT_LOCK = threading.RLock()
+EXTRACT_LOCK = TimedRLock("extract")
 
 
 # 결과 폴더(cleared/·translated/) 바꿔 넣기를 한 번에 하나씩 (service._erase_compose._commit, 초기화·휴지통 되살리기).
 # 화면은 bg_erase.run_exclusive로 뒤에서 지우기를 먼저 멈추지만, 그 규칙을 지키지 않는 화면이 생겨도 두 작업이 같은
 # 폴더를 엇갈려 바꿔 넣지 않게 엔진에서도 막는다 (같은 스레드는 다시 잡아도 됨)
-OUTPUT_LOCK = threading.RLock()
+OUTPUT_LOCK = TimedRLock("output")
 
 
 # project.json 읽고-고치고-쓰기를 한 번에 (열 때 형식 고쳐 쓰기와 상태 바꾸기가 서로의 고침을 지우지 않게)
-PROJECT_LOCK = threading.RLock()
+PROJECT_LOCK = TimedRLock("project")
 _UPGRADE_FAILED: set[str] = set()  # 형식 번호를 고쳐 쓰지 못한 project.json (읽기 전용 등: 열 때마다 다시 기다리지 않게)
 
 

@@ -65,6 +65,8 @@ def run_exclusive(parent, title: str, job: worker.Job, on_done, on_failed=None) 
 class _BgJob(worker.Job):
     """작업 스레드를 낮은 우선순위로 돌리는 Job (boost되면 보통 우선순위)."""
 
+    source = "gui-bg"
+
     def __init__(self, owner: "BackgroundEraser", *a, **k):
         super().__init__(*a, **k)
         self.owner = owner

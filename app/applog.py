@@ -30,10 +30,13 @@ import time
 import zipfile
 from pathlib import Path
 
+from app import eventlog
+
 LOG_NAME = "cardtranslater.log"
 LOG_STEM = "cardtranslater"  # 옮긴 로그: cardtranslater_<시작>_<끝>.log
 MAX_LINES = 5000  # 지금 로그가 이 줄 수를 넘으려 하면 시각 이름으로 옮기고 새로 시작
 MAX_BYTES = 2_000_000  # 긴 줄(Claude 지시문 등)로 줄 수보다 먼저 커질 때를 막는 안전 한도
+EXPORT_DAYS = 2  # 묶어서 저장할 때 넣는 기간 (지금부터 거꾸로 48시간)
 KEEP_ARCHIVES = 20  # 옮긴 로그는 새것부터 이만큼만 남긴다
 _STAMP_RE = re.compile(rb"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})", re.M)
 _KEY_RE = re.compile(r"sk-ant-[A-Za-z0-9_\-]{4,}")
@@ -184,6 +187,11 @@ def archive_order(f: Path) -> tuple:
 
 def _stamp(t: float) -> str:
     return time.strftime("%Y%m%d-%H%M%S", time.localtime(t))
+
+
+def _clock(t: float) -> str:
+    """로그 줄 앞에 적는 것과 같은 모양의 시각."""
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t))
 
 
 def _scan(path: Path) -> tuple[int, float | None, float | None]:
@@ -351,11 +359,13 @@ def setup(directory: Path | None = None) -> Path:
 
     def excepthook(t, v, tb):
         log.critical("처리되지 않은 예외", exc_info=(t, v, tb))
+        eventlog.unhandled(v)
         sys.__excepthook__(t, v, tb)
 
     def thread_hook(args):
         log.critical("작업 스레드에서 처리되지 않은 예외 (%s)", getattr(args.thread, "name", "?"),
                      exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+        eventlog.unhandled(args.exc_value, getattr(args.thread, "name", None))
 
     sys.excepthook = excepthook
     threading.excepthook = thread_hook
@@ -369,26 +379,60 @@ def log_startup(extra: dict | None = None) -> None:
     log.info("=== CardTranslater 시작 === %s", json.dumps(info, ensure_ascii=False, default=str))
 
 
+_LINE_STAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+_CRASH_START_RE = re.compile(r"^=== 시작 (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) ===$", re.M)
+
+
+def _recent_lines(text: str, since: str, mtime: str) -> str:
+    """since(YYYY-MM-DD HH:MM:SS)부터의 줄만. 시각이 없는 줄(스택 등)은 바로 앞 줄을 따르고, 첫 시각보다 앞이면
+    파일을 마지막으로 쓴 시각으로 정한다."""
+    keep, out = mtime >= since and not _LINE_STAMP_RE.search(text), []
+    for ln in text.splitlines(keepends=True):
+        m = _LINE_STAMP_RE.match(ln)
+        if m:
+            keep = m.group(0) >= since
+        if keep:
+            out.append(ln)
+    return "".join(out)
+
+
+def _recent_crashes(text: str, since: str, mtime: str) -> str:
+    """crash.log에서 since 뒤에 났을 수 있는 구간만. 스택에는 시각이 없어, 구간이 끝난 때(다음 시작 또는 파일을
+    마지막으로 쓴 때)로 고른다: 사흘 전에 켠 앱이 오늘 죽었으면 남아야 한다."""
+    starts = list(_CRASH_START_RE.finditer(text))
+    ends = [m.group(1) for m in starts[1:]] + [mtime]
+    stops = [m.start() for m in starts[1:]] + [len(text)]
+    return "".join(text[m.start():stop] for m, end, stop in zip(starts, ends, stops) if end >= since)
+
+
 def export(dest: Path, extra: dict | None = None) -> Path:
-    """로그 파일들과 환경 정보(system.json)를 zip 하나로 묶는다. 묶은 파일 경로를 돌려준다."""
+    """최근 EXPORT_DAYS일의 로그(동작 로그·crash.log·이벤트 로그)와 환경 정보(system.json)를 zip 하나로 묶는다.
+    묶은 파일 경로를 돌려준다."""
     d = Path(_state["file"]).parent if _state.get("file") else log_dir()
     h = _state.get("handler")
     if h:
         h.flush()
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - EXPORT_DAYS * 86400
+    since = _clock(cutoff)
     info = {"build": build_info(), "windows": platform.platform(), "python": sys.version.split()[0],
-            "exported": time.strftime("%Y-%m-%d %H:%M:%S")}
+            "exported": _clock(time.time()), "logs_since": since}
     info.update(extra or {})
     texts = []
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
         files = sorted(d.glob("*.log*")) if d.exists() else []
         logs = set(log_files(d))
         for f in files:
-            t = mask(f.read_text(encoding="utf-8", errors="replace"))
+            pick = _recent_crashes if f.name == "crash.log" else _recent_lines
+            t = mask(pick(f.read_text(encoding="utf-8", errors="replace"), since, _clock(f.stat().st_mtime)))
+            if not t:
+                continue
             z.writestr(f.name, t)
             if f in logs:
                 texts.append((f.stat().st_mtime, t))
+        for name, t in eventlog.recent(d / "events", cutoff):
+            z.writestr(f"events/{name}", mask(t))
         z.writestr("system.json", mask(json.dumps(info, ensure_ascii=False, indent=2, default=str)))
         joined = "\n".join(t for _m, t in sorted(texts))
         if TIME_TAG in joined:  # 단계별 시간만 모은 표 (묶은 로그에서)

@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from app import josa
+from app import eventlog, josa
 from app.jsonio import write_json
 
 log = logging.getLogger("cardtranslater.translate")
@@ -254,6 +254,8 @@ def _icon_hint(batch, icons: dict | None) -> str:
             + json.dumps(info, ensure_ascii=False))
 
 
+@eventlog.traced("file", lambda project_dir, sources, glossary, client, model, **k: {
+    "step": "translate", **eventlog.where(project_dir), "model": model, "engine": getattr(client, "engine", "api")})
 def run_translate(project_dir: Path, sources, glossary: list[dict], client, model: str, *,
                   game: str, work_dir: Path, progress=None, cancel=None,
                   icons: dict | None = None, by: str | None = None) -> TranslateResult:

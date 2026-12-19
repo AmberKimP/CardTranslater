@@ -15,7 +15,7 @@ import cv2
 import numpy as np
 
 from app.jsonio import write_json
-from app import applog, report
+from app import applog, eventlog, report
 from app.erase import erase_page, find_background_image, load_image_rgb, render_on_image_grid
 from app.project import ensure_not_source, load_project, parse_page_spec, sha256_file
 from app.typeset_compose import safe_name
@@ -203,6 +203,8 @@ def _boxes(page) -> dict:
 
 
 # ---------------------------------------------------------------- 7단계: 지우기
+@eventlog.traced("file", lambda project_dir, pages, *, test=False, **k: {
+    "step": "erase", **eventlog.where(project_dir), "test": test})
 def erase(project_dir: Path | str, pages: str, *, test: bool = False, out_root: Path | str = "test_runs",
           progress: _base.ProgressFn | None = None, cancel: _base.CancelToken | None = None,
           workers: int | None = None) -> EraseResult:
@@ -673,6 +675,8 @@ def compose(project_dir: Path | str, *, excel: Path | str | None = None, cleared
     return res
 
 
+@eventlog.traced("file", lambda project, *a, test=False, **k: {
+    "step": "compose", **eventlog.where(project.root), "test": test})
 def _compose_into_final(project, cleared_dir: Path, cards: dict | None, source: str, progress, cancel, *,
                         pages: str | None = None, test: bool = False, out_root: Path | str = "test_runs",
                         issues: list[str] | None = None, rows: int = 0) -> ComposeResult:

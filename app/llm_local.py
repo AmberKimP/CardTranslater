@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from app import eventlog
 from app.extract import Paused
 from app.extract_cc import CardError, NotAvailable
 
@@ -49,7 +50,7 @@ def schema_error(value, schema: dict, where: str = "답") -> str | None:
     if t in _TYPES and (not isinstance(value, _TYPES[t]) or (isinstance(value, bool) and t in ("integer", "number"))):
         return f"{where}: {t}이(가) 아님"
     if "enum" in schema and value not in schema["enum"]:
-        return f"{where}: 정해진 값이 아님 ({str(value)[:40]})"
+        return f"{where}: 정해진 값이 아님 ({eventlog.outside_text(str(value)[:40])})"
     if isinstance(value, dict):
         props = schema.get("properties", {})
         for k in schema.get("required", []):
@@ -61,7 +62,7 @@ def schema_error(value, schema: dict, where: str = "답") -> str | None:
                 if e:
                     return e
             elif schema.get("additionalProperties") is False:
-                return f"{where}: 모르는 항목 {k}"
+                return f"{where}: 모르는 항목 {eventlog.outside_text(str(k))}"
     if isinstance(value, list) and "items" in schema:
         for i, v in enumerate(value):
             e = schema_error(v, schema["items"], f"{where}[{i}]")
@@ -91,6 +92,8 @@ class LocalClient:
             raise NotAvailable(f"OpenAI 호환 서버가 아닙니다: {self.base_url}")
         return sorted(str(m["id"]) for m in items if isinstance(m, dict) and m.get("id"))
 
+    @eventlog.traced("ai", lambda self, prompt, schema, model, system: {
+        "engine": ENGINE, "model": model, "in_chars": len(prompt) + len(system)})
     def ask_json(self, prompt: str, schema: dict, model: str, system: str) -> dict:
         use_schema, use_effort = self._schema_ok, self._effort_ok
         while True:
@@ -129,6 +132,9 @@ class LocalClient:
         if use_effort:
             body["reasoning_effort"] = "none"
         d = self._call("/chat/completions", body, self.timeout_s)
+        usage = d.get("usage") if isinstance(d, dict) else None
+        if isinstance(usage, dict):
+            eventlog.add(tokens_in=usage.get("prompt_tokens"), tokens_out=usage.get("completion_tokens"))
         try:
             choice = d["choices"][0]
             text = choice["message"]["content"]
@@ -174,6 +180,11 @@ class LocalClient:
 
 
 def _error_text(e: urllib.error.HTTPError) -> str:
+    """_server_text를 이벤트 로그에는 길이만 남게 (서버가 보낸 지시문을 되풀이하기도 한다)."""
+    return eventlog.outside_text(_server_text(e))
+
+
+def _server_text(e: urllib.error.HTTPError) -> str:
     """오류 응답의 설명 ({"error": {"message"}} · {"error": "…"} · 글)."""
     try:
         raw = e.read().decode("utf-8", "replace")
