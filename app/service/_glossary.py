@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app import costs
 from app.josa import fit_josa, is_hangul, josa_after
 from app.project import load_project
 from app.service import _extract
@@ -93,6 +94,7 @@ def finish_extraction(project_dir: Path | str, *, accept_issues: bool = False, e
         except Exception as e:  # noqa: BLE001
             return GlossaryReviewResult("blocked", issues=issues,
                                         reason=str(e) if engine == "local" else f"{engine} 엔진을 쓸 수 없습니다: {e}")
+    costs.attach(client, info.dir)
     try:
         terms, api_usd, equiv = glossary.find_candidates(info, sources, client, model,
                                                          info.game_dir / "work" / "glossary")

@@ -50,6 +50,7 @@ from app.service import _review  # noqa: F401
 from app.service import _test_runs  # noqa: F401
 from app.service import _manage  # noqa: F401
 from app.service import _source_check  # noqa: F401
+from app.service import _costs  # noqa: F401
 
 
 def _gather() -> None:
@@ -66,7 +67,7 @@ def _gather() -> None:
 
 
 _SUBMODULES = (_base, _erase_compose, _extract, _glossary, _translate_erase, _overview, _fonts, _regions, _settings,
-               _cells_icons, _review, _test_runs, _manage, _source_check)
+               _cells_icons, _review, _test_runs, _manage, _source_check, _costs)
 _gather()
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from app import costs
 from app.service import _base
 from app.service import _extract
 from app.service import _settings
@@ -38,7 +39,7 @@ def font_plans(project_dir: Path | str, group: str | None = None, files: list | 
         eng = _settings.get_settings().engine
         try:
             if _settings.engine_status()[eng]:
-                client = ClaudeCodeClient() if eng == "claude-code" else make_client()
+                client = costs.attach(ClaudeCodeClient() if eng == "claude-code" else make_client(), info.dir)
         except Exception:  # noqa: BLE001 - 추천만 못 받는다
             client = None
     out = []

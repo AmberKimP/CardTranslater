@@ -529,6 +529,23 @@ class ProjectPage(QWidget):
         nl.addWidget(self.notice_label, 1)
         nl.addWidget(self.notice_btn)
         self.notice_row.setVisible(False)
+        # API 키로 쓸 때만: 지금까지 쓴 금액과 예산
+        self.cost_row = QWidget()
+        self.cost_label = QLabel()
+        self.cost_label.setStyleSheet("color: #52606D")
+        self.cost_label.setToolTip("이 프로젝트에서 API 키로 쓴 금액을 앱이 정가로 계산한 값입니다 (1.57.0부터 셉니다).\n"
+                                   "실제 청구액은 Anthropic 콘솔에서 확인하세요.")
+        self.b_budget = QPushButton("예산…")
+        self.b_budget.setToolTip("예산에 닿으면 새 요청을 보내지 않고 멈춘 뒤 물어봅니다")
+        self.b_budget.setProperty("ui_code_late", True)
+        self.b_budget.clicked.connect(lambda _c=False: self.edit_budget())
+        cl = QHBoxLayout(self.cost_row)
+        cl.setContentsMargins(0, 2, 0, 0)
+        cl.setSpacing(8)
+        cl.addWidget(self.cost_label)
+        cl.addWidget(self.b_budget)
+        cl.addStretch(1)
+        titles.addWidget(self.cost_row)
         steps_card = card(steps, outs, self.notice_row, margins=(10, 10, 10, 10), spacing=8)
         files_card = card(edit, scope_row, self.body, margins=(12, 10, 12, 12), spacing=8)
         lay = QVBoxLayout(self)
@@ -654,6 +671,7 @@ class ProjectPage(QWidget):
         self.title.setText(o["name"])
         gv = f" · 용어집 {o['glossary_version']}번째 확정본" if o.get("glossary_version") else ""
         self.sub.setText(f"게임: {o['game']} · 상태: {o['status_label']}{gv}")
+        self._show_cost(o["api_cost"])
         lim = o.get("card_limit")
         self.banner.setVisible(bool(lim))
         if lim:
@@ -772,6 +790,30 @@ class ProjectPage(QWidget):
                 self.edit_regions()
         elif key in self.step_fns:
             self.step_fns[key]()
+
+    def _show_cost(self, c: dict) -> None:
+        from app.qt.step_common import usd
+
+        # 설정은 구독이어도 ① 추출 창에서 이번만 API 키를 골랐으면 보인다
+        self.cost_row.setVisible(service.uses_api() or self.steps.extract_engine == "api")
+        self.cost_label.setText(f"API 사용료: 지금까지 약 {usd(c['spent_usd'])} · 예산 "
+                                + (usd(c["budget_usd"]) if c["budget_usd"] else "없음"))
+
+    def edit_budget(self) -> bool:
+        """프로젝트의 API 예산을 정한다. 바꿨으면 True."""
+        c = service.api_cost(self.project_dir)
+        v, ok = QInputDialog.getDouble(self, "프로젝트 예산",
+                                       "이 프로젝트에 API로 쓸 최대 금액(달러)입니다. 0이면 예산 없이 씁니다.\n"
+                                       "닿으면 멈추고 물어봅니다 (이미 보낸 요청 몫만큼은 조금 넘을 수 있습니다).",
+                                       c["budget_usd"] or 0.0, 0.0, 100000.0, 2)
+        if not ok:
+            return False
+        try:
+            self._show_cost(service.set_api_budget(self.project_dir, v))
+        except OSError as e:
+            show_problem(self, "예산을 저장하지 못했습니다", str(e))
+            return False
+        return True
 
     def turn_off_card_limit(self):
         service.set_card_limit(self.project_dir, None)

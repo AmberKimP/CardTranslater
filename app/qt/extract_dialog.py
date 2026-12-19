@@ -7,16 +7,19 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 from app import service
-from app.qt.dialogs import allow_maximize, card, grey_note, hint_bar, page_title, set_ok_text, show_error, subtitle
-from app.qt.step_common import ENGINE_LABELS, MODE_LABELS
+from app.qt.dialogs import allow_maximize, card, grey_note, hint_bar, page_title, set_hint, set_ok_text, show_error, subtitle
+from app.qt.step_common import ENGINE_LABELS, MODE_LABELS, usd
 
 
 # ================================================================ 추출
 class ExtractDialog(QDialog):
     """추출할 그룹·모드·엔진 고르기."""
 
-    def __init__(self, groups: list[str], parent=None, card_limit: int | None = None, summary: str = ""):
+    def __init__(self, groups: list[str], parent=None, card_limit: int | None = None, summary: str = "",
+                 estimate: dict | None = None):
+        """estimate: service.extract_estimate (API 키를 고르면 예상 금액을 보인다)."""
         super().__init__(parent)
+        self.estimate = estimate
         self.setWindowTitle("글자 추출")
         allow_maximize(self)
         self.summary = hint_bar(summary, "info")
@@ -78,8 +81,25 @@ class ExtractDialog(QDialog):
         lay.addWidget(self.summary)
         lay.addWidget(card(form))
         lay.addWidget(note)
+        self.cost = hint_bar("", "info")
+        lay.addWidget(self.cost)
         lay.addWidget(bb)
         self.setMinimumWidth(560)
+        self.engine.currentIndexChanged.connect(self._sync_cost)
+        self.modes.buttonToggled.connect(self._sync_cost)
+        self.limit_on.toggled.connect(self._sync_cost)
+        self.limit_n.valueChanged.connect(self._sync_cost)
+        self._sync_cost()
+
+    def _sync_cost(self, *_a) -> None:
+        """API 키일 때만: 지금 고른 방식·장수로 읽을 카드의 예상 금액."""
+        show = self.estimate is not None and self.engine.currentData() == "api"
+        self.cost.setVisible(show)
+        if show:
+            n = sum(not read for f in self.estimate["files"] for read in f[:self.card_limit()])
+            mode = self.modes.checkedButton().property("key")
+            set_hint(self.cost, f"예상 API 사용료: 약 {usd(n * self.estimate['per_card'][mode])} (카드 {n}장, 어림한 값이라 "
+                                "실제와 다를 수 있습니다)")
 
     def choice(self) -> tuple[str | None, str, str]:
         return self.group.currentData(), self.modes.checkedButton().property("key"), self.engine.currentData()

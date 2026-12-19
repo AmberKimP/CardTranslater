@@ -9,15 +9,17 @@ from __future__ import annotations
 from PySide6.QtWidgets import QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QLabel, QRadioButton, QVBoxLayout
 
 from app import service
-from app.qt.dialogs import grey_note, page_title, set_ok_text
+from app.qt.dialogs import grey_note, hint_bar, page_title, set_hint, set_ok_text
 from app.qt.glossary_review import TRANSLATE_MODES
+from app.qt.step_common import usd
 
 
 class TranslateOptionsDialog(QDialog):
     """scope_label: 목록에서 고른 항목 설명 (전체를 골랐으면 None — 범위 칸을 보이지 않는다).
     결과: only_selected (고른 항목만?), model ('sonnet' | 'opus')."""
 
-    def __init__(self, parent=None, scope_label: str | None = None):
+    def __init__(self, parent=None, scope_label: str | None = None, estimates: tuple[dict, dict] | None = None):
+        """estimates: API 키일 때만 (전체, 고른 항목)의 service.translate_estimate."""
         super().__init__(parent)
         self.setWindowTitle("④ 전체 번역")
         self.scoped = scope_label is not None
@@ -55,8 +57,20 @@ class TranslateOptionsDialog(QDialog):
             lay.addWidget(QLabel("번역 방식"))
             lay.addWidget(self.mode)
             lay.addWidget(grey_note("보통 번역으로 충분합니다. 정밀 번역은 느리고 사용량이 많습니다."))
+        self.estimates = estimates
+        self.cost = hint_bar("", "info")
+        self.cost.setVisible(estimates is not None)
+        lay.addWidget(self.cost)
         lay.addWidget(bb)
         self.setMinimumWidth(420)
+        self.mode.currentIndexChanged.connect(self._sync_cost)
+        self.scope_sel.toggled.connect(self._sync_cost)
+        self._sync_cost()
+
+    def _sync_cost(self, *_a) -> None:
+        if self.estimates is not None:
+            v = self.estimates[1 if self.only_selected else 0][self.model]
+            set_hint(self.cost, f"예상 API 사용료: 약 {usd(v)} (어림한 값이라 실제와 다를 수 있습니다)")
 
     @property
     def only_selected(self) -> bool:

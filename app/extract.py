@@ -27,7 +27,7 @@ import re
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from app import eventlog, formats
+from app import costs, eventlog, formats
 from app.jsonio import write_json
 from app.progress import Cancelled, active_cancel
 from app.regions import text_only
@@ -610,24 +610,33 @@ def send_message(client, params: dict, fallback: bool = False):
     with eventlog.op("ai", engine="api", model=params.get("model")) as op:
         def log_usage(m):
             usage = getattr(m, "usage", None)
-            if usage is not None and eventlog.enabled():
-                op.add(**eventlog.token_counts(usage), cost_usd=round(cost_usd(usage, params.get("model", MODEL)), 6))
+            if usage is None:
+                return
+            used = getattr(m, "model", None)  # 거절되면 대체 모델이 답한다: 답한 모델의 단가로
+            usd = cost_usd(usage, used if used in PRICE_PER_MTOK else params.get("model", MODEL))
+            costs.add(client, usd)
+            if eventlog.enabled():
+                op.add(**eventlog.token_counts(usage), cost_usd=round(usd, 6))
 
         if cancel:
             cancel.check()  # 이미 취소함: 보내지 않는다
+        costs.check(client)
         if stream is None:
             msg = api.create(**params, **kw)
         else:
             with stream(**params, **kw) as s:
                 started = False  # 첫 조각(message_start)을 받아야 그때까지의 사용량을 알 수 있다
-                for event in s:
-                    kind = getattr(event, "type", "")
-                    started = started or kind == "message_start"
-                    if cancel and cancel.cancelled and kind != "message_stop":  # 다 받았으면 버리지 않는다
-                        if started:  # 청구될 몫의 하한: 입력은 다, 출력은 받은 만큼보다 적게 적혀 있다
-                            log_usage(s.current_message_snapshot)
-                        raise Cancelled()  # with를 나가며 연결을 닫는다
-                msg = s.get_final_message()
+                try:
+                    for event in s:
+                        kind = getattr(event, "type", "")
+                        started = started or kind == "message_start"
+                        if cancel and cancel.cancelled and kind != "message_stop":  # 다 받았으면 버리지 않는다
+                            raise Cancelled()  # with를 나가며 연결을 닫는다
+                    msg = s.get_final_message()
+                except Exception:  # 취소·받다가 끊김
+                    if started:  # 청구될 몫의 하한: 입력은 다, 출력은 받은 만큼보다 적게 적혀 있다
+                        log_usage(s.current_message_snapshot)
+                    raise
         log_usage(msg)
         op.add(stop_reason=getattr(msg, "stop_reason", None))
         if cancel and cancel.cancelled:
@@ -934,6 +943,7 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
         if b.processing_status != "ended":
             st.reason = f"일괄 작업 {st.batch['id']} 처리 중 (보통 1시간 안, 최대 24시간). 나중에 다시 실행하면 결과를 받아 온다"
             return result("waiting_batch")
+        spent0 = st.spent_usd
         for r in client.messages.batches.results(st.batch["id"]):
             pno = int(r.custom_id.split("-")[1])
             kind = r.result.type
@@ -955,10 +965,12 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
             # 그 밖(서버 오류·취소·만료)은 남은 카드로 두어 다시 보낸다
         st.batch = None
         st.save(spath)
+        costs.add(client, st.spent_usd - spent0)
 
     todo = remaining()
     if not todo:
         return result("done")
+    costs.check(client)  # 일괄 처리는 send_message를 지나지 않는다
     if budget_usd is not None:
         est = _avg_cost(base, model) or _default_cost(model) * 0.5
         can = int(max(0.0, budget_usd - st.spent_usd) // est)

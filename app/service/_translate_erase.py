@@ -7,6 +7,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app import costs
 from app import formats
 from app import workspace
 from app.extract import KEEP_PARAGRAPHS
@@ -55,6 +56,7 @@ def translate_project(project_dir: Path | str, *, model: str = "sonnet", engine:
             client, model_id, label = _settings.text_client(engine, model_id)
         except Exception as e:  # noqa: BLE001
             return TranslateResult("blocked", reason=str(e) if engine == "local" else f"{engine} 엔진을 쓸 수 없습니다: {e}")
+    costs.attach(client, info.dir)
     if not (partial and info.status == "translated"):
         workspace.set_status(info, "translating")
     from app.icons import load_dictionary

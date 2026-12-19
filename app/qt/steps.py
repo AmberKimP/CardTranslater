@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from app import service
 from app.qt import worker
 from app.qt.dialogs import ask_choice, show_error, show_problem
-from app.qt.step_common import _ask_list, _fail_as, state_label
+from app.qt.step_common import _ask_list, _fail_as, state_label, usd
 from app.qt.extract_dialog import ExtractDialog
 
 def _needs_attention(c: dict) -> bool:
@@ -36,6 +36,7 @@ class StepActions:
         self.resume_pdir: Path | None = None  # 자동 이어 하기를 예약한 프로젝트
         self.resume_when = ""  # 예약 시각 글 (YYYY-MM-DD HH:MM:SS)
         self.extract_engine: str | None = None  # 마지막 ① 글자 추출에서 고른 로그인 방식
+        self._cost0: tuple[Path, float] | None = None  # 작업을 시작할 때의 (프로젝트, API 누적 금액)
 
     @property
     def pdir(self) -> Path:
@@ -48,6 +49,36 @@ class StepActions:
             self.page.notify(text, button, fn)
         elif getattr(self.page, "win", None) is not None:
             self.page.win.statusBar().showMessage(text)
+
+    # ---- API 키로 쓴 비용 (구독·로컬이면 늘어나지 않으므로 아무것도 보이지 않는다)
+    def _cost_start(self) -> None:
+        """작업을 시작할 때의 누적 금액을 기억한다 (_cost_note가 이번 몫을 잰다)."""
+        self._cost0 = (Path(self.pdir), service.api_cost(self.pdir)["spent_usd"])
+
+    def _cost_note(self) -> str:
+        """‘이번 API 사용료 약 $0.12’ (쓴 것이 없으면 빈 글)."""
+        if self._cost0 is None:
+            return ""
+        pdir, before = self._cost0
+        self._cost0 = None
+        spent = service.api_cost(pdir)["spent_usd"] - before
+        return f"이번 API 사용료 약 {usd(spent)}" if spent > 0 else ""
+
+    def _budget_stop(self, r, retry) -> bool:
+        """예산에 닿아 멈췄으면 올리고 이어 할지 묻는다 (물었으면 True). retry: 이어서 할 일."""
+        if not service.is_budget_stop(getattr(r, "reason", "")):
+            return False
+        c = service.api_cost(self.pdir)
+        if ask_choice(self.page, "프로젝트 예산에 닿았습니다",
+                      f"정해 둔 API 예산 {usd(c['budget_usd'] or 0)}에 닿아 멈췄습니다 (지금까지 약 {usd(c['spent_usd'])}).",
+                      [("예산 바꾸고 이어 하기…", "accept"), ("닫기", "reject")], default=1,
+                      informative="끝낸 부분은 저장했습니다. 예산을 올리거나 없애면 남은 것부터 이어서 합니다.") != 0:
+            return True
+        if self.page.edit_budget():
+            c = service.api_cost(self.pdir)
+            if c["budget_usd"] is None or c["budget_usd"] > c["spent_usd"]:
+                retry()
+        return True
 
     # ---- 끝나면 다음 창 자동 열기
     def _same_project(self, pdir: Path | None) -> bool:
@@ -152,7 +183,8 @@ class StepActions:
         files = self.ask_scope("글자 추출")
         if files is False:
             return
-        dlg = ExtractDialog([], self.page, self.page.ov.get("card_limit"), self.extract_summary())
+        dlg = ExtractDialog([], self.page, self.page.ov.get("card_limit"), self.extract_summary(),
+                            service.extract_estimate(self.pdir, files))
         if not dlg.exec():
             return
         service.set_card_limit(self.pdir, dlg.card_limit())
@@ -162,6 +194,7 @@ class StepActions:
     def _run_extract(self, files, mode, engine):
         self.extract_engine = engine  # 원문 확인의 ‘이 칸 다시 읽기’도 같은 방식으로
         pdir = Path(self.pdir)  # 끝났을 때 같은 프로젝트인지 보려고 기억한다
+        self._cost_start()
         job = worker.Job(service.extract_project, self.pdir, None, mode=mode, engine=engine, files=files)
         worker.run_with_dialog(self.page, "글자 추출", job,
                                lambda r: self._extract_done(r, (files, mode, engine), pdir),
@@ -233,9 +266,14 @@ class StepActions:
     def _extract_done(self, r, args, pdir: Path | None = None):
         """pdir: 추출을 시작할 때의 프로젝트 (다르게 바뀌었으면 다음 창을 자동으로 열지 않는다)."""
         self.page.refresh()
+        cost = self._cost_note()
+        if r.state != "done" and self._budget_stop(r, lambda: self._run_extract(*args)):
+            return
         lines = [f"{f['file']}: {state_label(f['state'])} — 읽음 {f['done']}장, 남음 {f['remaining']}장, 실패 {f['failed']}장"
                  + (f", 두 번 확인 같음 {f['recheck'][0]}·다름 {f['recheck'][1]}" if f.get("recheck") else "")
                  for f in r.files]
+        if cost:
+            lines.append(cost)
         if r.state == "done":
             n_check = sum(1 for g in self.page.ov["groups"] for f in g["files"]
                           for c in service.extracted_cells(f["dir"]) if _needs_attention(c))
@@ -243,7 +281,7 @@ class StepActions:
             left = sum(f.get("remaining", 0) for f in r.files)
             if not failed and not left:  # 문제 없이 다 읽음: 창 대신 알림 한 줄 (조건이 맞으면 ② 원문 확인도 바로 연다)
                 summary = (f"글자 추출 끝: 파일 {len(r.files)}개를 다 읽었습니다 · "
-                           + (f"확인할 칸 {n_check}개" if n_check else "확인할 칸 없음"))
+                           + (f"확인할 칸 {n_check}개" if n_check else "확인할 칸 없음") + (f" · {cost}" if cost else ""))
                 if not self._same_project(pdir):
                     return
                 if self._auto_open("auto_open_source_check", pdir, lambda: self.source_check(chime=False)):
@@ -525,6 +563,7 @@ class StepActions:
         eng = self._text_engine()
         if eng is None:
             return
+        self._cost_start()
         job = worker.Job(service.finish_extraction, self.pdir, accept_issues=accept, engine=eng, with_progress=False)
         worker.run_with_dialog(self.page, "용어 후보를 만드는 중 (몇 분 걸릴 수 있음)", job, self._finish_done,
                                _fail_as(self.page, "용어 후보를 만들지 못했습니다"), cancellable=False)
@@ -543,10 +582,15 @@ class StepActions:
                                     "확정한 뒤 ‘③ 용어집’을 다시 누르세요.")
             self.source_check()
             return
+        if self._budget_stop(r, lambda: self.finish(accept=True)):
+            return
         if r.state in ("blocked", "paused"):
             show_problem(self.page, f"용어 후보를 만들지 못했습니다 ({state_label(r.state)})", r.reason or "",
                          retry_after=r.retry_after)
             return
+        cost = self._cost_note()
+        if cost:
+            self._note(f"용어 후보를 만들었습니다 · {cost}")
         self.review_glossary()  # 바로 프로그램 안에서 번역을 확인·확정 (엑셀은 그 창에서 따로 내보내기·가져오기)
 
     def _fix_finish_issues(self, issues: list[str]):
@@ -686,7 +730,12 @@ class StepActions:
             from app.qt.translate_options import TranslateOptionsDialog
 
             label, dirs = self.page.scope()
-            dlg = TranslateOptionsDialog(self.page, None if dirs is None else label)  # 전체뿐이면 방식만 고르는 작은 창
+            est = None
+            if eng == "api":
+                whole = service.translate_estimate(self.pdir)
+                est = (whole, whole if dirs is None else service.translate_estimate(self.pdir, dirs))
+            # 전체뿐이면 방식만 고르는 작은 창
+            dlg = TranslateOptionsDialog(self.page, None if dirs is None else label, est)
             if not dlg.exec():
                 return
             if dlg.model == "opus":
@@ -699,15 +748,23 @@ class StepActions:
             model = dlg.model
         elif self.ask_scope("④ 전체 번역") is False:  # 3A에서 왔고 그룹·파일을 골라 둔 채면 전체/고른 항목을 묻는다
             return
+        self._run_translate(model, eng, self.page.scope()[1])
+
+    def _run_translate(self, model, eng, files):
         pdir = Path(self.pdir)
-        job = worker.Job(service.translate_project, self.pdir, model=model, engine=eng, files=self.page.scope()[1])
-        worker.run_with_dialog(self.page, "번역", job, lambda r: self._translate_done(r, pdir),
+        self._cost_start()
+        job = worker.Job(service.translate_project, self.pdir, model=model, engine=eng, files=files)
+        worker.run_with_dialog(self.page, "번역", job,
+                               lambda r: self._translate_done(r, pdir, lambda: self._run_translate(model, eng, files)),
                                _fail_as(self.page, "번역을 끝내지 못했습니다"))
 
-    def _translate_done(self, r, pdir: Path | None = None):
+    def _translate_done(self, r, pdir: Path | None = None, retry=lambda: None):
         """번역이 끝나면 요약을 보인다. 문제가 없고 설정이 켜져 있으면 ‘⑤ 번역 검수’를 바로 연다 (검수 엑셀은 자동으로 만들지
         않는다). pdir: 번역을 시작할 때의 프로젝트."""
         self.page.refresh()
+        cost = self._cost_note()
+        if r.state != "done" and self._budget_stop(r, retry):
+            return
         if r.state == "cancelled":
             QMessageBox.information(self.page, "번역을 멈췄습니다",
                                     "번역한 칸은 저장했습니다. ‘④ 전체 번역’을 다시 누르면 남은 칸부터 이어서 합니다.")
@@ -727,7 +784,7 @@ class StepActions:
             issues.append(f"조사 확인 {len(r.josa_wrong)}칸")
         summary = (f"서로 다른 원문 {r.cells}칸: 이번에 번역 {r.translated}, 용어집으로 바로 {r.from_glossary}, "
                    f"이미 번역됨 {r.cached}." + (f" 조사를 고친 칸 {len(r.josa_fixed)}." if r.josa_fixed else "") + ("\n확인: " + ", ".join(issues) if issues else "")
-                   + (f"\n{r.excel_note}" if getattr(r, "excel_note", "") else ""))
+                   + (f"\n{r.excel_note}" if getattr(r, "excel_note", "") else "") + (f"\n{cost}" if cost else ""))
         if not issues and not getattr(r, "excel_note", ""):  # 문제 없이 끝남: 창 대신 알림 한 줄 (조건이 맞으면 ⑤ 번역 검수도 바로 연다)
             if not self._same_project(pdir):
                 return

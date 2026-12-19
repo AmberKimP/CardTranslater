@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from app import costs
 from app import formats
 from app import workspace
 from app.project import load_project
@@ -342,6 +343,7 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
             client = ClaudeCodeClient() if eng == "claude-code" else make_client()
         except Exception as e:  # noqa: BLE001  (키·claude 명령이 없을 때 등)
             return RereadResult("blocked", reason=f"Claude에 연결할 수 없습니다: {e}")
+    costs.attach(client, fd)
     entries: list[dict] = []
     spent = equiv = 0.0
     for model_id in model_ids:
@@ -1335,6 +1337,7 @@ def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None
         if client is None:
             eng = engine or _settings.get_settings().engine
             client = ClaudeCodeClient() if eng == "claude-code" else make_client()
+        costs.attach(client, info.dir)
         icons.suggest_names(one, client, _extract.ICON_SUGGEST_MODEL, work / "suggest")
     except Exception as e:  # noqa: BLE001 - 제안 없이도 직접 적으면 된다
         return {"suggest": "", "meaning": "", "note": f"이름 제안을 받지 못함: {getattr(e, 'reason', e)}"}

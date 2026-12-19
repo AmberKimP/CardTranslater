@@ -287,6 +287,11 @@ class FitImage(QLabel):
         self.setPixmap(pm)
 
 
+def usd(v: float) -> str:
+    """화면에 보일 금액: $1.23. 1센트보다 작으면 ‘$0.01 미만’."""
+    return "$0.01 미만" if 0 < v < 0.01 else f"${v:,.2f}"
+
+
 def _ask_list(parent, title: str, intro: str, items: list[str], question: str) -> bool:
     box = QMessageBox(parent)
     box.setWindowTitle(title)

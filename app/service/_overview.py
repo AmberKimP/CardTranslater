@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from app import costs
 from app.service import _review
 from app.service import _translate_erase
 
@@ -136,6 +137,7 @@ def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> d
             "status_label": PROJECT_STATUS_LABEL.get(info.status, info.status),
             "glossary_version": info.extra.get("glossary_version"), "groups": groups,
             "card_limit": workspace.card_limit(info),
+            "api_cost": costs.read(info.dir),
             "review": review,
             "next_step": _next_step(info, groups, review, source_fix),
             "next_key": _next_key(info, groups, review, source_fix)}

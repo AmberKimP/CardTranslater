@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app import costs
 from app.jsonio import write_json
 from app.project import load_project, parse_page_spec
 from app.service import _base
@@ -92,6 +93,7 @@ def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "d
                 client = make_client()
         except Exception as e:  # noqa: BLE001  (키·claude 명령이 없을 때 등)
             return ExtractResult("blocked", engine=engine, reason=f"{engine} 엔진을 쓸 수 없습니다: {e}")
+    costs.attach(client, project.root)
     r = run_extract(project, page_list, client, batch=batch, budget_usd=budget_usd, retry_failed=retry_failed,
                     model=model_id, out_dir=out_dir, progress=progress or _base._noop, cancel=cancel)
     res = ExtractResult(r.state, r.engine, r.equiv_usd, r.done_pages, r.remaining_pages, r.failed, r.spent_usd,
@@ -306,7 +308,7 @@ def suggest_missing_names(info, work: Path, res, *, engine: str = "claude-code",
         return ""
     try:
         if client is None:
-            client = ClaudeCodeClient() if engine == "claude-code" else make_client()
+            client = costs.attach(ClaudeCodeClient() if engine == "claude-code" else make_client(), info.dir)
         if groups is None:
             target = res
         else:  # 그 줄만 묻는다 (다른 줄은 이미 물었거나 사람이 정했다)
