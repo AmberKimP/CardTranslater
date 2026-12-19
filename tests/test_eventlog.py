@@ -483,9 +483,20 @@ def test_cli_run_records_command_and_exit_code(tmp_path, monkeypatch, capsys):
     assert stop["what"] == "job:erase_project" and stop["err"]["type"] == "FileNotFoundError"
 
 
+def test_ai_query_counts_cached_input(tmp_path, capsys):
+    """input_tokens는 캐시에 들지 않은 몫뿐: 캐시 쓰기·읽기까지 더한 입력을 보여 준다. 예전 로그(캐시 값 없음)도 읽는다."""
+    end = {"ev": "ai.end", "engine": "claude-code", "model": "m", "ok": True, "outcome": "ok", "dur_ms": 5}
+    _write(tmp_path / "e", "a" * 12, [{**end, "op": 1, "tokens_in": 7, "tokens_cache_write": 300, "tokens_cache_read": 4000},
+                                      {**end, "op": 2, "tokens_in": 3}])
+    got = ask(capsys, "ai", "--dir", str(tmp_path / "e"))["items"][0]
+    assert (got["tokens_in"], got["tokens_cache_write"], got["tokens_cache_read"], got["tokens_in_all"]) == (
+        10, 300, 4000, 4310)
+
+
 def test_claude_code_requests(events, tmp_path):
     out = {"structured_output": {"ok": True}, "modelUsage": {"claude-x": {}}, "total_cost_usd": 0.5,
-           "usage": {"input_tokens": 7, "output_tokens": 2}}
+           "usage": {"input_tokens": 7, "output_tokens": 2, "cache_creation_input_tokens": 300,
+                     "cache_read_input_tokens": 4000}}
     replies = [(0, json.dumps(out), ""), (1, "", "You've hit your limit · resets 3pm")]
     c = ClaudeCodeClient(exe="claude", runner=lambda *a, **k: replies.pop(0))
     assert c.ask_json("비밀 원문", {}, "claude-sonnet-5-5", "s", tmp_path).cost_equiv_usd == 0.5
@@ -493,6 +504,7 @@ def test_claude_code_requests(events, tmp_path):
         c.ask_json("비밀 원문", {}, "claude-sonnet-5-5", "s", tmp_path)
     ok, bad = events("ai.end")
     assert (ok["engine"], ok["tokens_in"], ok["tokens_out"], ok["cost_equiv_usd"]) == ("claude-code", 7, 2, 0.5)
+    assert (ok["tokens_cache_write"], ok["tokens_cache_read"]) == (300, 4000)
     assert bad["outcome"] == "stopped" and bad["err"]["type"] == "Paused" and bad["err"]["retry_after_s"] >= 60
     assert bad["exit_code"] == 1 and "비밀 원문" not in json.dumps(events(), ensure_ascii=False)
 
@@ -500,7 +512,8 @@ def test_claude_code_requests(events, tmp_path):
 def test_api_and_local_requests(events, monkeypatch):
     from app.llm_local import LocalClient
 
-    msg = types.SimpleNamespace(usage=types.SimpleNamespace(input_tokens=10, output_tokens=3), stop_reason="end_turn",
+    msg = types.SimpleNamespace(usage=types.SimpleNamespace(input_tokens=10, output_tokens=3,
+                                                            cache_read_input_tokens=50), stop_reason="end_turn",
                                 model="claude-sonnet-5-5")
     client = types.SimpleNamespace(messages=types.SimpleNamespace(create=lambda **k: msg))
     assert send_message(client, {"model": "claude-sonnet-5-5"}) is msg
@@ -513,6 +526,7 @@ def test_api_and_local_requests(events, monkeypatch):
         lc.ask_json("p", {"type": "object"}, "m", "s")
     api, loc, bad = events("ai.end")
     assert api["engine"] == "api" and api["tokens_in"] == 10 and api["cost_usd"] > 0 and api["stop_reason"] == "end_turn"
+    assert api["tokens_cache_read"] == 50 and "tokens_cache_write" not in api
     assert loc["engine"] == "local" and loc["tokens_out"] == 1 and bad["err"]["cause"] == "JSONDecodeError"
 
 

@@ -34,7 +34,7 @@ LABEL_COLORS = {"결론 못 냄": "#F4B183", "두 번 확인": "#D9EAD3", "읽�
 
 
 STATE_LABEL = {"done": "끝남", "skipped": "건너뜀", "blocked": "할 수 없음", "failed": "실패",
-               "paused": "사용 한도로 멈춤", "needs_confirmation": "확인 필요", "cancelled": "취소함",
+               "paused": "멈춤", "needs_confirmation": "확인 필요", "cancelled": "취소함",
                "icons_review": "아이콘 이름 정하기 필요", "waiting_batch": "처리 기다리는 중"}
 
 

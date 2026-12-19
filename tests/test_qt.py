@@ -1052,6 +1052,7 @@ def test_screens_do_not_show_developer_words(qapp, tmp_path, monkeypatch):
     again = service.erase_project(info.dir)  # 이미 지운 파일: 건너뜀 문구
     win.project.out._erase_done(again)
     assert first.state == "done"
+    assert "한도" not in state_label("paused")  # 네트워크·서버 문제로도 멈춘다
     assert state_label("done") == "끝남" and state_label("blocked") == "할 수 없음" and state_label("x") == "x"
     text = "\n".join(f"{t}\n{x}" for t, x in shown)
     for bad in ("done", "blocked", "skipped", "paused", "--redo", "erase-project", "cleared/", "translated/", "600dpi"):
@@ -1287,6 +1288,17 @@ def test_error_boxes_say_why_and_what_to_do(qapp, monkeypatch):
     show_problem(None, "번역을 끝내지 못했습니다", "rate limit (429)", retry_after="2026-11-05 14:30:00")
     _t, why, todo, detail = got[-1]
     assert "사용 한도" in why and "2026-11-05 14:30:00 이후" in todo and "rate limit" in detail
+    # 크레딧 부족: 기다려도 풀리지 않는다 (글에 ‘사용 한도’가 있어도 ‘잠시 뒤 다시’라고 하지 않는다)
+    for raw in ("API 크레딧·사용 한도 부족 (충전하거나 한도를 올린 뒤 다시 실행)",
+                "Error code: 400 - Your credit balance is too low to access the Anthropic API"):
+        why, todo = explain_error(raw)
+        assert "크레딧" in why and "충전" in todo and "로그인 방식" in todo and "잠시 뒤" not in todo
+    # 네트워크·서버 문제로 멈춤: 다시 할 시각이 있어도 사용 한도라고 하지 않는다
+    for raw, want in (("네트워크 연결 오류", "인터넷"), ("API 서버가 바쁨·오류(529)", "서버가 바쁘"),
+                      ("Claude Code 응답이 너무 오래 걸림 (다시 실행하면 이어 감)", "응답이 너무 늦")):
+        show_problem(None, "번역을 끝내지 못했습니다 (멈춤)", raw, retry_after="2026-11-05 14:30:00")
+        _t, why, todo, detail = got[-1]
+        assert want in why and "한도" not in why and "14:30:00 이후" in todo and raw in detail
     # 로그인 문제
     assert "로그인 방식" in explain_error("NotAvailable: Claude Code에 로그인되어 있지 않습니다")[1]
     # 모르는 오류: 다시 해 보고 ‘자세히 보기’ 내용을 알려 달라고

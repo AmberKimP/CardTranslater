@@ -611,8 +611,7 @@ def send_message(client, params: dict, fallback: bool = False):
                 msg = s.get_final_message()
         usage = getattr(msg, "usage", None)
         if usage is not None and eventlog.enabled():
-            op.add(tokens_in=getattr(usage, "input_tokens", None), tokens_out=getattr(usage, "output_tokens", None),
-                   cost_usd=round(cost_usd(usage, params.get("model", MODEL)), 6))
+            op.add(**eventlog.token_counts(usage), cost_usd=round(cost_usd(usage, params.get("model", MODEL)), 6))
         op.add(stop_reason=getattr(msg, "stop_reason", None))
         return msg
 

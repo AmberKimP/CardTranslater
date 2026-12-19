@@ -131,8 +131,7 @@ class ClaudeCodeClient:
                 raise NotAvailable("claude 명령을 실행하지 못했습니다")
             op.add(exit_code=code, out_chars=len(out or ""))
             reply = parse_cc_output(code, out, err, model)
-            op.add(tokens_in=reply.usage.get("input_tokens"), tokens_out=reply.usage.get("output_tokens"),
-                   cost_equiv_usd=reply.cost_equiv_usd)
+            op.add(**eventlog.token_counts(reply.usage), cost_equiv_usd=reply.cost_equiv_usd)
             return reply
 
     def ask_json(self, prompt: str, schema: dict, model: str, system: str, work_dir: Path,

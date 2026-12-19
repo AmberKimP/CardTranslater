@@ -620,6 +620,17 @@ def job(name: str, source: str, *, hide: bool = False, **fields) -> Op:
     return Op("job", {"name": name, "source": source, **fields}, is_job=True, hide=hide)
 
 
+_TOKENS = {"tokens_in": "input_tokens", "tokens_cache_write": "cache_creation_input_tokens",
+           "tokens_cache_read": "cache_read_input_tokens", "tokens_out": "output_tokens"}
+
+
+def token_counts(usage) -> dict:
+    """AI 응답의 usage(사전 또는 SDK 객체)에서 토큰 수. input_tokens는 캐시에 들지 않은 몫뿐이라, 캐시 쓰기·읽기를 빼면
+    보낸 입력의 대부분이 안 보인다."""
+    get = usage.get if isinstance(usage, dict) else lambda k: getattr(usage, k, None)
+    return {name: get(k) for name, k in _TOKENS.items()}
+
+
 def traced(ev: str, fields=None):
     """함수 한 번을 동작 하나로 남기는 장식자. fields(*args, **kwargs) -> 시작 줄에 넣을 dict (로그가 켜졌을 때만 부름)."""
     def deco(fn):

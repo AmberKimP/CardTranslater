@@ -12,6 +12,7 @@
 
 기본 조회 대상: 이 PC의 이벤트 로그 폴더(%LOCALAPPDATA%/CardTranslater/logs/events, 환경변수 CARDTRANSLATER_LOG_DIR가
 있으면 그 아래 events)의 최근 실행 20개. --runs 0이면 전부, --run으로 하나, --dir·--file로 다른 곳의 로그.
+ai의 tokens_in은 캐시에 들지 않은 입력만, tokens_in_all은 캐시 쓰기·읽기까지 더한 입력 (1.55 이하의 로그에는 캐시 값이 없다).
 outcome: ok | error(오류) | stopped(한도·확인 필요 등으로 멈춤) | cancelled(사람이 취소). 시간은 ms.
 ok_rate = ok / (전체 - cancelled).
 """
@@ -282,7 +283,9 @@ def cmd_ai(runs, args, live):
     out = []
     for (engine, model), es in sorted(by.items(), key=lambda kv: -len(kv[1])):
         sums = {k: round(sum(e.get(k) or 0 for e in es), 4)
-                for k in ("tokens_in", "tokens_out", "cost_usd", "cost_equiv_usd")}
+                for k in ("tokens_in", "tokens_cache_write", "tokens_cache_read", "tokens_out", "cost_usd",
+                          "cost_equiv_usd")}
+        sums["tokens_in_all"] = sums["tokens_in"] + sums["tokens_cache_write"] + sums["tokens_cache_read"]
         out.append({"engine": engine, "model": model, **_outcomes(es), **_times([e["dur_ms"] for e in es]), **sums,
                     "errors": dict(Counter(f"{e['err']['type']} {e['err']['fp']}" for e in es if "err" in e))})
     return out

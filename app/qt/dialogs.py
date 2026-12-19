@@ -220,10 +220,18 @@ _CAUSES = [
       "invalid x-api-key", "error code: 401"),
      "Claude에 연결하지 못했습니다 (로그인이 풀렸거나, Claude 프로그램이나 API 키를 찾지 못함).",
      "‘파일 > 로그인 방식’에서 로그인을 확인한 뒤 다시 하세요."),
-    (("사용 한도", "한도", "rate limit", "rate_limit", "usage limit", "error code: 429", "overloaded", "error code: 529"),
+    (("크레딧", "credit balance"),  # ‘한도’보다 먼저: 엔진의 글에 ‘사용 한도’도 들어 있지만 기다려도 풀리지 않는다
+     "API 크레딧이 부족하거나 정해 둔 사용 한도를 다 썼습니다.",
+     "Anthropic 콘솔에서 충전하거나 한도를 올린 뒤 다시 하세요. ‘파일 > 로그인 방식’에서 Claude 구독으로 바꿔도 됩니다. "
+     "이미 끝낸 부분은 다시 하지 않습니다."),
+    (("API 서버", "overloaded", "error code: 529"),
+     "Claude 서버가 바쁘거나 오류가 났습니다.",
+     "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
+    (("사용 한도", "한도", "rate limit", "rate_limit", "usage limit", "error code: 429"),
      "Claude 사용 한도에 걸렸습니다.",
      "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
-    (("ConnectionError", "connection error", "timed out", "Timeout", "연결이 끊", "연결할 수 없"),
+    (("ConnectionError", "connection error", "timed out", "Timeout", "연결이 끊", "연결할 수 없",
+      "네트워크 연결", "응답이 너무 오래"),
      "인터넷 연결이 끊겼거나 응답이 너무 늦습니다.",
      "연결을 확인하고 다시 하세요. 이미 끝낸 부분은 다시 하지 않습니다."),
     (("FileNotFoundError", "No such file", "찾을 수 없", "찾지 못했"),
@@ -334,10 +342,10 @@ def show_problem(parent, title: str, reason: str = "", todo: str = "", retry_aft
         why = (reason if len(lines) <= 4 and len(reason) <= 600
                else _first_line(reason) + "\n(나머지는 ‘자세히 보기’에 있습니다)")
     full = "\n\n".join(x for x in (shown, (detail or "").strip()) if x)
-    if retry_after:
-        return show_error(parent, title, "Claude 사용 한도에 걸려 멈췄습니다.",
-                          f"{retry_after} 이후 다시 누르면 멈춘 곳부터 이어서 합니다.", full)
     known = explain_error("\n".join([reason, *items]))
+    if retry_after:  # 사용 한도만이 아니다: 네트워크·서버 문제로 멈춰도 다시 할 시각이 있다
+        return show_error(parent, title, known[0] if known else why or "Claude에 요청을 보내지 못해 멈췄습니다.",
+                          f"{retry_after} 이후 다시 누르면 멈춘 곳부터 이어서 합니다.", full)
     if known:
         return show_error(parent, title, known[0], todo or known[1], full)
     return show_error(parent, title, why or "작업을 마치지 못했습니다.", todo or UNKNOWN_TODO, full)
