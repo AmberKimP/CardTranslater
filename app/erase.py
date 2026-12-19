@@ -1077,6 +1077,9 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
     # 상자로 좁혔으면 상자 밖을 상자 색으로 칠한 사본에서 글자를 찾는다 (지우기는 원본 sub에)
     look = erase_text.paint_outside(sub, core) if lb != lb_region else sub
     tm = erase_text.text_mask(look, lb, prot, size_box=lb_region)
+    if not tm.busy and cs.zone_m is not None:
+        _erase_whole_glyphs(tm, cs.zone_m[oy0 - cy0:oy1 - cy0, ox0 - cx0:ox1 - cx0], prot,
+                            [(b_[0] - ox0, b_[1] - oy0, b_[2] - ox0, b_[3] - oy0) for b_ in cs.keep_px.get(name) or []])
     tr = _TextRegion(name, mode, b, ox0, oy0, ox1, oy1, sub, lb, lb_region, core, prot, look, tm)
     # 예외: 배경이 그림이면 색으로 고른 글자가 빗나가기 쉽다. 획 모양으로 다시 찾아, 기존 결과가 글자를 놓쳤거나
     # 그림을 넓게 지우려 할 때만 바꾼다 (단색·무늬 배경과 기존 방식이 잘 맞은 그림 배경은 그대로)
@@ -1127,6 +1130,25 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
     lay["edge_y"] = [lb[1], lb[3]]  # 영역 위·아래 끝 (끝에 닿은 짧은 조각을 원문에 없는 줄로 먼저 뺀다)
     tr.lay = lay
     return tr
+
+
+WHOLE_GLYPH_OUTSIDE = 0.6  # 글자 덩어리가 보호 영역 밖에 이만큼 넘게 있으면 본문 글자다
+
+
+def _erase_whole_glyphs(tm, zone: np.ndarray, prot: np.ndarray, keep_boxes: list) -> None:
+    """보호 영역(배지·카드 번호 자리) 귀퉁이가 본문 글자에 살짝 걸치면 그 글자는 통째로 지운다. 걸친 쪽만 지키면 반쯤
+    잘린 획이 남고, 채울 때 그 색이 번진다 (실제 카드 11쪽 ‘手’의 첫 획). 대부분 보호 영역 안인 것은 그대로 지킨다."""
+    if not (tm.core & zone).any():
+        return
+    hard = prot & ~zone  # 다른 까닭으로 지키는 곳 (큰 그림 등)
+    for x0, y0, x1, y1 in keep_boxes:
+        hard[max(0, y0 - 2):y1 + 2, max(0, x0 - 2):x1 + 2] = True
+    n, lab, st, _ = cv2.connectedComponentsWithStats(tm.core.astype(np.uint8), connectivity=8)
+    inside = np.bincount(lab[zone], minlength=n)
+    for i in range(1, n):
+        if 0 < inside[i] < (1 - WHOLE_GLYPH_OUTSIDE) * st[i, 4]:
+            near = cv2.dilate((lab == i).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+            tm.mask |= near & zone & ~hard
 
 
 def _mark_protected_lines(lines: list[dict], prot: np.ndarray | None) -> list[dict]:
@@ -1257,6 +1279,30 @@ def _text_region_icons(ctx: _PageCtx, tr: _TextRegion, regs_by_name: dict, icon_
     tr.found, tr.icons_found = found, icons_found
 
 
+def _lines_match(tr: _TextRegion) -> bool:
+    """지울 줄이 읽은 원문의 글 줄(아이콘만 있는 줄 빼고)과 수도 폭도 맞는가 (점 몇 개를 줄로 본 것은 폭이 모자란다)."""
+    from app.erase_text import is_icon_line
+    from app.icons import _line_units
+
+    if not isinstance(tr.src, str):
+        return False
+    want = [t for t in tr.src.split("\n") if t.strip() and not is_icon_line(t)]
+    lines = [ln for ln in tr.lay.get("lines") or [] if not ln.get("keep")]
+    return bool(want) and len(want) == len(lines) and all(
+        ln["bbox"][2] - ln["bbox"][0] >= 0.5 * _line_units(t) * ln["glyph_h"] for ln, t in zip(lines, want))
+
+
+CARD_NO = re.compile(r"^[A-Za-z]{0,4}[-–]?\d{2,5}[A-Za-z]?$")  # 카드 번호만 있는 원문 줄 (‘A-065’)
+
+
+def _line_misplaced(src, lines: list[dict]) -> bool:
+    """보호한 카드 번호 줄이 본문 줄로 남았나: 그러면 한글이 카드 번호 자리부터 한 줄씩 밀려 들어간다.
+    원문에 카드 번호까지 읽어 둔 칸은 그 줄과 맞으므로 괜찮다."""
+    if not isinstance(src, str) or not src.strip() or not any(ln.get("protected") and not ln.get("keep") for ln in lines):
+        return False
+    return not any(CARD_NO.match(re.sub(r"<[^>]*>|\s", "", t)) for t in src.split("\n"))
+
+
 def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int, text_mask_meta: dict) -> None:
     """찾은 글자 자리를 채워 cs(new_img·res·work_px)에 반영하고 text_mask_meta[영역]을 쓴다."""
     from app import erase_text
@@ -1291,9 +1337,13 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
         "mask_ratio": round(float(changed.sum()) / wa, 4), "texture": round(tm.texture, 2),
         "needs_choice": mode == "auto" and tm.busy, "notes": tm.notes,
         # 상자 안에서 글자를 거의 못 찾음: 영역 위치가 카드와 안 맞을 수 있다 (예: 거꾸로 인쇄된 카드)
-        "few_text": bool(float(tm.core[lb[1]:lb[3], lb[0]:lb[2]].mean()) < 0.01),
+        # 찾은 줄이 읽은 원문의 글 줄과 맞으면 위치는 맞다 (대부분 아이콘인 칸은 글자가 원래 적다)
+        "few_text": bool(float(tm.core[lb[1]:lb[3], lb[0]:lb[2]].mean()) < 0.01) and not _lines_match(tr),
         # 배경이 그림인가, 글자를 획 모양으로 다시 찾았는가 (화면이 주의 표시를 할 때 쓴다)
         "picture_bg": tr.picture_bg, "picture_strokes": tr.picture_strokes,
+        # 채운 뒤에도 글자 획이 남음 (결과 보기가 문제 쪽으로 보인다). 그림 배경은 글자색이 그림에도 있어 재지 않는다
+        "leftover": not tr.picture_bg and erase_text.leftover_strokes(sub, filled, tm.core, tr.lay.get("lines") or []),
+        "misplaced": _line_misplaced(tr.src, tr.lay.get("lines") or []),
     }
     if tr.picture_tried:
         from app import erase_picture
@@ -1307,7 +1357,13 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
 
 def _text_region_layout(ctx: _PageCtx, tr: _TextRegion, keep_lines: dict | None) -> dict:
     """원문 줄 모양 (한글 넣기가 줄 자리·글자색·테두리·굵기·정렬·구분선을 따른다). 좌표는 pt."""
+    from app import erase_text
+
     name, lay, lb = tr.name, tr.lay, tr.lb
+    bands = [erase_text.band_around(tr.sub, ln) for ln in lay["lines"]]
+    frames = ([] if tr.picture_bg else
+              [f for ln in lay["lines"] if not ln.get("keep") and not ln.get("stroke_color")
+               for f in erase_text.frames_around(tr.sub, tr.tm.core, ln)])
     ppx = ctx.bg.pt_per_px
     to_pt = ctx.to_pt
 
@@ -1323,8 +1379,10 @@ def _text_region_layout(ctx: _PageCtx, tr: _TextRegion, keep_lines: dict | None)
                    "accents": [{"color": a_["color"],
                                 "x_pt": [[_pt((u, ln["bbox"][1], v, ln["bbox"][3]))[0],
                                           _pt((u, ln["bbox"][1], v, ln["bbox"][3]))[2]] for u, v in a_["x"]]}
-                               for a_ in ln["accents"]]}
-                  for ln in lay["lines"]],
+                               for a_ in ln["accents"]],
+                   **({"band_pt": _pt(bd)} if bd else {})}  # 색 라벨 띠 (한글이 띠 밖으로 나갔는지 본다)
+                  for ln, bd in zip(lay["lines"], bands)],
+        **({"frames_pt": [_pt(f) for f in frames]} if frames else {}),  # 낱말을 감싼 네모 테두리 (카드에 남는다)
         "dividers_pt": [_pt(d) for d in lay["dividers"]],
         # 영역을 글자 상자로 좁혔으면 그 상자 (한글 넣기가 영역 대신 이 안에 넣는다)
         **({"panel_pt": _pt(lb)} if lb != tr.lb_region else {}),
@@ -1421,6 +1479,8 @@ def _erase_region_stats(ctx: _PageCtx, cs: _CleanStage, removed_inline: list[Box
                 flags.append("그림 배경: 지우기 방식 확인")
             if tmm.get("picture_bg") and tmm["mask_ratio"] > 0:
                 flags.append(PICTURE_BG_WARNING)
+            if tmm.get("leftover"):
+                flags.append("지운 자리에 글자 획이 남음")
             if tmm.get("few_text"):
                 flags.append("글자를 거의 못 찾음: 영역 위치 확인")
         m_["erase"] = {

@@ -433,13 +433,74 @@ def typical_for_dir(meta_dir) -> dict:
     hit = _TYPICAL_CACHE.get(str(meta_dir))
     if hit and hit[0] == stamp:
         return hit[1]
-    val = typical_glyph_heights([json.loads(f.read_text(encoding="utf-8")) for f in files])
-    _TYPICAL_CACHE[str(meta_dir)] = (stamp, val)
+    metas = {int(f.stem.split("-")[1]): json.loads(f.read_text(encoding="utf-8")) for f in files}
+    even = even_label_heights(metas)
+    val = typical_glyph_heights(list(even.values()))
+    _TYPICAL_CACHE[str(meta_dir)] = (stamp, val, {p: m for p, m in even.items() if m["regions"] != metas[p]["regions"]})
     return val
 
 
+def evened_regions(meta_dir, page: int) -> list | None:
+    """한글 넣기처럼 라벨 높이를 고친 그 쪽의 영역 메타 (고칠 것이 없으면 None). 글꼴 창 미리 보기용."""
+    typical_for_dir(meta_dir)
+    m = _TYPICAL_CACHE[str(meta_dir)][2].get(int(page))
+    return m["regions"] if m else None
+
+
+LABEL_TALL = 1.35  # 라벨 글자 높이가 다른 쪽 가운데 값의 이 배를 넘고
+LABEL_THIN = 0.65  # 획이 가운데 값의 이 배보다 가늘면: 글자가 아니라 라벨 띠의 테두리를 함께 잰 것이다
+LABEL_MIN_PAGES = 3
+
+
+def even_label_heights(metas: dict) -> dict:
+    """라벨(테두리 색이 띠 색인 줄)의 글자 높이를 잘못 잰 쪽만, 같은 영역 다른 쪽들의 가운데 값으로 바꾼 사본.
+    1.57.2까지 지운 카드에 남아 있는 잘못 잰 값 때문에 라벨 글자가 1.5~2배로 커지지 않게 (새로 지우면 바르게 잰다)."""
+    by: dict[str, list[tuple]] = {}
+    for p, m in metas.items():
+        for reg in m.get("regions") or []:
+            by.setdefault(reg["name"], []).extend(
+                (p, ln) for ln in (reg.get("text_layout") or {}).get("lines") or []
+                if ln.get("stroke_color") and ln.get("glyph_h_pt") and ln.get("weight"))
+    bad: dict[int, tuple] = {}
+    for v in by.values():
+        if len({p for p, _ in v}) < LABEL_MIN_PAGES:
+            continue
+        low = float(np.median([ln["glyph_h_pt"] for _, ln in v]))
+        for p, ln in v:
+            if ln["glyph_h_pt"] <= LABEL_TALL * low:
+                continue
+            # 다른 쪽의 같은 높이에 있는 라벨하고만 견준다 (한 칸에 테두리 두른 큰 제목과 작은 라벨이 함께 있을 수 있다)
+            near = [(q, o) for q, o in v if q != p
+                    and abs(sum(o["bbox_pt"][1::2]) - sum(ln["bbox_pt"][1::2])) / 2 <= ln["glyph_h_pt"]]
+            if len({q for q, _ in near}) < LABEL_MIN_PAGES - 1:
+                continue
+            mid = tuple(float(np.median([o[k] for _, o in near])) for k in ("glyph_h_pt", "weight"))
+            if ln["glyph_h_pt"] > LABEL_TALL * mid[0] and ln["weight"] < LABEL_THIN * mid[1]:
+                bad[id(ln)] = mid
+    if not bad:
+        return metas
+
+    def fix(ln: dict) -> dict:
+        if id(ln) not in bad:
+            return ln
+        h = bad[id(ln)][0]
+        x0, y0, x1, y1 = ln["bbox_pt"]
+        cy = (y0 + y1) / 2
+        return {**ln, "glyph_h_pt": round(h, 3), "cy_pt": round(cy, 3), "align": "center",
+                "bbox_pt": [x0, round(cy - h / 2, 3), x1, round(cy + h / 2, 3)]}
+
+    def fix_reg(reg: dict) -> dict:
+        lay = reg.get("text_layout") or {}
+        if not any(id(ln) in bad for ln in lay.get("lines") or []):
+            return reg
+        return {**reg, "text_layout": {**lay, "lines": [fix(ln) for ln in lay["lines"]]}}
+
+    return {p: {**m, "regions": [fix_reg(r) for r in m.get("regions") or []]} for p, m in metas.items()}
+
+
 def with_typical(metas: dict) -> dict:
-    """{쪽: 메타}에 TYPICAL_KEY를 덧붙인 사본 (파일 전체에서 잰 값)."""
+    """{쪽: 메타}에 TYPICAL_KEY를 덧붙이고 잘못 잰 라벨 높이를 고친 사본 (파일 전체에서 잰 값)."""
+    metas = even_label_heights(metas)
     typ = typical_glyph_heights(list(metas.values()))
     return {p: {**m, TYPICAL_KEY: typ} if typ else m for p, m in metas.items()}
 
@@ -841,7 +902,7 @@ def _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, r
     if icon_style:
         styles = {n: {**icon_style, **(s or {})} for n, s in styles.items()}
     region_erase = {r.name: r.erase for r in project.template.regions}
-    from app import font_plan, upscale
+    from app import compose_check, font_plan, upscale
 
     font_data = font_plan.load(project_dir)  # 한글 넣기 전에 고른 글꼴 (영역 기본 + 카드별)
 
@@ -879,6 +940,11 @@ def _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, r
         for r_ in rec.values():  # 고른 글꼴이 없어 영역 글꼴로 넣은 칸: 결과 보기에서 보이게 상태로도 남긴다
             if r_.get("font_missing") and STATUS_FONT_MISSING not in (r_.get("status") or []):
                 r_["status"] = list(r_.get("status") or []) + [STATUS_FONT_MISSING]
+        for reg_ in metas[pno]["regions"]:  # 눈에 보이는 결함: 결과 보기가 ‘문제 쪽’으로 보인다
+            r_ = rec.get(reg_["name"])
+            found = compose_check.issues(reg_, r_) if r_ else []
+            if found:
+                r_["status"] = list(r_.get("status") or []) + [s for s in found if s not in (r_.get("status") or [])]
         page_recs.append({"page": pno, "regions": rec, "timing": {"compose_s": round(time.monotonic() - t_page, 3)}})
         if up_rec is not None:
             page_recs[-1]["upscale"] = up_rec

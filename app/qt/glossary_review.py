@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 from app import service
 from app.qt import ui_codes
 from app.qt.dialogs import PRIMARY_QSS, fit_to_screen, grey_note, hint_bar, page_title, set_hint, show_error
-from app.qt.step_common import FitImage, source_font
+from app.qt.step_common import FitImage, source_font, usd
 from app.qt.work_layout import FlashLabel, NavBox, adopt, chip_qss, make_big_primary, panel, shortcut_hint
 
 # 표 열 = 검증 엑셀 열 (같은 이름이라 같은 검사를 쓴다). 고칠 수 있는 열만 편집된다
@@ -134,6 +134,13 @@ class GlossaryReviewDialog(QDialog):
         self.local_engine = service.translate_engine() == "local"  # 로컬 엔진: 설정의 모델 하나뿐이라 방식을 고르지 않는다
         if self.local_engine:
             self.mode_combo.hide()
+        # API 키로 번역하면 시작 전에 예상액을 보인다 (여기서 시작하면 ④의 방식 고르기 창을 거치지 않는다)
+        self.estimate = service.translate_estimate(self.project_dir) if service.translate_engine() == "api" else None
+        self.cost_label = grey_note("")
+        self.cost_label.setWordWrap(False)  # 단추 줄 안에서 금액이 줄바꿈으로 끊기지 않게
+        self.cost_label.setToolTip("프로젝트 전체에서 아직 번역하지 않은 원문으로 어림한 값이라 실제와 다를 수 있습니다.\n"
+                                   "이 창에서 용어를 고치면 그 용어가 든 글을 다시 번역하는 만큼 더 들 수 있습니다")
+        self.cost_label.setVisible(self.estimate is not None)
         self.ok_btn = QPushButton(START_TEXT)
         self.ok_btn.setStyleSheet(PRIMARY_QSS)
         self.ok_btn.setToolTip("표의 모든 용어로 용어집을 확정하고(번역이 빈 용어는 넣지 않음) 이어서 ④ 전체 번역을 합니다")
@@ -184,6 +191,7 @@ class GlossaryReviewDialog(QDialog):
         bottom = QHBoxLayout()
         bottom.setSpacing(10)
         bottom.addStretch(1)
+        bottom.addWidget(self.cost_label)
         for b in (self.mode_combo, self.ok_btn, close):  # Windows 표준: 주 단추(번역 시작)가 닫기 왼쪽, 오른쪽 정렬
             bottom.addWidget(b)
         self._sync_start_text()
@@ -756,6 +764,8 @@ class GlossaryReviewDialog(QDialog):
     def _sync_start_text(self):
         name = "로컬" if self.local_engine else self.mode_combo.currentText().replace(" 번역", "")  # 보통 · 정밀
         self.ok_btn.setText(f"{START_TEXT} ({name})")
+        if self.estimate is not None:
+            self.cost_label.setText(f"예상 API 사용료: 약 {usd(self.estimate[self.translate_model])} (고친 용어 제외)")
 
     def start_translate(self):
         """‘번역 시작’: 용어집을 확정하고, 확정되면 부른 쪽이 ④ 전체 번역을 이어서 한다.

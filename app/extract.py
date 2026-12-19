@@ -51,6 +51,10 @@ FALLBACK_PRICE_PER_MTOK = {
     "claude-opus-4-6": (5.0, 25.0), "claude-opus-4-5": (5.0, 25.0), "claude-sonnet-5": (2.0, 10.0),
     "claude-sonnet-4-6": (3.0, 15.0), "claude-haiku-4-5": (1.0, 5.0),
 }
+CACHE_READ_RATE = {  # 캐시 읽기 단가 = 입력 단가의 몇 배 (모델마다 다르다. 2026-12-19 공식 문서)
+    "claude-opus-5-5": 0.05, "claude-sonnet-5-5": 0.05,
+}
+CACHE_READ_RATE_OTHER = 0.1
 BILLED_REFUSALS = {"bio", "frontier_llm", "reasoning_extraction"}  # 아무것도 내지 않고 거절해도 청구되는 분류
 # 거절 시 서버 쪽 대체 모델(fallbacks: "default")을 쓸 수 있는 모델. Haiku는 지원하지 않는다
 SERVER_FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5"}
@@ -172,9 +176,12 @@ def message_cost(msg, model: str, batch: bool = False) -> float:
 
 def cost_usd(usage, model: str = MODEL, batch: bool = False, default: str = MODEL) -> float:
     pin, pout = price_of(model, default)
+    # 단가와 같은 모델의 배율: 모르는 모델이면 price_of처럼 default의 것
+    used = model if any((model or "").startswith(m) for m in (*PRICE_PER_MTOK, *FALLBACK_PRICE_PER_MTOK)) else default
+    read_rate = next((r for m, r in CACHE_READ_RATE.items() if (used or "").startswith(m)), CACHE_READ_RATE_OTHER)
     inp = (getattr(usage, "input_tokens", 0) or 0)
     inp += (getattr(usage, "cache_creation_input_tokens", 0) or 0) * 1.25
-    inp += (getattr(usage, "cache_read_input_tokens", 0) or 0) * 0.1
+    inp += (getattr(usage, "cache_read_input_tokens", 0) or 0) * read_rate
     out = getattr(usage, "output_tokens", 0) or 0
     c = (inp * pin + out * pout) / 1_000_000
     return c * 0.5 if batch else c

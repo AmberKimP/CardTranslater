@@ -854,12 +854,15 @@ _preview_cache: dict = {}
 
 
 def _region_meta(fd: Path, page: int, region: str) -> dict | None:
+    from app.typeset_compose import evened_regions
+
     p = fd / "cleared" / "meta" / f"page-{int(page):03d}.json"
     try:
         m = json.loads(p.read_text(encoding="utf-8"))
+        regs = evened_regions(p.parent, page) or m.get("regions", [])  # 한글 넣기와 같은 라벨 높이
     except (OSError, ValueError):
         return None
-    reg = next((r for r in m.get("regions", []) if r["name"] == region), None)
+    reg = next((r for r in regs if r["name"] == region), None)
     return None if reg is None else {**reg, "_out_idx": m.get("output_page_index", int(page) - 1)}
 
 
@@ -988,9 +991,10 @@ def preview_render(file_dir: Path | str, page: int, region: str, font_file: str 
         return None
     try:
         m = json.loads((fd / "cleared" / "meta" / f"page-{int(page):03d}.json").read_text(encoding="utf-8"))
-        reg = next(r for r in m["regions"] if r["name"] == region)
-        from app.typeset_compose import TYPICAL_KEY, typical_for_dir
+        from app.typeset_compose import TYPICAL_KEY, evened_regions, typical_for_dir
 
+        m["regions"] = evened_regions(fd / "cleared" / "meta", page) or m["regions"]
+        reg = next(r for r in m["regions"] if r["name"] == region)
         typ = typical_for_dir(fd / "cleared" / "meta")  # 한글 넣기와 같게: 같은 파일 다른 카드의 글자 높이
         if typ:
             m = {**m, TYPICAL_KEY: typ}

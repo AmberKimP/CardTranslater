@@ -521,10 +521,100 @@ def _keep_picture_glyphs(I: np.ndarray, cands: list, inbox: np.ndarray, box: tup
     return keep
 
 
+def _drop_band_rim(keep: np.ndarray, band: tuple[int, int, int, int]) -> None:
+    """띠 가장자리를 따라 난 가는 조각(인쇄 번짐의 밝은 테·모서리 곡선)은 글자가 아니다: 고른 덩어리에서 뺀다.
+    그대로 두면 글자 범위가 띠 전체로 늘어나, 띠 테두리까지 지워 모서리가 뭉개지고 글자 높이를 띠 높이로 쟀다
+    (실제 카드 10·11·14·16쪽: 라벨 글자가 1.5~2배로 커짐)."""
+    bx0, by0, bx1, by1 = band
+    e = max(2, int(0.05 * (by1 - by0)))
+    ax0, ay0 = max(0, bx0 - 2), max(0, by0 - 2)
+    part = keep[ay0:by1 + 2, ax0:bx1 + 2]
+    n, lab, st, _ = cv2.connectedComponentsWithStats(part.astype(np.uint8), connectivity=8)
+    for i in range(1, n):
+        x, y, w, h = (int(v) for v in st[i, :4])
+        x, y = x + ax0, y + ay0
+        # 위·아래 끝에 붙은 얇은 조각, 또는 왼쪽·오른쪽 끝에 닿은 조각(모서리 곡선: 글자는 띠 끝에 닿지 않는다)
+        if y + h <= by0 + e or y >= by1 - e or x <= bx0 + e or x + w >= bx1 - e:
+            part[lab == i] = False
+
+
+def band_around(img: np.ndarray, line: dict) -> list[int] | None:
+    """이름표 띠 위 글자 줄(테두리 색이 띠 색)의 띠 상자 [x0, y0, x1, y1]. 띠가 아니면(테두리만 두른 글자) None."""
+    h_ = (line.get("stroke_color") or "").lstrip("#")
+    if len(h_) != 6:
+        return None
+    ring = np.array([int(h_[i:i + 2], 16) for i in (0, 2, 4)], np.float32)
+    x0, y0, x1, y1 = (int(v) for v in line["bbox"])
+    gh = max(3, int(line.get("glyph_h") or (y1 - y0)))
+    H, W = img.shape[:2]
+    ax0, ay0, ax1, ay1 = max(0, x0 - 6 * gh), max(0, y0 - 2 * gh), min(W, x1 + 6 * gh), min(H, y1 + 2 * gh)
+    near = (np.abs(img[ay0:ay1, ax0:ax1].astype(np.float32) - ring).max(axis=2) < 50).astype(np.uint8)
+    near = cv2.morphologyEx(near, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(near, connectivity=4)
+    if n <= 1:
+        return None
+    i = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+    x, y, w, h = (int(v) for v in st[i, :4])
+    flood = np.pad((lab[y:y + h, x:x + w] == i).astype(np.uint8), 1)
+    cv2.floodFill(flood, None, (0, 0), 1)
+    solid = (lab[y:y + h, x:x + w] == i) | (flood[1:-1, 1:-1] == 0)  # 띠 + 글자 구멍
+    bx = [ax0 + x, ay0 + y, ax0 + x + w, ay0 + y + h]
+    if solid.mean() < 0.8 or h > 3 * gh or bx[0] > x0 or bx[2] < x1 or bx[1] > y0 + 2 or bx[3] < y1 - 2:
+        return None
+    return bx
+
+
+def frames_around(img: np.ndarray, core: np.ndarray, line: dict) -> list[list[int]]:
+    """줄 안의 낱말을 감싼 가는 네모 테두리 상자들 (글자는 지워도 테두리는 남는다)."""
+    x0, y0, x1, y1 = (int(v) for v in line["bbox"])
+    gh = max(3, int(line.get("glyph_h") or (y1 - y0)))
+    H, W = img.shape[:2]
+    ax0, ay0, ax1, ay1 = max(0, x0 - 2 * gh), max(0, y0 - gh), min(W, x1 + 2 * gh), min(H, y1 + gh)
+    I = img[ay0:ay1, ax0:ax1].astype(np.float32)
+    ink = core[ay0:ay1, ax0:ax1]
+    dark = ((np.abs(I - np.median(I.reshape(-1, 3), axis=0)).max(axis=2) > STRONG) & ~ink).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, _a = (int(v) for v in st[i])
+        if not (1.05 * gh <= h <= 2.5 * gh and w >= gh):
+            continue
+        comp = lab[y:y + h, x:x + w] == i
+        t = max(2, int(0.12 * h))
+        # 네 변이 모두 이어지고(가장자리 띠에 선이 있음) 안에는 글자가 있다
+        sides = (comp[:t].any(0), comp[-t:].any(0), comp[:, :t].any(1), comp[:, -t:].any(1))
+        if min(float(s.mean()) for s in sides) >= 0.9 and not comp[t + 1:-t - 1, t + 1:-t - 1].any() \
+                and ink[y:y + h, x:x + w].sum() >= 0.05 * w * h:
+            out.append([ax0 + x, ay0 + y, ax0 + x + w, ay0 + y + h])
+    return out
+
+
+def leftover_strokes(before: np.ndarray, after: np.ndarray, core: np.ndarray, lines: list[dict]) -> bool:
+    """지운 뒤에도 글자 획이 남았나: 글자로 고른 픽셀 중 채운 뒤에도 원래 글자색인 덩어리가 글자 획 크기만큼 있다."""
+    H, W = core.shape
+    for ln in lines:
+        if ln.get("keep") or ln.get("protected"):  # 일부러 남긴 줄 (아이콘 줄, 보호 영역 안의 카드 번호)
+            continue
+        x0, y0, x1, y1 = (int(v) for v in ln["bbox"])
+        s =(slice(max(0, y0), min(H, y1)), slice(max(0, x0), min(W, x1)))
+        b, a = before[s].astype(np.float32), after[s].astype(np.float32)
+        ink = core[s]
+        if ink.sum() < 30:
+            continue
+        fg = np.median(b[ink], axis=0)
+        same = (ink & (np.abs(b - fg).max(axis=2) < COLOR_TOL) & (np.abs(a - fg).max(axis=2) < COLOR_TOL)).astype(np.uint8)
+        n, _lab, st, _ = cv2.connectedComponentsWithStats(same, connectivity=8)
+        gh = float(ln.get("glyph_h") or (y1 - y0))
+        if n > 1 and any(int(st[i, 4]) >= 0.02 * gh * gh and max(st[i, 2], st[i, 3]) >= 0.25 * gh for i in range(1, n)):
+            return True
+    return False
+
+
 def _fill_band_glyphs(keep: np.ndarray, bands: list, I: np.ndarray, inbox: np.ndarray) -> None:
     """띠 위 글자: 글자로 고른 덩어리들의 가로 범위(조금 넉넉히) 안에서 띠 색이 아닌 픽셀은 모두 글자다 (keep에 더한다).
     획이 조각나 몇 조각이 빠지면 ‘常’의 윗 획처럼 잔상이 남았다 (4·5·7쪽). 범위 밖의 ◆ 장식은 그대로."""
     for (bx0, by0, bx1, by1), fill in bands:
+        _drop_band_rim(keep, (bx0, by0, bx1, by1))
         inb = keep[by0:by1, bx0:bx1]
         if not inb.any():
             continue
@@ -1052,6 +1142,15 @@ def _extra_lines(lines: list[dict], src: list[str], box_y: tuple | None = None,
 
     def at_edge(ln) -> bool:  # 상자 위·아래 끝에 닿은 줄: 글자 줄은 보통 상자 가장자리에 붙지 않는다
         return box_y is not None and (ln["bbox"][1] <= box_y[0] + 1 or ln["bbox"][3] >= box_y[1] - 1)
+
+    # 가늘고 긴 구분선 조각: 어떤 원문 줄도 그 높이의 글자로는 그만큼 길 수 없다. 폭 맞춤보다 먼저 뺀다
+    # (폭 맞춤이 구분선을 긴 글 줄로 보고 짧은 이름표 줄을 빼, 이름표의 일본어가 남았다)
+    longest = max((_line_units(t) for t in src), default=0)
+    rules = [ln for ln in lines if glyph_px and ln["glyph_h"] < 0.5 * glyph_px
+             and ln["bbox"][2] - ln["bbox"][0] > 2 * (longest + 2) * ln["glyph_h"]][:n_drop]
+    if rules:
+        rest = [ln for ln in lines if ln not in rules]
+        return rules + (_extra_lines(rest, src, box_y, glyph_px, edge_y) if len(rules) < n_drop else [])
 
     # 상자 끝에 닿은 짧은 조각(글자 3개 폭 미만: 구석에 걸친 그림·테두리 조각)은 폭 맞춤보다 먼저 뺀다. 폭 맞춤이 그 조각
     # 대신 짧은 이름표 줄(‘常時効果’)을 빼 이름표가 지워지지 않던 것 (9쪽)

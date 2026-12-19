@@ -60,10 +60,10 @@ def extract_estimate(project_dir: Path | str, files: list | None = None) -> dict
 
 
 def translate_estimate(project_dir: Path | str, files: list | None = None) -> dict[str, float]:
-    """{번역 방식(sonnet·opus): 예상액}. 아직 번역하지 않은 원문의 글자 수로 어림한다."""
+    """{번역 방식(sonnet·opus): 예상액}. 아직 번역하지 않은 원문의 글자 수로 어림하고,
+    이 프로젝트의 실제 기록이 있으면 그것으로 맞춘다 (app.translate.estimate_usd)."""
     from app import glossary, workspace
-    from app.extract import PRICE_PER_MTOK
-    from app.translate import BATCH_CELLS, SYSTEM_PROMPT, _stale, load_cache, unique_sources
+    from app.translate import _stale, estimate_usd, load_cache, unique_sources
 
     info = workspace.load_project_info(project_dir)
     terms = glossary.load_glossary(info).get("terms", [])
@@ -75,15 +75,7 @@ def translate_estimate(project_dir: Path | str, files: list | None = None) -> di
     fixed = {w for t in terms if t.get("ko") for w in (t["source"], *t.get("variants", []))}
     todo = [t for t, _r, _k in unique_sources(sources)
             if t not in fixed and (t not in cache or _stale(cache[t], t, terms))]
-    n, chars = len(todo), sum(map(len, todo))
-    batches = -(-n // BATCH_CELLS)
-    tok_in = batches * (len(SYSTEM_PROMPT) / 4 + 600) + chars * 1.2 + n * 30  # 600: 용어집·출력 형식
-    tok_out = chars * 1.2 + n * 30
-    out = {}
-    for name, model in _translate_erase.TRANSLATE_MODELS.items():
-        pin, pout = PRICE_PER_MTOK[model]
-        out[name] = (tok_in * pin + tok_out * pout) / 1_000_000
-    return out
+    return {name: estimate_usd(info.dir, model, todo) for name, model in _translate_erase.TRANSLATE_MODELS.items()}
 
 
 __all__ = [

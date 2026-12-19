@@ -642,9 +642,12 @@ _TOKENS = {"tokens_in": "input_tokens", "tokens_cache_write": "cache_creation_in
 
 def token_counts(usage) -> dict:
     """AI 응답의 usage(사전 또는 SDK 객체)에서 토큰 수. input_tokens는 캐시에 들지 않은 몫뿐이라, 캐시 쓰기·읽기를 빼면
-    보낸 입력의 대부분이 안 보인다."""
-    get = usage.get if isinstance(usage, dict) else lambda k: getattr(usage, k, None)
-    return {name: get(k) for name, k in _TOKENS.items()}
+    보낸 입력의 대부분이 안 보인다. tokens_think: 출력(tokens_out) 가운데 추론에 쓴 몫 (알려 줄 때만)."""
+    def get(obj, k):
+        return obj.get(k) if isinstance(obj, dict) else getattr(obj, k, None)
+
+    return {**{name: get(usage, k) for name, k in _TOKENS.items()},
+            "tokens_think": get(get(usage, "output_tokens_details"), "thinking_tokens")}
 
 
 def traced(ev: str, fields=None):

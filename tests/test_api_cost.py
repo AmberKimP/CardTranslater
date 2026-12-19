@@ -271,3 +271,73 @@ def test_glossary_step_can_be_cancelled_from_the_window(qapp, tmp_path, monkeypa
     seen["on_cancelled"]()
     assert "이어서" in page.notice_label.text() and "$0.25" in page.notice_label.text()
     win.close()
+
+
+# ---------------------------------------------------------------- 1.58: 예상액 보정·용어집 창·캐시 단가·추론 토큰
+def test_translate_estimate_follows_what_was_really_spent(tmp_path):
+    from app import translate
+
+    (tmp_path / "translate").mkdir()
+    m = "claude-sonnet-5-5"
+    texts = ["勇者の剣を得る" * 3] * 12
+    first = translate.estimate_usd(tmp_path, m, texts)
+    assert first > 0 and translate.estimate_usd(tmp_path, m, []) == 0
+    translate._add_spend(tmp_path, m, [(t, "본문", "text") for t in texts[:5]], 0.5)
+    assert translate.estimate_usd(tmp_path, m, texts) == first  # 기록이 모자람
+    (translate.cache_path(tmp_path).with_name(translate.SPEND_FILE)).unlink()
+    translate._add_spend(tmp_path, m, [(t, "본문", "text") for t in texts], first * 3)
+    assert translate.estimate_usd(tmp_path, m, texts) == pytest.approx(first * 3, rel=1e-3)
+    assert translate.estimate_usd(tmp_path, "claude-opus-5-5", texts) == pytest.approx(
+        translate._raw_estimate("claude-opus-5-5", 12, sum(map(len, texts)), 1))  # 다른 모델의 기록은 쓰지 않는다
+    translate.cache_path(tmp_path).with_name(translate.SPEND_FILE).write_text("깨짐", encoding="utf-8")
+    assert translate.estimate_usd(tmp_path, m, texts) == first
+
+
+@pytest.mark.parametrize("model, rate", [("claude-opus-5-5", 0.05), ("claude-sonnet-5-5", 0.05), ("claude-opus-5", 0.1),
+                                         ("claude-haiku-5-5", 0.1)])
+def test_cache_read_rate(model, rate):
+    from app.extract import cost_usd, price_of
+
+    u = NS(input_tokens=0, output_tokens=0, cache_read_input_tokens=1_000_000)
+    assert cost_usd(u, model) == pytest.approx(price_of(model)[0] * rate)
+
+
+def test_thinking_tokens_are_logged():
+    from app.eventlog import token_counts
+
+    assert token_counts(NS(output_tokens=9, output_tokens_details=NS(thinking_tokens=4)))["tokens_think"] == 4
+    assert token_counts({"output_tokens": 9})["tokens_think"] is None
+
+
+@pytest.mark.parametrize("engine, shown", [("api", True), ("claude-code", False)])
+def test_glossary_window_shows_translate_estimate(qapp, monkeypatch, tmp_path, engine, shown):
+    from app.qt.glossary_review import GlossaryReviewDialog
+
+    info, _fd = _project(tmp_path)
+    monkeypatch.setattr(service, "translate_engine", lambda: engine)
+    monkeypatch.setattr(service, "translate_estimate", lambda *_a: {"sonnet": 0.06, "opus": 0.25})
+    d = GlossaryReviewDialog(info.dir, [])
+    assert d.cost_label.isVisibleTo(d) is shown
+    if shown:
+        assert "$0.06" in d.cost_label.text()
+        d.mode_combo.setCurrentIndex(1)
+        assert "$0.25" in d.cost_label.text()
+
+
+def test_locked_spend_file_is_not_overwritten(tmp_path, monkeypatch):
+    from app import translate
+
+    (tmp_path / "translate").mkdir()
+    m, batch = "claude-sonnet-5-5", [("勇者", "본문", "text")] * 20
+    translate._add_spend(tmp_path, m, batch, 1.0)
+    path = translate.cache_path(tmp_path).with_name(translate.SPEND_FILE)
+    before = path.read_bytes()
+
+    def locked(*_a, **_k):
+        raise PermissionError("locked")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(type(path), "read_text", locked)
+        translate._add_spend(tmp_path, m, batch[:1], 0.1)
+        assert translate.estimate_usd(tmp_path, m, ["勇者"]) > 0
+    assert path.read_bytes() == before

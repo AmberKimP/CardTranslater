@@ -34,6 +34,9 @@ STATUS_JOSA_FIXED = "조사 보정"  # 새로 받은 번역의 틀린 조사를 
 _JA_CHARS = re.compile("[぀-ヿ㐀-䶿一-鿿]")
 BATCH_CELLS = 30
 BATCH_CELLS_LOCAL = 10  # 로컬 엔진: 작은 모델은 긴 JSON을 자주 깨뜨린다
+THINKING_OUT = 2.0  # 예상 출력에 곱하는 추론 몫 (실제 1바퀴: 답만 어림하면 2,738토큰, 실제 5,323토큰)
+SPEND_FILE = "spend.json"  # 이 프로젝트가 API로 번역한 실제 기록 (예상액을 맞추는 데만 쓴다)
+SPEND_MIN_CELLS = 10  # 이만큼 번역한 기록이 있으면 그 비율로 예상액을 맞춘다
 _ICON = re.compile(r"\[\[([A-Za-z0-9_]+)\]\]")
 
 SYSTEM_PROMPT = """You translate board-game card text into natural Korean for a published Korean edition.
@@ -176,6 +179,51 @@ def load_cache(project_dir: Path) -> dict:
 def save_cache(project_dir: Path, cache: dict) -> None:
     p = cache_path(project_dir)
     write_json(p, cache)
+
+
+def _raw_estimate(model: str, cells: int, chars: int, batches: int) -> float:
+    from app.extract import PRICE_PER_MTOK
+
+    answer = chars * 1.2 + cells * 30
+    tok_in = batches * (len(SYSTEM_PROMPT) / 4 + 600) + answer  # 600: 용어집·출력 형식
+    pin, pout = PRICE_PER_MTOK[model]
+    return (tok_in * pin + answer * THINKING_OUT * pout) / 1_000_000
+
+
+def _load_spend(project_dir: Path) -> dict:
+    """{모델: {"cells", "chars", "batches", "spent_usd"}}. 없거나 깨졌으면 {}. 잠겨서 못 읽으면 OSError
+    (빈 것으로 보고 다시 쓰면 쌓인 기록이 지워진다)."""
+    try:
+        d = json.loads(cache_path(project_dir).with_name(SPEND_FILE).read_text(encoding="utf-8"))
+        return {m: {k: float(v[k]) for k in ("cells", "chars", "batches", "spent_usd")} for m, v in d.items()}
+    except (FileNotFoundError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def _add_spend(project_dir: Path, model: str, batch: list, usd: float) -> None:
+    """API로 번역한 묶음 하나의 실제 비용을 더한다. 적지 못해도 번역은 계속한다."""
+    try:
+        d = _load_spend(project_dir)
+        old = d.get(model) or {"cells": 0, "chars": 0, "batches": 0, "spent_usd": 0.0}
+        d[model] = {"cells": old["cells"] + len(batch), "chars": old["chars"] + sum(len(t) for t, *_ in batch),
+                    "batches": old["batches"] + 1, "spent_usd": round(old["spent_usd"] + usd, 6)}
+        write_json(cache_path(project_dir).with_name(SPEND_FILE), d)
+    except OSError:
+        log.warning("번역 비용 기록을 적지 못함", exc_info=True)
+
+
+def estimate_usd(project_dir: Path, model: str, texts: list[str]) -> float:
+    """원문들을 API로 번역할 때의 예상액. 이 프로젝트에서 번역한 기록이 있으면 실제 ÷ 어림의 비율로 맞춘다."""
+    if not texts:
+        return 0.0
+    est = _raw_estimate(model, len(texts), sum(map(len, texts)), -(-len(texts) // BATCH_CELLS))
+    try:
+        past = _load_spend(project_dir).get(model)
+    except OSError:
+        past = None
+    if past and past["cells"] >= SPEND_MIN_CELLS and past["spent_usd"] > 0:
+        est *= past["spent_usd"] / _raw_estimate(model, past["cells"], past["chars"], past["batches"])
+    return est
 
 
 def _stale(entry: dict, source: str, glossary: list[dict]) -> bool:
@@ -368,6 +416,8 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             raise exc
         entries, api, eq, late = out
         res.spent_usd += api
+        if api > 0:
+            _add_spend(project_dir, model, batch, api)
         res.equiv_usd += eq
         for t in again_leftover & set(entries):
             entries[t]["retried_leftover"] = True

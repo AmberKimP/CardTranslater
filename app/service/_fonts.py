@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app import costs
+from app import costs, eventlog
 from app.service import _base
 from app.service import _extract
 from app.service import _settings
@@ -43,17 +43,23 @@ def font_plans(project_dir: Path | str, group: str | None = None, files: list | 
         except Exception:  # noqa: BLE001 - 추천만 못 받는다
             client = None
     out = []
-    for i, fd in enumerate(dirs):
-        if cancel:
-            cancel.check()
-        key = workspace.file_key(fd)
+    before = costs.read(info.dir)["spent_usd"]
+    try:
+        for i, fd in enumerate(dirs):
+            if cancel:
+                cancel.check()
+            key = workspace.file_key(fd)
 
-        def say(done, total, msg, _i=i, _key=key):
-            progress(_base.ProgressEvent("fonts", _i, len(dirs), f"{_key}: {msg}"))
+            def say(done, total, msg, _i=i, _key=key):
+                progress(_base.ProgressEvent("fonts", _i, len(dirs), f"{_key}: {msg}"))
 
-        plan = font_plan.build(fd, client, FONT_PICK_MODEL, refresh=refresh, cancel=cancel, say=say)
-        plan["file"] = key
-        out.append(plan)
+            plan = font_plan.build(fd, client, FONT_PICK_MODEL, refresh=refresh, cancel=cancel, say=say)
+            plan["file"] = key
+            out.append(plan)
+    finally:  # 돌려주는 것이 목록이라 작업 끝 기록이 비용을 스스로 찾지 못한다 (취소해도 쓴 돈은 적는다)
+        spent = costs.read(info.dir)["spent_usd"] - before
+        if spent > 0:
+            eventlog.add(spent_usd=round(spent, 6))
     progress(_base.ProgressEvent("done", len(dirs), len(dirs), "글꼴 추천 완료"))
     return out
 

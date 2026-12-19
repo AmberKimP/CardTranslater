@@ -285,7 +285,7 @@ def cmd_ai(runs, args, live):
     out = []
     for (engine, model), es in sorted(by.items(), key=lambda kv: -len(kv[1])):
         sums = {k: round(sum(e.get(k) or 0 for e in es), 4)
-                for k in ("tokens_in", "tokens_cache_write", "tokens_cache_read", "tokens_out", "cost_usd",
+                for k in ("tokens_in", "tokens_cache_write", "tokens_cache_read", "tokens_out", "tokens_think", "cost_usd",
                           "cost_equiv_usd")}
         sums["tokens_in_all"] = sums["tokens_in"] + sums["tokens_cache_write"] + sums["tokens_cache_read"]
         out.append({"engine": engine, "model": model, **_outcomes(es), **_times([e["dur_ms"] for e in es]), **sums,
