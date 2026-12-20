@@ -19,7 +19,7 @@ from __future__ import annotations
 import math
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
@@ -1131,7 +1131,8 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
     ok_px = ~prot if tr.inside is None else ~prot & tr.inside
     if erase_missed.recover(tr.look, tm, (sources or {}).get(name), ok_px, lb_region):
         tm.notes.append("한 줄 제목에서 놓친 글자를 더 찾아 지움")
-    lay = erase_text.text_layout(tr.look, tm, lb)
+    plain = erase_missed.without_rims(tr.look, tm.core, (sources or {}).get(name))
+    lay = erase_text.text_layout(tr.look, tm if plain is tm.core else replace(tm, core=plain), lb)
     zone = cs.zone_m[oy0 - cy0:oy1 - cy0, ox0 - cx0:ox1 - cx0] if cs.zone_m is not None else None
     lay["lines"] = _mark_protected_lines(lay.get("lines") or [], zone)
     if lb != lb_region:  # 좁힌 상자: 상자 위·아래 끝에 붙은 줄(띠 안의 그림 조각)을 먼저 원문에 없는 줄로 본다

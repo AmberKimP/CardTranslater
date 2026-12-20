@@ -5,7 +5,8 @@
 많으냐에 따라 다르게 재졌다 (같은 본문이 4.3~7.4pt). 낮게 잰 줄은 한글이 작아졌다. 여기서는 줄의 잉크를 가로로 훑어
 소문자 몸통 높이(x-height)와 대문자 높이를 따로 재고, 몸통 높이가 같은 줄은 같은 크기의 글로 보아 같은 높이를 준다.
 이미 지운 카드도 한글 넣기만 다시 하면 되도록 지우기 결과(메타)는 고치지 않고 넣을 때마다 잰다.
-원문에 한글·한자·가나가 있는 칸은 그대로 둔다.
+원문에 한글·한자·가나가 있는 칸은 글자 높이를 그대로 두고 글 속 아이콘만 원본 크기로 맞춘다.
+거꾸로 인쇄된 칸(180도)은 그림을 뒤집어 바로 선 글로 잰다.
 """
 
 from __future__ import annotations
@@ -97,14 +98,28 @@ def _gray(page: pymupdf.Page, clip) -> np.ndarray:
     return np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width).astype(np.int16)
 
 
-def _measure(page, src_page, lines: list[dict], icons: list[dict]) -> list[dict | None]:
-    """줄마다 {"body", "tall", "base"} (pt, 쪽 좌표). 못 잰 줄은 None."""
+def _turn(b, pivot) -> list[float]:
+    """상자를 pivot 둘레로 180도 돌린 것 (두 번 돌리면 제자리). pivot이 없으면 그대로."""
+    if pivot is None:
+        return list(b)
+    sx, sy = 2 * pivot[0], 2 * pivot[1]
+    return [sx - b[2], sy - b[3], sx - b[0], sy - b[1]]
+
+
+def _gray_turned(page: pymupdf.Page, clip: pymupdf.Rect, pivot) -> np.ndarray:
+    """돌린 틀의 자리 clip을 바로 세워 그린 밝기."""
+    g = _gray(page, pymupdf.Rect(_turn(clip, pivot)))
+    return g if pivot is None else g[::-1, ::-1]
+
+
+def _measure(page, src_page, lines: list[dict], icons: list[dict], pivot=None) -> list[dict | None]:
+    """줄마다 {"body", "tall", "base"} (pt, 쪽 좌표. pivot을 주면 줄·아이콘도 결과도 그 둘레로 돌린 틀 좌표). 못 잰 줄은 None."""
     boxes = [pymupdf.Rect(ln["bbox_pt"]) for ln in lines]
     clip = pymupdf.Rect(boxes[0])
     for b in boxes:
         clip |= b
-    clip = (clip + (-2, -4, 2, 4)) & src_page.rect
-    a, b = _gray(src_page, clip), _gray(page, clip)
+    clip = (clip + (-2, -4, 2, 4)) & pymupdf.Rect(_turn(src_page.rect, pivot))
+    a, b = _gray_turned(src_page, clip, pivot), _gray_turned(page, clip, pivot)
     if a.shape != b.shape:
         return [None] * len(lines)
     ink = np.abs(a - b) > INK_DIFF
@@ -139,32 +154,48 @@ def _measure(page, src_page, lines: list[dict], icons: list[dict]) -> list[dict 
     return out
 
 
-def with_source_sizes(page: pymupdf.Page, src_page: pymupdf.Page | None, layout: dict, source: str | None) -> dict:
-    """영문 원문 칸의 줄 글자 높이를 원본 그림에서 다시 잰 layout 사본 ("source_sized": True). 다른 칸은 layout 그대로.
-    굵기(획 두께 ÷ 글자 높이)와 글 속 아이콘 배율도 새 높이에 맞춘다. page: 글자를 지운 쪽 (아직 넣기 전)."""
-    if src_page is None or not is_latin_source(source):
+def with_source_sizes(page: pymupdf.Page, src_page: pymupdf.Page | None, layout: dict, source: str | None,
+                      pivot: tuple[float, float] | None = None) -> dict:
+    """원본 그림에서 다시 잰 크기로 바꾼 layout 사본. 잴 것이 없으면 layout 그대로.
+    - 영문 원문 칸: 줄 글자 높이와 그에 맞춘 굵기(획 두께 ÷ 글자 높이)·글 속 아이콘 배율 ("source_sized": True)
+    - 다른 원문 칸: 줄은 그대로 두고, 글 속 아이콘을 지우기가 잰 상자 높이로 그리게 표시만 한다 ("icon_sized": True).
+      어두운 배경에서는 아이콘의 어두운 가장자리가 잉크로 잡히지 않아 상자를 다시 재지 않는다
+    page: 글자를 지운 쪽 (아직 넣기 전). pivot: 거꾸로 인쇄된 칸이면 돌릴 중심 (layout은 늘 쪽 좌표)."""
+    if src_page is None:
         return layout
+    if not is_latin_source(source):
+        sized = any(ic.get("scale") for ic in layout.get("icons") or [])
+        return {**layout, "icon_sized": True} if sized else layout
     lines = list(layout.get("lines") or [])
     use = [i for i, ln in enumerate(lines) if not ln.get("keep") and (ln.get("glyph_h_pt") or 0) >= 2.5]
     if not use:
         return layout
-    icons = [dict(ic) for ic in layout.get("icons") or []]
-    got = _measure(page, src_page, [lines[i] for i in use], icons)
+
+    def turned(o: dict) -> dict:
+        return {**o, "bbox_pt": _turn(o["bbox_pt"], pivot)} if o.get("bbox_pt") else dict(o)
+
+    icons = [turned(ic) for ic in layout.get("icons") or []]
+    got = _measure(page, src_page, [turned(lines[i]) for i in use], icons, pivot)
     for ic in icons:  # 아이콘 상자의 위아래에 빈 곳이 있으면(옆 글자의 꼬리까지 잡힌 상자) 실제 잉크 높이로 좁힌다
         h, bx = ic.pop("_ink_h", None), ic.get("bbox_pt")
-        if h and bx and INK_TRIM[0] <= h / (bx[3] - bx[1]) < INK_TRIM[1]:
+        # (사전 그림 틀로 잡은 상자는 그림의 여백까지 든 크기라 그대로 둔다)
+        if h and bx and ic.get("ink_box") is True and INK_TRIM[0] <= h / (bx[3] - bx[1]) < INK_TRIM[1]:
             mid = (bx[1] + bx[3]) / 2
             ic["bbox_pt"] = [bx[0], mid - h / 2, bx[2], mid + h / 2]
-    src_of = _source_lines_for(lines, source)
-    ok = [(i, {**g, "src": src_of[i] if src_of else ""}) for i, g in zip(use, got) if g]
+    icons = [turned(ic) for ic in icons]
+    order = sorted(range(len(lines)), key=lambda i: -lines[i]["bbox_pt"][3]) if pivot else list(range(len(lines)))
+    src_lines = _source_lines_for(lines, source)
+    src_of = dict(zip(order, src_lines)) if src_lines else {}  # 원문 줄은 읽는 차례다
+    ok = [(i, {**g, "src": src_of.get(i, "")}) for i, g in zip(use, got) if g]
     for (i, g), h in zip(ok, same_size_heights([g for _, g in ok])):
         if h is None:
             continue
         ln, old = lines[i], float(lines[i]["glyph_h_pt"])
-        lines[i] = {**ln, "glyph_h_pt": round(h, 3), "cy_pt": round(g["base"] - h / 2, 3)}
+        cy = g["base"] - h / 2
+        lines[i] = {**ln, "glyph_h_pt": round(h, 3), "cy_pt": round(2 * pivot[1] - cy if pivot else cy, 3)}
         if ln.get("weight"):
             lines[i]["weight"] = round(float(ln["weight"]) * old / h, 4)
-    return {**layout, "lines": lines, "icons": _rescaled_icons(icons, lines),"source_sized": True}
+    return {**layout, "lines": lines, "icons": _rescaled_icons(icons, lines), "source_sized": True}
 
 
 def _rescaled_icons(icons: list[dict], lines: list[dict]) -> list[dict]:
@@ -184,7 +215,7 @@ def _rescaled_icons(icons: list[dict], lines: list[dict]) -> list[dict]:
 def source_icon_heights(layout: dict, size_scale: float = 1.0) -> dict:
     """글 속 아이콘을 그릴 원본 높이 {이름: pt} (다시 잰 칸에서만. 같은 이름이 여럿이면 가운데 값). 잉크 상자로 잡은
     아이콘만: 사전 그림 틀로 잡은 상자는 여백이 섞여 있다. size_scale: 사람이 글꼴 창에서 정한 크기 배율은 아이콘에도 쓴다."""
-    if not layout.get("source_sized"):
+    if not (layout.get("source_sized") or layout.get("icon_sized")):
         return {}
     by: dict[str, list[dict]] = {}
     for ic in layout.get("icons") or []:
@@ -198,16 +229,17 @@ ROOM_DIFF = 24  # 바탕 밝기와 이보다 다른 화소가
 ROOM_MAX_PT = 1.0  # 한 행에 이 길이(pt)보다 많으면 빈 자리가 아니다
 
 
-def free_bottom(page: pymupdf.Page, x0: float, x1: float, y0: float, y1: float, others: list | None = None) -> float:
+def free_bottom(page: pymupdf.Page, x0: float, x1: float, y0: float, y1: float, others: list | None = None,
+                pivot=None) -> float:
     """y0 아래로 (x0~x1 폭에서) 비어 있는 자리의 끝 y (y1까지). 지운 쪽에서 바탕과 다른 것(남은 글·아이콘·구분선·그림)이
-    나오거나 다른 영역(others)에 닿으면 그 위까지."""
+    나오거나 다른 영역(others)에 닿으면 그 위까지. pivot: 거꾸로 인쇄된 칸이면 좌표는 모두 그 둘레로 돌린 틀의 것."""
     for o in others or []:
         if o[0] < x1 and x0 < o[2] and o[3] > y0:
             y1 = min(y1, max(y0, o[1]))
-    clip = pymupdf.Rect(x0, y0, x1, y1) & page.rect
+    clip = pymupdf.Rect(x0, y0, x1, y1) & pymupdf.Rect(_turn(page.rect, pivot))
     if clip.is_empty or clip.height < 0.5 or clip.width < 1:
         return y0
-    g = _gray(page, clip)
+    g = _gray_turned(page, clip, pivot)
     k = MEASURE_DPI / 72
     busy = np.flatnonzero((np.abs(g - np.median(g)) > ROOM_DIFF).sum(1) > ROOM_MAX_PT * k)
     return float(y1 if not len(busy) else max(y0, clip.y0 + busy[0] / k - 0.5))

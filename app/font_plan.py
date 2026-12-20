@@ -907,9 +907,12 @@ def preview_source(file_dir: Path | str, page: int, region: str) -> dict | None:
 
     from app.project import load_project
     from app.typeset_ink import measure_source_ink
+    from app.typeset_source import with_source_sizes
 
     fd = Path(file_dir)
-    key = (str(fd), int(page), region, _signature(fd))
+    entry = (_raw_cards(fd).get(int(page)) or {}).get(region)
+    source = entry.get("source") if isinstance(entry, dict) else None
+    key = (str(fd), int(page), region, _signature(fd), str(source))
     if key in _preview_cache:
         return _preview_cache[key]
     reg = _region_meta(fd, page, region)
@@ -918,7 +921,10 @@ def preview_source(file_dir: Path | str, page: int, region: str) -> dict | None:
     project = load_project(fd)
     tmpl = next((r for r in project.template.regions if r.name == region), None)
     style_d = (tmpl.style if tmpl is not None else None) or reg.get("style_defaults") or {}
-    lines = [ln for ln in (reg.get("text_layout") or {}).get("lines") or [] if ln.get("glyph_h_pt", 0) >= 2.5]
+    layout = reg.get("text_layout") or {}
+    if layout.get("keep_paragraphs"):  # 원본 그대로 둔 문단의 줄은 한글 넣기처럼 뺀다
+        layout = {**layout, "lines": [ln for ln in layout.get("lines") or [] if not ln.get("keep_para")]}
+    lines = [ln for ln in layout.get("lines") or [] if ln.get("glyph_h_pt", 0) >= 2.5]
     tl = reg.get("text_layer") or {}
     rot = int(style_d.get("rotate", 0) or 0) % 360
     rect = pymupdf.Rect(reg["rect_pt"])
@@ -937,6 +943,11 @@ def preview_source(file_dir: Path | str, page: int, region: str) -> dict | None:
         cpg = cl[min(reg["_out_idx"], cl.page_count - 1)]
         clear = cpg.get_pixmap(matrix=mat, clip=rect, alpha=False).tobytes("png")
         glyph = None
+        if lines and rot in (0, 180) and isinstance(source, str):  # 한글 넣기가 쓰는 글자 높이로
+            # (아이콘 자리를 함께 넘겨야 아이콘을 글자로 재지 않는다)
+            sized = with_source_sizes(cpg, sp, layout, source,
+                                      ((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2) if rot else None)
+            lines = [ln for ln in sized["lines"] if ln.get("glyph_h_pt", 0) >= 2.5]
         if lines:
             glyph = float(np.median([ln["glyph_h_pt"] for ln in lines]))
         elif reg.get("kind") == "tag_pills":

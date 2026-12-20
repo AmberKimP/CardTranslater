@@ -205,19 +205,92 @@ def test_shrunk_text_with_fixed_icon_stays_in_box(icons):
     assert not r.overflow_text  # 아이콘도 함께 줄이면 들어간다
 
 
-def test_upside_down_region_is_not_remeasured(monkeypatch):
+def _upside_down(s, c, lay):
+    """같은 카드를 180도 돌려 인쇄한 것. (원본 쪽, 지운 쪽, 쪽 좌표의 줄 모양)"""
+    pages = []
+    for pg in (s, c):
+        doc = pymupdf.open()
+        q = doc.new_page(width=W, height=H)
+        q.show_pdf_page(q.rect, pg.parent, 0, rotate=180)
+        q._keep = doc
+        pages.append(q)
+
+    def turn(b):
+        return [W - b[2], H - b[3], W - b[0], H - b[1]]
+
+    lines = [{**ln, "bbox_pt": turn(ln["bbox_pt"]), "cy_pt": H - ln["cy_pt"], "align": "right"} for ln in lay["lines"]]
+    icons = [{**ic, "bbox_pt": turn(ic["bbox_pt"])} for ic in lay["icons"]]
+    return *pages, {**lay, "lines": lines[::-1], "icons": icons}
+
+
+def test_upside_down_region_is_measured_like_the_upright_one():
+    s, c, lay = _pages(SRC, icon=(150, 15, 162, 27))
+    up = with_source_sizes(c, s, lay, "\n".join(SRC))
+    s2, c2, lay2 = _upside_down(s, c, lay)
+    down = with_source_sizes(c2, s2, lay2, "\n".join(SRC), (W / 2, H / 2))
+    for a, b in zip(up["lines"], down["lines"][::-1]):
+        assert b["glyph_h_pt"] == pytest.approx(a["glyph_h_pt"], abs=0.2)
+        assert H - b["cy_pt"] == pytest.approx(a["cy_pt"], abs=0.3)
+    assert source_icon_heights(down)["gem"] == pytest.approx(source_icon_heights(up)["gem"], abs=0.2)
+
+
+@pytest.mark.parametrize("ko", [LONG, LONG + " 푸른 새가 높이 날면 카드를 두 장 뽑는다." * 3])
+def test_upside_down_region_keeps_size_and_loses_no_text(ko):
     from app import typeset_compose as tc
 
-    s, c, lay = _pages(["Blue birds fly high"])
-    called = []
-    monkeypatch.setattr(tc, "with_source_sizes", lambda *a: called.append(1) or a[2])
-    reg = {"name": "본문", "rect_pt": [8, 12, 190, 40], "text_layout": lay}
-    for rot in (180, 0):
-        rec = {"warnings": []}
-        tc._compose_text_region(c, s, {"regions": [reg]}, reg, "본문", {"ko": "푸른 새", "source": "Blue birds fly high"},
-                                {"font": {"file": FONT}, "rotate": rot}, pymupdf.Rect(reg["rect_pt"]), None, {}, ROOT,
-                                None, None, rec)
-        assert rec["lines"] == ["푸른 새"] and len(called) == (0 if rot else 1)
+    s, c, lay = _upside_down(*_pages(SRC))
+    reg = {"name": "본문", "rect_pt": [W - 140, 2, W - 8, H - 12], "text_layout": lay}
+    rec = {"warnings": []}
+    tc._compose_text_region(c, s, {"regions": [reg]}, reg, "본문", {"ko": ko, "source": "\n".join(SRC)},
+                            {"font": {"file": FONT}, "rotate": 180}, pymupdf.Rect(reg["rect_pt"]), None, {}, ROOT,
+                            None, None, rec)
+    if ko == LONG:
+        assert rec["size_pt"] == pytest.approx(rec["start_size_pt"]) and not rec["overflow_text"]
+        assert "".join("".join(rec["lines"]).split()) == "".join(ko.split())
+        assert all(b[1] >= 2 for b in rec["line_boxes_pt"])
+    else:  # 원래 크기로 넘치면 지우기가 잰 크기로 돌아간다
+        s1, c1, lay1 = _upside_down(*_pages(SRC))
+        old = compose_layout_region(c1, reg["rect_pt"], ko, {"font": {"file": FONT}, "rotate": 180}, lay1, ROOT,
+                                    "\n".join(SRC), src_page=s1)
+        assert len(rec["overflow_text"]) <= len(old["overflow_text"])
+
+
+def test_icons_of_other_sources_keep_their_source_height():
+    s, c, lay = _pages(["Blue birds fly"], icon=(120, 15, 132, 27))
+    got = with_source_sizes(c, s, lay, "青い鳥が飛ぶ [[gem]]")
+    assert got["lines"] == lay["lines"] and not got.get("source_sized")
+    assert source_icon_heights(got)["gem"] == pytest.approx(12)
+    lay["icons"][0]["ink_box"] = False  # 사전 그림 틀로 잡은 상자에는 여백이 섞여 있다
+    assert source_icon_heights(with_source_sizes(c, s, lay, "青い鳥が飛ぶ [[gem]]")) == {}
+
+
+def test_icon_gives_way_when_text_would_shrink_much_more(icons):
+    _s, c, _lay = _pages(["Blue"])
+    kw = dict(size_pt=10, icons_dir=str(icons), icon_scale=1.1, min_ratio=0.3, floor_pt=1)
+    box = (10, 10, 70, 30)
+    r = typeset_region(c, box, "새가 난다 [[gem]]", TextStyle(str(ROOT / FONT), icon_heights={"gem": 30}, **kw))
+    small = typeset_region(c, box, "새가 난다 [[gem]]", TextStyle(str(ROOT / FONT), **kw))
+    assert r.size == pytest.approx(small.size)
+
+
+def test_font_preview_uses_the_height_compose_uses(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from app import font_plan, project
+
+    s, c, lay = _pages(SRC, icon=(150, 12, 170, 45))  # 두 줄 높이의 아이콘: 글자로 재면 안 된다
+    for ln in lay["lines"]:
+        ln["bbox_pt"][2] = 172  # 줄 상자가 아이콘까지 닿는다
+    s.parent.save(tmp_path / "src.pdf")
+    (tmp_path / "cleared").mkdir()
+    c.parent.save(tmp_path / "cleared" / "cleared.pdf")
+    reg = {"name": "본문", "rect_pt": [8, 12, 190, 60], "text_layout": lay, "_out_idx": 0}
+    monkeypatch.setattr(font_plan, "_region_meta", lambda *a: reg)
+    monkeypatch.setattr(font_plan, "_raw_cards", lambda fd: {1: {"본문": {"source": "\n".join(SRC), "ko": LONG}}})
+    monkeypatch.setattr(project, "load_project", lambda fd: NS(source_pdf=tmp_path / "src.pdf", template=NS(regions=[])))
+    got = font_plan.preview_source(tmp_path, 1, "본문")
+    want = with_source_sizes(c, s, lay, "\n".join(SRC))["lines"]
+    assert got["glyph_h_pt"] == pytest.approx(np.median([ln["glyph_h_pt"] for ln in want]), abs=0.05)
 
 
 def test_no_free_room_shrinks_and_says_so():
@@ -225,3 +298,11 @@ def test_no_free_room_shrinks_and_says_so():
     assert r["size_pt"] < r["start_size_pt"]
     assert "글자 축소" in r["status"] and len(r["lines"]) == 2
     assert r["line_boxes_pt"][-1][3] < 45
+
+
+def test_turned_region_matches_source_lines_in_reading_order():
+    from app.typeset_slots import _layout_good_lines
+
+    _s, _c, lay = _upside_down(*_pages(SRC))
+    got = sorted(_layout_good_lines(lay, "\n".join(SRC), turned=True), key=lambda ln: -ln["bbox_pt"][3])
+    assert [ln["_src"] for ln in got] == SRC

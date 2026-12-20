@@ -89,7 +89,7 @@ class TextStyle:
     icons_dir: str | None = None
     icon_scale: float = 1.1  # 글자(한글 잉크) 높이 대비
     icon_scales: dict = field(default_factory=dict)  # 아이콘 사전의 아이콘별 표시 크기 {이름: 배율}
-    # 원본에서 잰 아이콘 높이 {이름: pt} (영문 원문 카드): 글자를 줄여도 이 높이로 그린다. 그 크기로 넘치면 배율대로
+    # 원본에서 잰 아이콘 높이 {이름: pt}: 글자를 줄여도 이 높이로 그린다. 그 크기로 넘치면 배율대로
     icon_heights: dict = field(default_factory=dict)
     # 크기가 원본 아이콘의 잉크 상자로 잰 것인 아이콘 이름: 사전 그림도 둘레 여백을 잘라 잉크만 그 크기로 그린다
     ink_icons: frozenset = frozenset()
@@ -527,6 +527,17 @@ def _prepare(text, style: TextStyle, source_text, m: FontMeasurer):
     return atoms, status, errors
 
 
+def _icons_should_shrink(text: str, m: FontMeasurer, fit: FitResult, m2: FontMeasurer, fit2: FitResult) -> bool:
+    """원본 크기 아이콘(m, fit) 대신 글자와 함께 줄인 아이콘(m2, fit2)을 쓸까: 원본 크기로는 넘치거나, 글자가 커지는
+    배율이 아이콘이 작아지는 배율보다 클 때."""
+    if fit2.overflow_text:
+        return False
+    if fit.overflow_text:
+        return True
+    loss = max((m.icon_height(n, fit.size) / m2.icon_height(n, fit2.size) for n in icon_names(text)), default=1.0)
+    return fit2.size > 1.01 * fit.size * max(1.0, loss)
+
+
 def typeset_region(page: pymupdf.Page, rect, text: str | None, style: TextStyle, *,
                    source_text: str | None = None, top_anchor: float | None = None,
                    draw: bool = True) -> TypesetResult:
@@ -553,11 +564,12 @@ def typeset_region(page: pymupdf.Page, rect, text: str | None, style: TextStyle,
         line_pitch=style.line_pitch_pt, respect_manual=style.respect_manual, join_two=style.join_two,
     )
     fit: FitResult = fit_text(atoms, params, m)
-    if fit.overflow_text and style.icon_heights:  # 원본 크기 아이콘으로는 넘친다: 아이콘도 글자와 함께 줄여 본다
+    if style.icon_heights and (fit.overflow_text or fit.size < fit.start_size - 1e-9):
+        # 원본 크기 아이콘을 지키려니 넘치거나 글자가 줄어든다: 아이콘도 글자와 함께 줄여 보고 나은 쪽으로
         small = dataclasses.replace(style, icon_heights={})
         m2 = FontMeasurer(small)
         fit2 = fit_text(atoms, params, m2)
-        if not fit2.overflow_text:
+        if _icons_should_shrink(text, m, fit, m2, fit2):
             fit, style, m = fit2, small, m2
     size, t = fit.size, fit.tracking
     pitch = params.pitch(size)

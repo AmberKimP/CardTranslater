@@ -1264,6 +1264,29 @@ def _extra_lines(lines: list[dict], src: list[str], box_y: tuple | None = None,
     return [lines[i] for i in best]
 
 
+def _line_tails(core: np.ndarray, lines: list[dict], allowed: np.ndarray) -> np.ndarray:
+    """지울 줄의 글자 가운데 줄 둘레(allowed) 밖으로 나간 획과 그 흐린 가장자리. 줄 상자는 잉크가 적은 행을 빼고 재므로
+    소문자가 대부분인 줄에서는 하나뿐인 y·p의 꼬리가 상자에서 빠져, 꼬리 끝이 점으로 남았다."""
+    out = np.zeros_like(allowed)
+    if not (core & ~allowed).any():
+        return out
+    H, W = core.shape
+    boxes = np.zeros_like(allowed)
+    for ln in lines:
+        if not ln.get("keep"):
+            x0, y0, x1, y1 = ln["bbox"]
+            boxes[max(0, y0):min(H, y1), max(0, x0):min(W, x1)] = True
+    n, lab = cv2.connectedComponents(core.astype(np.uint8), connectivity=8)
+    total = np.bincount(lab.ravel(), minlength=n)
+    tails = ((np.bincount(lab[boxes], minlength=n) >= 0.5 * total)
+             & (np.bincount(lab[~allowed], minlength=n) > 0))  # 절반 넘게 줄 안에 있는 조각만 그 줄의 글자다
+    tails[0] = False
+    if tails.any():
+        r = max(4, int(0.2 * max(ln["glyph_h"] for ln in lines)))
+        out = cv2.dilate(tails[lab].astype(np.uint8), _disk(r)).astype(bool)
+    return out
+
+
 def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | None = None,
                        img: np.ndarray | None = None, allowed_px: np.ndarray | None = None,
                        keep_idx: list[int] | None = None, keep_rows: list | None = None,
@@ -1338,7 +1361,7 @@ def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | N
             x0, y0, x1, y1 = ln["bbox"]
             pad = int(max(4, 0.5 * ln["glyph_h"]))
             allowed[max(0, y0 - pad):min(H, y1 + pad), max(0, x0 - pad):min(W, x1 + pad)] = True
-        tm.mask &= allowed
+        tm.mask &= allowed | _line_tails(tm.core, kept, allowed)
     for ln in restore:
         x0, y0, x1, y1 = ln["bbox"]
         pad = int(max(3, 0.35 * ln["glyph_h"]))

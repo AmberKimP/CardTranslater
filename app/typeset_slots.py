@@ -118,8 +118,9 @@ class _LayoutCtx:
     frame_shift: tuple[float, float] = (0.0, 0.0)  # 결과 보기에서 옮긴 글 위치: 테두리는 옮겨지지 않는다
 
 
-def _layout_good_lines(layout: dict, source_text: str | None) -> list[dict] | None:
-    """잡음 줄을 뺀 원문 줄 (색 강조·원문 줄·앞뒤 아이콘을 붙여서). 남는 줄이 없으면 None."""
+def _layout_good_lines(layout: dict, source_text: str | None, turned: bool = False) -> list[dict] | None:
+    """잡음 줄을 뺀 원문 줄 (색 강조·원문 줄·앞뒤 아이콘을 붙여서). 남는 줄이 없으면 None.
+    turned: 거꾸로 인쇄된 영역. 쪽 맨 아래 줄이 원문의 첫 줄이라 그 차례로 원문과 맞춘다."""
     # 잡음 줄(테두리 조각 등 아주 낮은 줄)은 빼고, 남는 줄이 없으면 None (영역 전체 배치로)
     good = [ln for ln in layout["lines"] if ln["glyph_h_pt"] >= 2.5]
     if good:
@@ -131,6 +132,8 @@ def _layout_good_lines(layout: dict, source_text: str | None) -> list[dict] | No
     good = [{**ln, "accents": text_accents(ln, layout.get("icons") or [])} for ln in good]
     # 굵기를 다시 고른다: 지운 뒤에 고친 판단(획 두께로 굵은 줄 가리기)을 다시 지우지 않은 카드에도 쓴다
     settle_bold(good)
+    if turned:
+        good.sort(key=lambda ln: -ln["bbox_pt"][3])
     src_of = _source_lines_for(good, source_text)
     good = order_tag_accents(swap_line_accents(good, src_of), src_of)
     if src_of:  # 줄마다 원문 (문장 묶음의 왼쪽 시작점을 잴 때 괄호로 시작하는 줄을 가린다)
@@ -193,7 +196,8 @@ def _flip_layout(layout: dict, rect: pymupdf.Rect) -> tuple[dict, tuple[float, f
                          for a in ln.get("accents") or []]}
         flipped.append(f)
     flipped.sort(key=lambda ln: ln["bbox_pt"][1])
-    return {**layout, "lines": flipped, "dividers_pt": [flip(d) for d in layout.get("dividers_pt") or []]}, pivot
+    return {**layout, "lines": flipped, "dividers_pt": [flip(d) for d in layout.get("dividers_pt") or []],
+            "others_pt": [flip(o) for o in layout.get("others_pt") or []]}, pivot
 
 
 def _prepare_text(text: str, source_text: str | None) -> tuple[list, str]:
@@ -879,7 +883,7 @@ def _wrap_to_keep_size(ctx: _LayoutCtx, sec: dict, ko: str, r: pymupdf.Rect, st,
     if d.size and d.size >= start - 1e-6 and not d.overflow_text:
         return r, st
     low = max(ln["bbox_pt"][3] for ln in sec["lines"])
-    r2 = pymupdf.Rect(r.x0, r.y0, r.x1, max(low, free_bottom(ctx.page, r.x0, r.x1, low + 0.5, r.y1, others)))
+    r2 = pymupdf.Rect(r.x0, r.y0, r.x1, max(low, free_bottom(ctx.page, r.x0, r.x1, low + 0.5, r.y1, others, ctx.pivot)))
     st2 = replace(st, respect_manual=False)
     d2 = typeset_region(ctx.page, r2, ko, st2, top_anchor=top, draw=False)
     if d2.overflow_text or not d2.size or (d.size and not d.overflow_text and d2.size <= d.size * 1.02):
@@ -943,7 +947,8 @@ def _flow_down(ctx: _LayoutCtx, secs: list[dict], slots: list[dict], order: list
         low = max(ln["bbox_pt"][3] for ln in sec["lines"])
         y_max = sec["y1"] - (0.3 * gh if sec["y1"] < ctx.rect.y1 else 0.1 * gh)
         # (줄 자리의 실제 폭으로 본다: 가운데 정렬 줄은 원문 글보다 넓은 자리를 쓴다)
-        bottom = free_bottom(ctx.page, min(s["r"].x0 for s in mine), max(s["r"].x1 for s in mine), low + 0.5, y_max, others)
+        bottom = free_bottom(ctx.page, min(s["r"].x0 for s in mine), max(s["r"].x1 for s in mine), low + 0.5, y_max,
+                             others, ctx.pivot)
         breaks = {k for k in range(1, len(mine))
                   if id(mine[k]["ln"]) in para_lines or _ends_sentence(mine[k - 1]["ko"])
                   or not source_continues(mine[k - 1]["ln"], mine[k]["ln"], ctx.right)}
@@ -1049,7 +1054,7 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
     para_breaks: ②에서 정한 문단 나눔 (번역문의 빈 줄 뺀 줄 번호). 주면 줄 정렬 묶음(sentence_blocks)을 그 문단으로 나눈다.
     """
     rect = pymupdf.Rect(rect)
-    good = _layout_good_lines(layout, source_text)
+    good = _layout_good_lines(layout, source_text, int(style_d.get("rotate", 0)) % 360 == 180)
     if good is None:
         return None
     layout = {**layout, "lines": good}
@@ -1129,12 +1134,12 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
             order.extend(slots[n0:])
         else:  # 줄 수가 다르면 묶음 안에서 줄바꿈
             r, st, top = _paragraph(ctx, src, sec)
-            if layout.get("source_sized") and pivot is None and not has_keep:
+            if layout.get("source_sized") and not has_keep:
                 r, st = _wrap_to_keep_size(ctx, sec, "\n".join(kos), r, st, top, layout.get("others_pt") or [], seg_note)
             paras.append({"mode": "paragraph", "r": r, "ko": "\n".join(kos), "st": st, "top": top})
             order.append(paras[-1])
     _fit_slot_sizes(ctx, slots)
-    if layout.get("source_sized") and pivot is None and not has_keep:
+    if layout.get("source_sized") and not has_keep:
         marks, at = set(), 0
         for sec, kos in zip(secs, parts):  # 번역 줄 수가 원문과 다른 묶음은 줄 자리가 없어 _flow_down이 다루지 않는다
             marks |= {id(ln) for j, ln in enumerate(sec["lines"]) if at + j in flow_starts}

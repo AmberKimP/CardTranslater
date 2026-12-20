@@ -251,6 +251,10 @@ def _compose_by_layout(page: pymupdf.Page, src_page: pymupdf.Page, rect: pymupdf
     # (넘친 글자를 버리면 카드에서 내용이 사라진다)
     dry = compose_layout_region(page, rect, text, style_d, layout, base_dir, entry.get("source"), draw=False,
                                 src_page=src_page, para_breaks=para_breaks)
+    if dry is not None and dry.get("overflow_text") and layout.get("unsized"):
+        layout = layout["unsized"]
+        dry = compose_layout_region(page, rect, text, style_d, layout, base_dir, entry.get("source"), draw=False,
+                                    src_page=src_page, para_breaks=para_breaks)
     fb = None
     # (아이콘 문단만 원본 그대로인 칸은 영역 전체에 줄여 넣지 않는다: 남긴 문단 위에 겹친다)
     if (dry is not None and dry.get("overflow_text") and int(style_d.get("rotate", 0)) % 360 == 0
@@ -343,10 +347,13 @@ def _compose_text_region(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict,
         # (번역문·원문에는 남긴 문단이 빠져 있어 줄 수가 남은 줄과 맞는다. 남은 문단이 남긴 문단 자리로 밀려 올라가지 않는다)
         layout = {**layout, "lines": [ln for ln in layout.get("lines") or [] if not ln.get("keep_para")]}
     if layout.get("lines") and text and int(style_d.get("rotate", 0)) % 360 in (0, 180):
-        # 영문 원문: 줄마다 다르게 재진 글자 높이를 원본에서 다시 잰다 (같은 크기 본문은 같은 크기로)
-        # (거꾸로 인쇄된 영역은 바로 선 글로 재면 세로 자리가 어긋나므로 지우기가 잰 값 그대로)
-        if int(style_d.get("rotate", 0)) % 360 == 0:
-            layout = with_source_sizes(page, src_page, layout, entry.get("source"))
+        # 영문 원문: 줄마다 다르게 재진 글자 높이를 원본에서 다시 잰다 (같은 크기 본문은 같은 크기로). 아이콘은 모든 원문에서
+        turned = int(style_d.get("rotate", 0)) % 360 == 180
+        before = layout
+        layout = with_source_sizes(page, src_page, layout, entry.get("source"),
+                                   ((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2) if turned else None)
+        if turned and layout is not before:
+            layout["unsized"] = before  # 돌린 칸은 넘칠 때 영역 전체에 줄여 넣을 수 없다: 지우기가 잰 크기로 돌아간다
         if layout.get("source_sized"):
             if isinstance(entry.get("paragraph_breaks"), list):  # 줄을 다시 나눌 때 문단끼리 잇지 않게
                 layout["ko_breaks"] = [int(i) for i in entry["paragraph_breaks"]]

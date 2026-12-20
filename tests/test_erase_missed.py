@@ -225,3 +225,62 @@ def test_missed_boxy_letter_taller_than_the_line_is_still_a_letter():
     after = img.copy()
     after[np.any(parts, axis=0)] = PLATE
     assert em.remains(img, after, np.any(parts, axis=0), "가나国", ALL, REGION)
+
+
+# ---------------------------------------------------------------- 명판 테두리 조각·납작한 장식 줄·내림 획
+def _rimmed(rims):
+    img, parts = _title()
+    for x0, y0, x1, y1 in rims:
+        m = np.zeros((90, 400), bool)
+        m[y0:y1, x0:x1] = True
+        img[m] = (111, 27, 23)
+        parts.append(m)
+    return img, np.any(parts, axis=0), np.any(parts[:len(BARS)], axis=0)
+
+
+@pytest.mark.parametrize("rims", [[(21, 34, 24, 56)], [(300, 31, 334, 32)], [(21, 34, 24, 56), (300, 31, 334, 32)]])
+def test_plate_rim_beside_a_title_does_not_widen_its_line(rims):
+    img, core, letters = _rimmed(rims)
+    assert np.array_equal(em.without_rims(img, core, "가나"), letters)
+    assert em.without_rims(img, core, "가나\n다") is core  # 한 줄 제목만
+    assert em.without_rims(img, core, "가나다라마바") is core  # 폭이 모자라면 글자일 수 있다
+
+
+def test_coloured_word_beside_a_title_stays_in_its_line():
+    img, core, _letters = _rimmed([(180, 32, 200, 60)])
+    assert np.array_equal(em.without_rims(img, core, "가나"), core)
+
+
+def test_flat_rules_beside_a_title_measured_too_narrow_are_kept():
+    rules = [(60, 44, 80, 47), (190, 44, 210, 47)]
+    for src, erased in (("가나다라", False), ("ー나다ー", True)):  # 원문 끝이 납작한 글자면 그것은 글자다
+        img, parts = _title(rules)
+        tm = _tm(parts[:6])
+        em.recover(img, tm, src, ALL, REGION)
+        assert [bool(tm.mask[p].any()) for p in parts[6:]] == [erased, erased]
+
+
+def test_flat_stroke_of_a_missed_letter_is_still_recovered():
+    img, parts = _title([(180, 30, 184, 50), (176, 56, 200, 59)])  # 세로획과 그 아래 납작한 획
+    tm = _tm(parts[:6])
+    em.recover(img, tm, "가나다", ALL, REGION)
+    assert tm.core[parts[6]].all() and tm.core[parts[7]].all()
+
+
+def test_tail_of_a_lone_descender_is_erased():
+    from app import erase_text
+
+    core = np.zeros((80, 300), bool)
+    core[30:44, 20:260:8] = True
+    core[30:56, 100:103] = True  # y의 꼬리: 줄 상자보다 12px 아래까지
+    core[68:72, 200:204] = True  # 줄 밖의 다른 조각
+    tm = erase_text.TextMask(core.copy(), core.copy(), False, 0.0, 14.0)
+    lay = {"lines": [{"bbox": [20, 30, 254, 44], "glyph_h": 14.0, "align": "left"}], "dividers": []}
+    erase_text.match_source_lines(tm, lay, "some words here")
+    assert tm.mask[30:56, 100:103].all() and not tm.mask[68:72, 200:204].any()
+
+
+def test_punctuation_and_colour_tags_at_the_ends_of_a_title():
+    assert em._end_chars("<b>ー가나ー…</b>") == ("ー", "ー") and em._end_chars("…") == ("", "")
+    img, core, _letters = _rimmed([(21, 34, 24, 56)])
+    assert em.without_rims(img, core, "<c1>l</c1>가나") is core  # 다른 색 글자일 수 있다

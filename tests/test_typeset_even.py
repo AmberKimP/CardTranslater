@@ -171,6 +171,23 @@ def test_boxed_icon_and_box_shaped_letter_are_not_frames():
     assert tr.frames == []
 
 
+def test_kept_frame_pixels_survive_the_fill():
+    tr, frame = _framed(True)
+    letters = tr.tm.core & ~frame
+    h, w = frame.shape
+    tr.tm = et.TextMask(tr.tm.mask, tr.tm.core, False, 0.0, 36.0)
+    tr.__dict__.update(name="본문", mode="auto", b=(0, 0, w, h), ox0=0, oy0=0, ox1=w, oy1=h, core=(0, 0, w, h), pic=None,
+                       picture_strokes=False, picture_tried=False, src="가 나다", look=tr.sub)
+    before = tr.sub.copy()
+    erase._text_region_frames(tr)
+    cs = NS(crop=(0, 0, w, h), new_img=tr.sub.copy(), work_px={}, res=NS(mask=np.zeros((h, w), bool), image=before.copy()))
+    meta = {}
+    erase._text_region_fill(NS(size=(w, h)), cs, tr, 0, meta)
+    assert np.array_equal(cs.new_img[frame], before[frame]) and not cs.res.mask[frame].any()  # 테두리는 원본 그대로
+    assert (cs.new_img[letters] > 200).all() and cs.res.mask[letters].all()  # 글자는 지워졌다
+    assert meta["본문"]["leftover"] is False  # 남긴 테두리를 남은 글자로 알리지 않는다
+
+
 # ---------------------------------------------------------------- 여러 칸 띄어쓰기
 class _Fixed:
     def advance(self, atom, size):

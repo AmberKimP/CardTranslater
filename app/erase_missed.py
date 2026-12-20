@@ -26,6 +26,8 @@ NEAR = 1.0  # 옆 글자와의 가로 틈 한도 (줄 높이 배)
 MAX_CHAR_W = 1.5  # 되살린 뒤의 줄 폭 ÷ (글자 수 × 줄 높이) 한도
 MIN_CHAR_W = 0.5
 FULL_W = 0.8  # 줄 폭 ÷ (글자 수 × 줄 높이)가 이만큼이면 원문 글자가 다 들어 있다고 본다
+RIM_THIN = 0.15  # 글자색이 아니고 이만큼(줄 높이 배)보다 얇은 조각이 줄 옆에 떨어져 있으면 명판 테두리 조각이다
+FLAT_ENDS = set("ー一二三ニミこ-‐–—―−－─━~〜～=_ㅡ")  # 납작한 획만으로 된 글자: 원문 끝이 이것이면 줄 옆의 납작한 조각도 글자다
 EDGE = 0.12  # 지울 자리에서 이만큼(줄 높이 배) 안의 빠진 픽셀은 이미 지우는 획의 끝이다
 
 
@@ -58,6 +60,31 @@ def _letter_line(img: np.ndarray, letters: np.ndarray):
     return color, (int(x0), int(y0), int(x1), int(y1))
 
 
+def without_rims(img: np.ndarray, letters: np.ndarray, source) -> np.ndarray:
+    """줄 모양을 잴 글자 픽셀: 한 줄 제목 옆으로 떨어진 얇은 다른 색 조각(명판 테두리)을 뺀 것. 그 조각이 줄 폭에 들면 가운데
+    제목도 왼쪽·오른쪽으로 치우친 줄로 재진다 (T2 7·15쪽). 남은 줄 폭이 원문 글자 수에 모자라거나 원문에
+    다른 색 글자(<cN>)가 있으면 글자일 수 있어 그대로 둔다."""
+    units = 0 if isinstance(source, str) and "<c" in source else title_units(source)
+    line = _letter_line(img, letters) if units else None
+    if line is None:
+        return letters
+    x0, y0, x1, y1 = line[1]
+    if x1 - x0 < FULL_W * units * (y1 - y0):
+        return letters
+    n, lab, st, _ = cv2.connectedComponentsWithStats(letters.astype(np.uint8), connectivity=8)
+    rim = np.zeros(n, bool)
+    for i in range(1, n):
+        x, _y, w, h, _a = (int(v) for v in st[i])
+        rim[i] = (x + w <= x0 or x >= x1) and min(w, h) <= RIM_THIN * (y1 - y0)
+    return letters & ~rim[lab]
+
+
+def _end_chars(source) -> tuple[str, str]:
+    """원문의 첫 글자와 끝 글자 (서식 태그·빈칸과 끝의 작은 부호 빼고)."""
+    t = re.sub(r"</?[a-z]+\d*>", "", source).strip(" \u3000.,·…。、!?！？'\"“”‘’「」『』()（）") if isinstance(source, str) else ""
+    return (t[0], t[-1]) if t else ("", "")
+
+
 def within(letters: np.ndarray, lines: list[dict]) -> np.ndarray:
     """원문과 맞춘 줄 안의 글자만 (원문에 없어 뺀 줄에는 명판 테두리가 들어 있다)."""
     out = np.zeros(letters.shape, bool)
@@ -72,11 +99,13 @@ def with_edges(letters: np.ndarray, box: tuple) -> np.ndarray:
     return cv2.dilate(letters.astype(np.uint8), _disk(max(2, int(round(0.1 * (box[3] - box[1])))))).astype(bool)
 
 
-def _pieces(img: np.ndarray, color: np.ndarray, box: tuple, tm, units: float, region: tuple,
+def _pieces(img: np.ndarray, color: np.ndarray, box: tuple, tm, source, region: tuple,
             letters: np.ndarray) -> np.ndarray:
     """줄(box)에 이어지는 글자색 조각들 (bool). tm을 주면 지울 자리에서 빠진 픽셀이 있는 조각만.
     region: 영역 상자. 옆으로 절반 넘게 벗어났거나 위아래로 거의 다 벗어난 조각은 옆 칸의 글자·숫자다
     (그림에는 영역 둘레의 여유가 있다). letters: 이미 찾은 글자."""
+    units = title_units(source)
+    first, last = _end_chars(source)
     rx0, ry0, rx1, ry1 = (max(0, int(v)) for v in region)
     out = np.zeros(img.shape[:2], bool)
     x0, y0, x1, y1 = box
@@ -99,9 +128,10 @@ def _pieces(img: np.ndarray, color: np.ndarray, box: tuple, tm, units: float, re
         fresh = int(new.sum())
         if tm is not None and fresh <= 0.5 * comp.sum() and not (new & ~near[win]).any():
             if fresh:  # 이미 지우는 조각의 끝 몇 픽셀: 채울 때 번지지 않게 마저 지운다
-                cands.append((x, y, w, h, comp))
+                cands.append((x, y, w, h, comp, False))
             continue
-        if full and h < MIN_SIZE * gh and (x >= x1 or x + w <= x0):
+        flat = h < MIN_SIZE * gh
+        if full and flat and (x >= x1 or x + w <= x0):
             continue  # 줄 폭이 이미 원문과 맞으면 줄 밖의 납작한 조각은 제목 옆 장식 줄이다
         if fresh < max(6.0, 0.01 * gh * gh) or w > MAX_W * gh or max(w, h) < MIN_SIZE * gh:
             continue
@@ -115,10 +145,14 @@ def _pieces(img: np.ndarray, color: np.ndarray, box: tuple, tm, units: float, re
             continue  # 줄보다 높고 네 변이 다 이어졌고 안에 찾은 글자가 있음: 글자를 감싼 테두리 (国 같은 글자는 안이 비었다)
         thick = cv2.distanceTransform(np.pad(comp, 1).astype(np.uint8), cv2.DIST_L2, 3).max()
         if thick <= max(2.5, MAX_STROKE * gh):
-            cands.append((x, y, w, h, comp))
+            cands.append((x, y, w, h, comp, flat))
 
     def joins(c: tuple) -> bool:
         x, w = c[0], c[2]
+        # 줄 폭이 모자라게 재졌어도 줄 밖에 홀로 있는 납작한 조각은 장식 줄이다. 글자의 한 획이면 그 글자의 다른 획이
+        # 먼저 이어져 줄 안에 들어온다 (원문 그쪽 끝이 ‘ー’ 같은 글자면 납작한 조각이 글자다)
+        if c[5] and (x >= x1 and last not in FLAT_ENDS or x + w <= x0 and first not in FLAT_ENDS):
+            return False
         width = max(x1, x + w) - min(x0, x)
         return max(x - x1, x0 - (x + w)) <= NEAR * gh and (width == x1 - x0 or width <= MAX_CHAR_W * units * gh)
 
@@ -129,7 +163,7 @@ def _pieces(img: np.ndarray, color: np.ndarray, box: tuple, tm, units: float, re
             if not joins(c):
                 rest.append(c)
                 continue
-            x, y, w, h, comp = c
+            x, y, w, h, comp, _flat = c
             out[y:y + h, x:x + w] |= comp
             grew = grew or x < x0 or x + w > x1
             x0, x1 = min(x0, x), max(x1, x + w)
@@ -154,7 +188,7 @@ def recover(img: np.ndarray, tm, source, allowed: np.ndarray, region: tuple) -> 
     line = _letter_line(img, tm.core) if units else None
     if line is None or not _stands_out(img, *line, tm.core):
         return 0
-    found = _pieces(img, *line, tm, units, region, tm.core) & allowed & ~tm.mask
+    found = _pieces(img, *line, tm, source, region, tm.core) & allowed & ~tm.mask
     if not found.any():
         return 0
     tm.core |= found
@@ -171,7 +205,7 @@ def remains(before: np.ndarray, after: np.ndarray, letters: np.ndarray, source, 
         return False
     color, box = line
     was = np.abs(before.astype(np.float32) - color).max(axis=2) < LIKE  # 원래도 글자색이던 곳만 (채운 색이 비슷한 것 빼기)
-    left = _pieces(after, color, box, None, units, region, letters) & was & allowed
+    left = _pieces(after, color, box, None, source, region, letters) & was & allowed
     return bool(left.sum() >= 0.01 * (box[3] - box[1]) ** 2)
 
 
