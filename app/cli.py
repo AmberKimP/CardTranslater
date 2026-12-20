@@ -247,6 +247,10 @@ def cmd_add_files(args: argparse.Namespace) -> int:
                 print(f"[add-files] 이미지 {len(imgs)}장 -> 카드 {ri.pages}장 ({ri.file_dir.name})")
             for w in ri.warnings:
                 print(f"  [확인] {w}")
+            unknown = [f for f in imgs if service.file_dpi(f)[0] is None]
+            if unknown:
+                print(f"  [확인] 해상도를 알 수 없는 그림 {len(unknown)}장: 카드 크기가 실제와 다를 수 있습니다 "
+                      "(화면의 ‘다시 자르기…’에서 실제 카드 크기로 정할 수 있습니다)")
             r["skipped"] += ri.skipped
             r["has_regions"] = ri.has_regions
     except KeyError:

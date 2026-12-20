@@ -474,14 +474,40 @@ class ImageAddResult:
 
 
 def image_preview(image: Path | str, cols: int = 1, rows: int = 1, card_mm: tuple[float, float] | None = None,
-                  max_px: int = 900) -> tuple[bytes, dict]:
-    """자를 자리를 표시한 미리 보기 PNG와 {"cards", "gutters_found", "warnings", "size", "card_mm"(자른 카드 크기
-    (가로, 세로) mm 또는 None), "dpi"}. card_mm: 사람이 정한 카드 크기 — 그 크기의 카드로 다시 찾는다."""
+                  max_px: int = 900, dpi: float | None = None, from_pdf: bool = False) -> tuple[bytes, dict]:
+    """자를 자리를 표시한 미리 보기 PNG와 {"cards", "gutters_found", "warnings", "size", "card_px", "card_mm"(자른 카드
+    크기 (가로, 세로) mm, 해상도를 모르면 None), "dpi"(모르면 None)}. card_mm: 사람이 정한 카드 크기 — 그 크기의 카드로
+    다시 찾는다 (파일에 해상도가 없는 그림이면 자리는 그대로 두고 해상도만 구한다: "dpi_from_size"가 True).
+    dpi: 이미 알려 준 해상도. from_pdf: pdf_sheet_images로 그린 그림."""
     from app import images
 
-    png, cut = images.preview_png(image, cols, rows, max_px=max_px, card_mm_size=card_mm)
+    png, cut = images.preview_png(image, cols, rows, max_px=max_px, card_mm_size=card_mm, dpi=dpi, from_pdf=from_pdf)
     return png, {"cards": len(cut.boxes), "gutters_found": cut.gutters_found, "warnings": cut.warnings,
-                 "size": cut.size, "card_mm": images.card_mm(cut), "dpi": cut.dpi}
+                 "size": cut.size, "card_px": images.card_px(cut), "card_mm": images.card_mm(cut),
+                 "dpi": cut.dpi if cut.dpi_known else None,
+                 "dpi_from_size": images.known_dpi(image, from_pdf) is None}
+
+
+def sheet_card_px(image: Path | str, cols: int = 1, rows: int = 1, boxes: list | None = None) -> tuple[float, float]:
+    """이미지에서 찾은 카드의 (가로, 세로) px. boxes: 사람이 그린 카드 자리. 카드를 못 찾으면 ValueError."""
+    from app import images
+
+    return images.sheet_card_px(image, cols, rows, boxes)
+
+
+def dpi_from_card(card_px: tuple[float, float], card_mm: tuple[float, float]) -> float:
+    """카드의 픽셀 크기와 실제 크기(mm)로 구한 해상도. 서로 맞지 않으면 ValueError (까닭은 화면에 그대로)."""
+    from app import images
+
+    return images.dpi_from_card(card_px, card_mm)
+
+
+def card_size_dpis(files: list, card_mm: tuple[float, float], cols: int = 1, rows: int = 1,
+                   boxes: dict | None = None) -> tuple[dict[str, float], list[str]]:
+    """해상도를 모르는 이미지들의 해상도를 실제 카드 크기로 구한다: ({경로: dpi}, 알릴 말). 맞지 않으면 ValueError."""
+    from app import images
+
+    return images.card_size_dpis(files, card_mm, cols, rows, boxes)
 
 
 def image_display(image: Path | str, max_px: int = 1600) -> tuple[bytes, tuple[int, int], float]:
@@ -518,25 +544,34 @@ def pdf_sheet_images(pdf: Path | str, out_dir: Path | str, pages: list[int] | No
 
 
 def file_dpi(path: Path | str) -> tuple[float | None, int]:
-    """파일 넣기 창에 보일 해상도: (dpi 또는 None = 스캔 그림이 아닌 PDF, 쪽 수). 이미지는 파일에 적힌 dpi
-    (없거나 비정상이면 자를 때 쓰는 기본값), PDF는 첫 쪽이 스캔 그림 한 장이면 그 해상도."""
+    """파일 넣기 창에 보일 해상도: (dpi 또는 None, 쪽 수). 이미지는 파일에 적힌 dpi
+    (None = 적혀 있지 않거나 믿을 수 없어 모름), PDF는 첫 쪽이 스캔 그림 한 장이면 그 해상도
+    (None = 스캔 그림이 아님)."""
     from app import images
 
     if Path(path).suffix.lower() == ".pdf":
         n, dpi = images.pdf_info(path)
         return dpi, n
-    return images.image_dpi(path), 1
+    return images.known_dpi(path), 1
+
+
+def _layouts(sheets: list, imgs: list[Path], names: list[str]) -> list[dict]:
+    """file.json에 남길 배치. 파일 이름은 사본 이름으로 (다른 폴더의 같은 이름은 사본이 1_2.png가 된다)."""
+    kept = {str(f): nm for f, nm in zip(imgs, names)}
+    return [{**c.layout(), "file": kept.get(c.source, Path(c.source).name)} for c in sheets]
 
 
 def add_images(project_dir: Path | str, files: list, group: str, *, cols: int = 1, rows: int = 1,
                name: str | None = None, new_group: bool = False,
                regions_from: Path | str | None = None, boxes: dict | None = None,
-               origin_pdf: Path | str | None = None, card_mm: tuple[float, float] | None = None) -> ImageAddResult:
+               origin_pdf: Path | str | None = None, card_mm: tuple[float, float] | None = None,
+               dpis: dict | None = None) -> ImageAddResult:
     """이미지 여러 장을 카드 한 장이 한 쪽인 PDF 하나로 바꿔 그룹에 넣는다 (파일 이름 name, 없으면 첫 이미지 이름).
     한 이미지에 카드가 가로 cols × 세로 rows로 놓여 있으면 잘라서 넣는다. 원본 이미지는 source/images/에 사본을 둔다.
     boxes: 수동으로 영역 지정 {이미지 경로: [(x0, y0, x1, y1) 원본 px, …]} (있으면 cols·rows 대신).
     origin_pdf: 이미지가 PDF 쪽을 그린 것(pdf_sheet_images)이면 그 PDF. 사본을 source/images/에 함께 둔다.
-    card_mm: 사람이 정한 카드 크기 (가로, 세로) mm — 배열 자르기에서 그 크기의 카드로 찾는다 (다시 자를 때도 쓰려고 남긴다)."""
+    card_mm: 사람이 정한 카드 크기 (가로, 세로) mm — 배열 자르기에서 그 크기의 카드로 찾는다 (다시 자를 때도 쓰려고 남긴다).
+    dpis: 파일에 해상도가 없는 이미지의 해상도 {이미지 경로: dpi} (card_size_dpis). 없으면 ‘알 수 없음’으로 남는다."""
     import tempfile
 
     from app import images, workspace
@@ -549,7 +584,7 @@ def add_images(project_dir: Path | str, files: list, group: str, *, cols: int = 
     stem = (name or imgs[0].stem).strip()
     with tempfile.TemporaryDirectory() as td:
         pdf = Path(td) / f"{stem}.pdf"
-        res = images.images_to_pdf(imgs, pdf, cols, rows, boxes=boxes,
+        res = images.images_to_pdf(imgs, pdf, cols, rows, boxes=boxes, dpis=dpis, from_pdf=origin_pdf is not None,
                                    card_mm_size=card_mm if boxes is None else None)
         r = workspace.add_files(info, [pdf], group, new_group=new_group, regions_from=regions_from)
     skipped += r["skipped"]
@@ -577,7 +612,7 @@ def add_images(project_dir: Path | str, files: list, group: str, *, cols: int = 
                                **({"pdf": pdf_name} if pdf_name else {}),
                                **({"card_mm": [float(card_mm[0]), float(card_mm[1])]}
                                   if card_mm and boxes is None else {}),
-                               "sheets": [c.layout() for c in res.sheets]}  # 결과를 원래 배열로 다시 합칠 때
+                               "sheets": _layouts(res.sheets, imgs, names)}  # 결과를 원래 배열로 다시 합칠 때
     workspace.write_file_settings(fd, settings)
     for f, nm in zip(imgs, names):  # 원본 이미지 사본 (나중에 다시 자를 때·확인용)
         shutil.copyfile(f, keep / nm)
@@ -589,7 +624,8 @@ def add_images(project_dir: Path | str, files: list, group: str, *, cols: int = 
 
 
 def append_images(file_dir: Path | str, files: list, *, cols: int = 1, rows: int = 1, boxes: dict | None = None,
-                  card_mm: tuple[float, float] | None = None, progress=None, cancel=None) -> ImageAddResult:
+                  card_mm: tuple[float, float] | None = None, dpis: dict | None = None,
+                  progress=None, cancel=None) -> ImageAddResult:
     """add_images로 넣은 파일에 시트 이미지를 더 잘라 카드를 뒤에 붙인다 (파일 넣기: 첫 시트만 먼저 넣어 영역 지정 창을
     열고, 나머지 시트는 뒤에서 이것으로 붙인다). 모든 시트를 다 자른 뒤 카드 PDF를 한 번에 바꾼다: 중간에 취소하면
     아무것도 붙이지 않는다 (반쯤 붙은 파일이 남지 않게). 원본 이미지 사본·원래 배열 정보(from_images)도 이어 적는다."""
@@ -614,6 +650,7 @@ def append_images(file_dir: Path | str, files: list, *, cols: int = 1, rows: int
         raise ValueError(f"{fd.name}: 카드 PDF가 없습니다")
     warnings: list[str] = []
     sheets = []
+    from_pdf = bool((workspace.file_settings(fd).get("from_images") or {}).get("pdf"))
     with tempfile.TemporaryDirectory() as td:
         parts = []
         norm = {str(Path(k)): v for k, v in (boxes or {}).items()}
@@ -624,7 +661,7 @@ def append_images(file_dir: Path | str, files: list, *, cols: int = 1, rows: int
                 continue
             progress(_base.ProgressEvent("import", i, len(imgs), f"카드 자르는 중: {f.name} ({i + 1}/{len(imgs)})"))
             res = images.images_to_pdf([f], Path(td) / f"part{i:04d}.pdf", cols, rows, boxes=boxes,
-                                       card_mm_size=card_mm if boxes is None else None)
+                                       dpis=dpis, from_pdf=from_pdf, card_mm_size=card_mm if boxes is None else None)
             parts.append(res.pdf)
             sheets += res.sheets
             warnings += res.warnings
@@ -661,7 +698,7 @@ def append_images(file_dir: Path | str, files: list, *, cols: int = 1, rows: int
             nm, k = f"{f.stem}_{k}{f.suffix}", k + 1
         new_names.append(nm)
     fi["files"] = names + new_names
-    fi["sheets"] = list(fi.get("sheets") or []) + [c.layout() for c in sheets]
+    fi["sheets"] = list(fi.get("sheets") or []) + _layouts(sheets, imgs, new_names)
     settings["from_images"] = fi
     workspace.write_file_settings(fd, settings)
     for f, nm in zip(imgs, new_names):
@@ -686,6 +723,11 @@ class RecutCheck:
     cols: int = 1
     rows: int = 1
     card_mm: tuple[float, float] | None = None  # 이 크기의 카드로 다시 자른다 (None = 자동으로 찾음)
+    dpis: dict[str, float] = field(default_factory=dict)  # 원본 이미지 이름 -> 다시 자를 때 쓸 해상도 (모르는 것은 없음)
+    from_pdf: bool = False  # 원본 이미지가 PDF 쪽을 그린 것
+    dpi: float | None = None  # 첫 이미지의 지금 해상도 (모르면 None)
+    notes: list[str] = field(default_factory=list)  # 알릴 말 (새 크기가 맞지 않아 해상도를 그대로 둔 그림)
+    new_dpi: float | None = None  # 다시 자르면 바뀔 해상도 (그대로면 None)
 
 
 def _recut_sources(fd: Path) -> tuple[dict, list[Path], Path | None]:
@@ -718,22 +760,37 @@ def recut_check(file_dir: Path | str, card_mm: tuple[float, float] | None | str 
     missing = [p.name for p in imgs if not p.exists()]
     if not imgs or missing:
         return RecutCheck(False, "원본 이미지 사본이 없습니다 (source/images/): " + ", ".join(missing))
+    cols, rows = fi.get("cols", 1), fi.get("rows", 1)
+    old = _translate_erase.image_sheet_layouts(fd)
+    from_pdf = bool(fi.get("pdf"))
+    before = {s["file"]: images.layout_dpi(s, imgs[0].parent, from_pdf) for s in old}
+    dpis = {p.name: before.get(p.name) for p in imgs}
+    notes: list[str] = []
+    blank = [p for p in imgs if images.known_dpi(p, from_pdf) is None]  # 파일에 해상도가 없는 그림
     if card_mm == "saved":
         card_mm = tuple(fi["card_mm"]) if fi.get("card_mm") else None
-    cols, rows = fi.get("cols", 1), fi.get("rows", 1)
-    base = {"image": str(imgs[0]), "cols": cols, "rows": rows, "card_mm": card_mm}
-    old = _translate_erase.image_sheet_layouts(fd)
+        if not all(dpis.values()):  # 1.61까지 모르는 해상도를 300으로 보고 정한 크기: 실제 mm가 아니라 쓸 수 없다
+            card_mm = None
+    elif card_mm and blank:  # 새로 넣은 실제 크기: 파일에 없는 해상도는 그 크기로 다시 구한다
+        got, missed = images.card_size_dpis(blank, card_mm, cols, rows)
+        dpis.update({p.name: got[str(p)] for p in blank if str(p) in got})  # 맞지 않는 그림은 알던 해상도 그대로
+        notes = [f"{n} — 이 그림의 해상도는 그대로 둡니다" for n in missed]
+    dpis = {k: v for k, v in dpis.items() if v}
+    moved_dpi = next((v for k, v in dpis.items() if before.get(k) is None or abs(v - before[k]) > 0.005 * before[k]), None)
+    base = {"image": str(imgs[0]), "cols": cols, "rows": rows, "card_mm": card_mm, "dpis": dpis, "from_pdf": from_pdf,
+            "notes": notes, "dpi": before.get(imgs[0].name), "new_dpi": moved_dpi}
     new = []
     for src in imgs:
-        size = images.mm_to_px(card_mm, images.image_dpi(src)) if card_mm else None
+        dpi = dpis.get(src.name)
+        size = images.fit_size_px(src, card_mm, from_pdf)
         for frame in range(len(images.load_images(src))):
-            new.append(images.cut_sheet(src, cols, rows, frame=frame, card_size=size).layout())
+            new.append(images.cut_sheet(src, cols, rows, frame=frame, card_size=size, dpi=dpi, from_pdf=from_pdf).layout())
     ob = [b for s in old for b in s.get("boxes", [])]
     nb = [b for s in new for b in s.get("boxes", [])]
     if len(ob) != len(nb):
         return RecutCheck(True, changed=True, cards_before=len(ob), cards_after=len(nb), **base)
     moved = max((abs(int(u) - int(v)) for a, b in zip(ob, nb) for u, v in zip(a, b)), default=0)
-    return RecutCheck(True, changed=moved > RECUT_TOL_PX, moved_px=moved, cards_before=len(ob), cards_after=len(nb),
+    return RecutCheck(True, changed=moved > RECUT_TOL_PX or moved_dpi is not None, moved_px=moved, cards_before=len(ob), cards_after=len(nb),
                       **base)
 
 
@@ -784,7 +841,8 @@ def recut_file(file_dir: Path | str, check: RecutCheck | None = None) -> ImageAd
             raise OSError(f"파일 폴더를 옮기지 못했습니다 (열려 있는 파일이 있나요?): {e}") from e
         try:
             res = add_images(info.dir, copies, group, cols=fi.get("cols", 1), rows=fi.get("rows", 1),
-                             name=fd.name, origin_pdf=pdf_copy, card_mm=chk.card_mm)
+                             name=fd.name, origin_pdf=pdf_copy, card_mm=chk.card_mm,
+                             dpis={p: chk.dpis[p.name] for p in copies if p.name in chk.dpis})
             if res.file_dir is None:
                 raise RuntimeError("다시 넣지 못했습니다: " + "; ".join(res.skipped))
         except BaseException:
@@ -844,6 +902,9 @@ __all__ = [
     "pdf_page_count",
     "pdf_sheet_images",
     "file_dpi",
+    "sheet_card_px",
+    "dpi_from_card",
+    "card_size_dpis",
     "add_images",
     "append_images",
     "RecutCheck",

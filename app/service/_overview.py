@@ -95,6 +95,7 @@ def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> d
                 no_regions = [p for p in inc if not tpl.has_regions(p)]
             else:
                 no_regions = [] if rpath.exists() else list(inc)
+            unknown = _translate_erase.dpi_unknown(fd)
             files.append({
                 "name": name, "key": workspace.file_key(fd), "dir": fd, "pages": n,
                 "included": len(inc), "excluded": sorted(set(range(1, n + 1)) - set(all_inc)),
@@ -106,7 +107,8 @@ def project_overview(project_dir: Path | str, with_source_fix: bool = True) -> d
                 "review_xlsx": _translate_erase.review_xlsx_for(fd),
                 "no_regions": no_regions,
                 "from_images": bool(workspace.file_settings(fd).get("from_images")),
-                "dpi": file_scan_dpi(fd),  # 카드 배경 스캔 해상도 (벡터 PDF는 None)
+                "dpi": None if unknown else file_scan_dpi(fd),  # 카드 배경 스캔 해상도 (벡터 PDF·모르면 None)
+                "dpi_unknown": unknown,  # 해상도 정보 없이 넣은 이미지
             })
         n_regions = (len({r.get("name") for ps in (tdata.get("page_regions") or {}).values()
                           for r in ps.get("regions", [])}) if per_card else g["regions"])
@@ -288,7 +290,11 @@ def move_pages_to_group(file_dir: Path | str, pages: list[int], group: str, *, n
     이 그룹에서는 빠진다. 새 그룹이면 영역 지정이 필요하다."""
     from app import workspace
 
-    return workspace.move_pages_to_group(Path(file_dir), pages, group, new_group=new_group)
+    target = workspace.move_pages_to_group(Path(file_dir), pages, group, new_group=new_group)
+    s = workspace.file_settings(target)
+    if not s.get("from_images") and not s.get("dpi_unknown") and _translate_erase.dpi_unknown(Path(file_dir)):
+        workspace.write_file_settings(target, {**s, "dpi_unknown": True})
+    return target
 
 
 def page_count(file_dir: Path | str) -> int:

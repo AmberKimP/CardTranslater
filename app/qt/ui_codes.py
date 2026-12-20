@@ -39,6 +39,7 @@ WINDOW_CODES: dict[str, tuple[str, str]] = {
     "LicenseDialog": ("0K", "라이선스"),
     "CutPreviewDialog": ("0L", "자를 자리 미리 보기"),
     "TrashDialog": ("0M", "휴지통"),
+    "CardSizeDialog": ("0N", "실제 카드 크기"),
     "QProgressDialog": ("0Y", "진행 중"),
     "QMessageBox": ("0Z", "알림·질문"),
     "ExtractDialog": ("1A", "글자 추출"),

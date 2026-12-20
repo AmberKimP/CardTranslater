@@ -582,7 +582,7 @@ def test_pdf_to_images_keeps_scan_resolution(tmp_path):
     assert [p.name for p in out] == ["sheets_p001.png", "sheets_p002.png"]
     w, _h = Image.open(out[0]).size
     assert abs(w - Image.open(tmp_path / "in" / "_src0.png").size[0]) <= 2  # 스캔 해상도 그대로
-    assert abs(images.image_dpi(out[0]) - 300) < 1
+    assert abs(images.known_dpi(out[0]) - 300) < 1
     assert len(images.cut_sheet(out[0], 3, 2).boxes) == 6
 
 

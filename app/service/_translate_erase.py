@@ -565,6 +565,32 @@ def image_sheet_layouts(file_dir: Path | str) -> list[dict]:
     return out
 
 
+def _drawn_from_pdf(file_dir: Path | str) -> bool:
+    """이미지 시트가 PDF 쪽을 그린 것인가 (images.known_dpi의 from_pdf)."""
+    from app import workspace
+
+    return bool((workspace.file_settings(file_dir).get("from_images") or {}).get("pdf"))
+
+
+def dpi_unknown(file_dir: Path | str) -> bool:
+    """이미지로 넣은 파일인데 해상도를 모르는 시트가 있나 (쪽 크기·해상도가 가정한 값이라 화면에 숫자를 보이지 않는다).
+    다른 그룹으로 옮긴 쪽은 원래 파일을 본다."""
+    from app import images, workspace
+
+    s = workspace.file_settings(file_dir)
+    if s.get("dpi_unknown"):  # 옮길 때 남긴 표시: 원래 파일을 지워도 모르는 것은 모르는 것
+        return True
+    if not s.get("from_images") and not s.get("pages_in_groups"):
+        return False
+    owner = Path(file_dir) if s.get("from_images") else sheet_family(file_dir)[0]
+    if owner is None:
+        return False
+    fi = workspace.file_settings(owner)["from_images"]
+    keep = owner / "source" / "images"
+    sheets = fi.get("sheets") or [{"file": n} for n in fi.get("files", [])]
+    return any(images.layout_dpi(x, keep, bool(fi.get("pdf"))) is None for x in sheets)
+
+
 def sheet_family(file_dir: Path | str) -> tuple[Path | None, list[Path]]:
     """같은 이미지 시트에서 나온 파일 폴더들: (이미지로 넣은 원래 파일, [다른 그룹으로 옮긴 쪽의 파일들 포함 전부]).
     쪽을 다른 그룹으로 옮기면(workspace.move_pages) 그 그룹에 같은 이름의 파일이 생기고 file.json의
@@ -616,7 +642,7 @@ def _attach_sheet_images(file_dir: Path, final_dir: Path, res, progress: _base.P
                     extra.append((t / "translated.pdf", json.loads((t / "report.json").read_text(encoding="utf-8"))["pages"]))
                     others.append(t)
         outs = images.compose_sheets(layouts, owner / "source" / "images", final_dir / pdf_name, rep["pages"],
-                                     final_dir / "images", extra=extra)
+                                     final_dir / "images", extra=extra, from_pdf=_drawn_from_pdf(owner))
         for t in others:  # 다른 그룹의 결과에도 같은 시트를
             (t / "images").mkdir(exist_ok=True)
             for o in outs:
@@ -716,7 +742,8 @@ def import_edited_pdf(file_dir: Path | str, pdf: Path | str, progress: _base.Pro
     if tmp_imgs.exists():
         shutil.rmtree(tmp_imgs)
     try:
-        outs = images.compose_sheets(layouts, owner / "source" / "images", tmp_pdf, rep["pages"], tmp_imgs, extra=extra)
+        outs = images.compose_sheets(layouts, owner / "source" / "images", tmp_pdf, rep["pages"], tmp_imgs, extra=extra,
+                                     from_pdf=_drawn_from_pdf(owner))
     except Exception:
         tmp_pdf.unlink(missing_ok=True)
         shutil.rmtree(tmp_imgs, ignore_errors=True)

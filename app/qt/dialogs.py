@@ -630,34 +630,67 @@ class AddFilesDialog(QDialog):
 
     @staticmethod
     def _dpi_text(f: str) -> str:
-        """목록에 보일 해상도: ‘600dpi’, PDF는 ‘12쪽 · 스캔 600dpi’ 또는 ‘12쪽 · 스캔 아님’ (파일을 못 읽으면 빈 글)."""
+        """목록에 보일 해상도: ‘600dpi’, PDF는 ‘12쪽 · 스캔 600dpi’ 또는 ‘12쪽 · 스캔 아님’ (파일을 못 읽으면 빈 글).
+        해상도 정보가 없거나 믿을 수 없는 그림은 ‘해상도 알 수 없음’."""
         try:
             dpi, n = service.file_dpi(f)
         except Exception:  # noqa: BLE001 - 해상도는 보이기만 한다 (깨진 파일은 넣을 때 알린다)
             return ""
         if Path(f).suffix.lower() == ".pdf":
             return f"{n}쪽 · " + (f"스캔 {round(dpi)}dpi" if dpi else "스캔 아님")
-        return f"{round(dpi)}dpi" if dpi else ""
+        return f"{round(dpi)}dpi" if dpi else "해상도 알 수 없음"
 
     @staticmethod
-    def low_dpi_files(files: list[str]) -> list[tuple[str, float]]:
-        """해상도가 UPSCALE_ASK_BELOW_DPI보다 낮은 스캔 파일 [(이름, dpi)] (스캔 그림이 아닌 PDF·못 읽는 파일은 뺀다)."""
+    def low_dpi_files(files: list[str], dpis: dict | None = None) -> list[tuple[str, float]]:
+        """해상도가 UPSCALE_ASK_BELOW_DPI보다 낮은 스캔 파일 [(이름, dpi)] (스캔 그림이 아닌 PDF·못 읽는 파일·
+        해상도를 모르는 그림은 뺀다). dpis: 카드 크기로 구한 해상도 {경로: dpi}."""
         out = []
         for f in files:
             try:
-                dpi, _n = service.file_dpi(f)
+                dpi = (dpis or {}).get(str(Path(f))) or service.file_dpi(f)[0]
             except Exception:  # noqa: BLE001 - 깨진 파일은 넣을 때 알린다
                 continue
             if dpi and dpi < service.UPSCALE_ASK_BELOW_DPI:
                 out.append((Path(f).name, float(dpi)))
         return out
 
-    def _ask_upscale(self, files: list[str]) -> None:
+    def _ask_card_size(self, imgs: list[str], cols: int, rows: int, boxes: dict | None) -> dict | None:
+        """해상도를 모르는 그림이 있으면 실제 카드 크기를 물어 해상도를 구한다 {경로: dpi}. 모르는 채로 넣으면 빈 dict,
+        취소하면 None. 미리 보기에서 이미 크기를 정했으면 그것으로 구하고 묻지 않는다."""
+        blank = []
+        for f in imgs:
+            if boxes is not None and not boxes.get(f):
+                continue  # 카드 자리를 그리지 않아 넣지 않는 그림
+            try:
+                if service.file_dpi(f)[0] is None:
+                    blank.append(f)
+            except Exception:  # noqa: BLE001 - 깨진 파일은 넣을 때 알린다
+                continue
+        self._size_notes = []
+        if not blank:
+            return {}
+        mm = self._card_mm_for(cols, rows)
+        if mm:
+            try:
+                dpis, self._size_notes = service.card_size_dpis(blank, mm, cols, rows)
+                return dpis
+            except (ValueError, OSError):
+                pass  # 다른 시트에서 정한 크기가 이 그림과 맞지 않는다: 묻는다
+        from app.qt.card_size_dialog import CardSizeDialog
+
+        dlg = CardSizeDialog(blank, cols, rows, boxes, self)
+        if not dlg.exec():
+            return None
+        self.card_mm = None  # 맞지 않던 미리 보기 크기는 버린다: 이 창의 답이 대신한다
+        self._size_notes = dlg.notes or ([] if dlg.dpis else [f"그림 {len(blank)}장은 해상도를 알 수 없음으로 넣었습니다"])
+        return dlg.dpis
+
+    def _ask_upscale(self, files: list[str], dpis: dict | None = None) -> None:
         """해상도가 낮은 파일이 있고 ‘한글 넣기 전 해상도 키우기’가 꺼져 있으면 켤지 묻는다 (설정에 저장)."""
         s = service.get_settings()
         if s.upscale_on:
             return
-        low = self.low_dpi_files(files)
+        low = self.low_dpi_files(files, dpis)
         if not low:
             return
         names = "\n".join(f"· {n} ({round(d)}dpi)" for n, d in low[:5])
@@ -833,7 +866,8 @@ class AddFilesDialog(QDialog):
         if not cands:
             return
         path = cands[0]
-        if path.lower().endswith(".pdf"):  # PDF는 첫 쪽으로 미리 본다 (첫 쪽만 그린다)
+        from_pdf = path.lower().endswith(".pdf")
+        if from_pdf:  # PDF는 첫 쪽으로 미리 본다 (첫 쪽만 그린다)
             try:
                 path = self.pdf_first_page(path)
             except Exception as e:  # noqa: BLE001
@@ -843,11 +877,11 @@ class AddFilesDialog(QDialog):
 
         cols, rows = self.layout_choice()
         if cols * rows <= 1:  # 한 장에 카드 한 장: 크기를 정할 것이 없다
-            dlg = CutPreviewDialog(path, cols, rows, None, self, ok_text="닫기")
+            dlg = CutPreviewDialog(path, cols, rows, None, self, ok_text="닫기", from_pdf=from_pdf)
             dlg.size_row_visible(False)
             dlg.exec()
             return
-        dlg = CutPreviewDialog(path, cols, rows, self.card_mm, self, ok_text="이대로 자르기")
+        dlg = CutPreviewDialog(path, cols, rows, self.card_mm, self, ok_text="이대로 자르기", from_pdf=from_pdf)
         if dlg.exec():
             self.card_mm = dlg.chosen_mm()
             self._sync()
@@ -869,7 +903,6 @@ class AddFilesDialog(QDialog):
                        "‘새 그룹 만들기’ 옆 칸에 이름을 넣으세요 (예: 아이템 카드).")
             return
         regions_from = (self.copy_from.currentData() or None) if new else None
-        self._ask_upscale(files)  # 해상도가 낮은 파일: 한글 넣기 전에 키울지 (넣기는 어느 쪽이든 그대로 한다)
         pdfs = [f for f in files if Path(f).suffix.lower() == ".pdf"]
         imgs = self.image_files()
         others = [f for f in files if f not in pdfs and f not in imgs]
@@ -884,7 +917,12 @@ class AddFilesDialog(QDialog):
                            "‘카드 자리 그리기…’를 눌러 이미지·PDF 쪽 위에 카드마다 사각형을 그리세요.")
                 return
         cols, rows = self.layout_choice()
-        card_mm = self._card_mm_for(cols, rows)
+        dpis = self._ask_card_size(imgs, cols, rows, boxes)
+        if dpis is None:
+            return
+        card_mm = self._card_mm_for(cols, rows)  # 물은 뒤에: 맞지 않는 크기는 위에서 버렸다
+        warnings += self._size_notes
+        self._ask_upscale(files, dpis)  # 해상도가 낮은 파일: 한글 넣기 전에 키울지 (넣기는 어느 쪽이든 그대로 한다)
         # 넣을 단위: PDF 하나 = 파일 하나, 이미지 모두 = 파일 하나. 첫 단위의 첫 시트만 여기서 넣고(영역 지정 창을 빨리
         # 열려고) 나머지 시트·파일은 뒤에서 (bg_import). 배열 PDF는 첫 쪽만 먼저 그림으로 바꾼다 (큰 스캔은 오래 걸린다)
         units = []  # [(종류 "pdf"|"img", PDF 경로|None, 시트 목록|None(아직 안 그린 PDF), 수동 상자|None)]
@@ -924,7 +962,7 @@ class AddFilesDialog(QDialog):
                 name = Path(pdf).stem if pdf else (self.img_name.text().strip() or None)
                 ri = service.add_images(self.project_dir, sheets[:1], group, cols=cols, rows=rows, name=name,
                                         new_group=new, regions_from=regions_from, boxes=own, origin_pdf=pdf,
-                                        card_mm=card_mm)
+                                        card_mm=card_mm, dpis=dpis)
                 new, regions_from = False, None
                 skipped += ri.skipped
                 warnings += ri.warnings
@@ -954,12 +992,13 @@ class AddFilesDialog(QDialog):
             skipped.append(f"나머지 파일을 넣지 못했습니다: {str(e).strip(chr(39))}")
             if not first_fd:
                 later = []
-        run = self._start_rest(first_fd, later, group, cols, rows, card_mm) if first_fd and later else None
+        run = self._start_rest(first_fd, later, group, cols, rows, card_mm, dpis) if first_fd and later else None
         self.result_info = {"group": group, "added": added, "skipped": skipped, "has_regions": has_regions,
                             "warnings": warnings, "background": run}
         super().accept()  # 경고(warnings)·못 넣은 것(skipped)은 부른 쪽(0B)이 알림 한 줄로 보인다
 
-    def _start_rest(self, first_fd: Path, later: list, group: str, cols: int, rows: int, card_mm):
+    def _start_rest(self, first_fd: Path, later: list, group: str, cols: int, rows: int, card_mm,
+                    dpis: dict | None = None):
         """나머지 시트·파일을 뒤에서 넣는다 (쪽 그림 임시 폴더는 그 작업에 넘긴다). 끝나면 알림 한 줄을 돌려준다.
         단위마다 따로: 한 단위가 실패해도 다른 단위는 넣고, 무엇이 들어가고 무엇이 빠졌는지 알린다."""
         from app.qt import bg_import
@@ -988,13 +1027,13 @@ class AddFilesDialog(QDialog):
                     def cut_progress(ev, base=len(want)):
                         progress(ProgressEvent(ev.stage, base + ev.done, steps, ev.message))
                     if kind == "append":
-                        r = service.append_images(fd, sheets, cols=cols, rows=rows, boxes=own, card_mm=card_mm,
+                        r = service.append_images(fd, sheets, cols=cols, rows=rows, boxes=own, card_mm=card_mm, dpis=dpis,
                                                   progress=cut_progress, cancel=cancel)
                         notes.append(f"{label}: 나머지 카드 {r.pages}장을 넣었습니다")
                     else:
                         r = service.add_images(project_dir, sheets, group, cols=cols, rows=rows,
                                                name=Path(pdf).stem if pdf else img_name, boxes=own, origin_pdf=pdf,
-                                               card_mm=card_mm)
+                                               card_mm=card_mm, dpis=dpis)
                         notes.append(f"{label}: 카드 {r.pages}장을 넣었습니다" if r.file_dir
                                      else f"{label}: 넣지 못함")
                     notes += list(r.warnings) + list(r.skipped)

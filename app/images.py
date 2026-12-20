@@ -7,7 +7,9 @@
 - 이미지 한 장에 가로 X장 × 세로 Y장: 카드 사이의 빈 틈(배경)을 찾아 자르고, 틈이 안 보이면 같은 간격으로 나눈다.
   바깥 여백은 잘라 낸다.
 - 수동으로 영역 지정: 사람이 이미지 위에 그린 카드 상자(이미지 px) 그대로 자른다 (manual_cut).
-- 쪽 크기는 이미지 DPI(없으면 300dpi로 가정)로 정한다. 사진 회전 정보(EXIF)를 반영한다.
+- 쪽 크기는 이미지 DPI로 정한다. 파일에 없거나 믿을 수 없으면(known_dpi가 None) 사람이 넣은 실제 카드 크기로 계산하고
+  (dpi_from_card), 그것도 없으면 ‘알 수 없음’으로 남긴다: 쪽을 만들 때만 ASSUMED_DPI를 쓰고 어디에도 그 값을 적지 않는다.
+  사진 회전 정보(EXIF)를 반영한다.
 - 원본 이미지는 읽기만 한다.
 """
 
@@ -19,7 +21,9 @@ from pathlib import Path
 import numpy as np
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
-DEFAULT_DPI = 300
+ASSUMED_DPI = 300  # 해상도를 모를 때 쪽 크기를 정하는 값 (화면·파일에 해상도로 적지 않는다)
+SCREEN_DPI = (72, 96)  # 프로그램이 뜻 없이 적는 화면 기준값: 스캔 해상도로 믿지 않는다
+CARD_RATIO_TOL = 1.15  # 가로·세로로 따로 구한 해상도가 이 배율 넘게 다르면 카드 크기를 잘못 넣은 것
 
 
 def is_image(path: Path | str) -> bool:
@@ -33,16 +37,18 @@ class SheetCut:
     source: str
     size: tuple[int, int]  # (가로 px, 세로 px)
     boxes: list[tuple[int, int, int, int]]  # 카드마다 (x0, y0, x1, y1) px, 왼쪽 위부터 가로 먼저
-    dpi: float = DEFAULT_DPI
+    dpi: float = ASSUMED_DPI  # 계산에 쓰는 값 (dpi_known이 False면 가정일 뿐이다)
     gutters_found: bool = True  # False면 틈을 못 찾아 같은 간격으로 나눔
     warnings: list[str] = field(default_factory=list)
     frame: int = 0  # 여러 쪽 TIFF의 몇 번째 쪽
     junctions: bool = False  # 틈이 안 보여 네 카드가 만나는 점으로 잘랐다 (붙은 배열)
     stars: bool = False  # 붙은 카드의 네 귀 사이 별을 모두 찾아 그 점으로 잘랐다 (카드 크기를 같게 맞추지 않는다)
+    dpi_known: bool = True  # False = 파일에도 없고 사람도 알려 주지 않았다
 
     def layout(self) -> dict:
         """file.json에 남길 배치 (결과를 원래 시트로 다시 합칠 때 쓴다)."""
-        return {"file": Path(self.source).name, "frame": self.frame, "size": list(self.size), "dpi": self.dpi,
+        return {"file": Path(self.source).name, "frame": self.frame, "size": list(self.size),
+                "dpi": self.dpi if self.dpi_known else None, "dpi_known": self.dpi_known,
                 "boxes": [list(b) for b in self.boxes]}
 
 
@@ -122,7 +128,9 @@ def pdf_to_images(pdf: Path | str, out_dir: Path | str, pages: list[int] | None 
     return out
 
 
-def image_dpi(path: Path | str) -> float:
+def known_dpi(path: Path | str, from_pdf: bool = False) -> float | None:
+    """이미지 파일에 적힌 해상도. 없거나 믿을 수 없는 값(비정상, 화면 기준값 72·96)이면 None.
+    from_pdf: PDF 쪽을 그린 그림(pdf_to_images) — 우리가 적은 값이라 72·96도 맞다."""
     from PIL import Image
 
     with Image.open(path) as im:
@@ -131,7 +139,91 @@ def image_dpi(path: Path | str) -> float:
         v = float(d[0]) if d else 0.0
     except (TypeError, ValueError, IndexError):
         v = 0.0
-    return v if 72 <= v <= 2400 else DEFAULT_DPI  # 72 미만·비정상 값은 사진 기본값일 때가 많다
+    if not 71.5 <= v <= 2400:  # PNG는 1m당 픽셀로 적어 72가 71.98이 되기도 한다
+        return None
+    return v if from_pdf or all(abs(v - s) > 0.6 for s in SCREEN_DPI) else None
+
+
+def layout_dpi(layout: dict, images_dir: Path | str, from_pdf: bool = False) -> float | None:
+    """file.json에 남은 시트 배치의 해상도 (모르면 None). 1.61까지는 모르는 해상도도 300으로 적었으므로
+    dpi_known이 없는 예전 배치는 원본 이미지 사본에 적힌 값만 믿는다."""
+    if "dpi_known" in layout:
+        return float(layout["dpi"]) if layout["dpi_known"] and layout.get("dpi") else None
+    try:
+        return known_dpi(Path(images_dir) / layout["file"], from_pdf)
+    except (OSError, KeyError):
+        return None
+
+
+def dpi_from_card(card_px: tuple[float, float], card_mm: tuple[float, float]) -> float:
+    """카드의 픽셀 크기와 실제 크기(mm)로 구한 해상도. 가로·세로가 서로 맞지 않거나 있을 수 없는 값이면 ValueError."""
+    w, h = (float(p) * 25.4 / float(m) for p, m in zip(card_px, card_mm))
+    if max(w, h) > min(w, h) * CARD_RATIO_TOL:
+        raise ValueError(f"카드 크기가 그림과 맞지 않습니다: 가로로는 {round(w)}dpi, 세로로는 {round(h)}dpi가 됩니다. "
+                         "가로·세로를 바꿔 넣지 않았는지, 카드 자리가 맞게 잘렸는지 확인하세요")
+    v = round((w + h) / 2, 1)
+    if not 30 <= v <= 2400:
+        raise ValueError(f"카드 크기가 그림과 맞지 않습니다 ({round(v)}dpi가 됩니다). mm로 넣었는지 확인하세요")
+    return v
+
+
+def card_px(cut: SheetCut) -> tuple[float, float] | None:
+    """자른 카드의 크기 (가로, 세로) px (중앙값, 그림 끝에 걸린 카드는 빼고). 카드가 없으면 None."""
+    if not cut.boxes:
+        return None
+    W, H = cut.size
+    inner = [b for b in cut.boxes if b[0] > 0 and b[1] > 0 and b[2] < W and b[3] < H] or cut.boxes
+    return float(np.median([b[2] - b[0] for b in inner])), float(np.median([b[3] - b[1] for b in inner]))
+
+
+def sheet_card_px(path: Path | str, cols: int = 1, rows: int = 1, boxes: list | None = None) -> tuple[float, float]:
+    """이미지 한 장에서 찾은 카드의 픽셀 크기 (boxes: 사람이 그린 카드 자리). 카드를 못 찾으면 ValueError."""
+    px = card_px(manual_cut(path, boxes) if boxes else cut_sheet(path, cols, rows))
+    if px is None:
+        raise ValueError(f"{Path(path).name}: 카드를 찾지 못해 해상도를 계산할 수 없습니다")
+    return px
+
+
+def card_size_dpis(paths: list, card_mm: tuple[float, float], cols: int = 1, rows: int = 1,
+                   boxes: dict | None = None) -> tuple[dict[str, float], list[str]]:
+    """실제 카드 크기로 이미지마다 해상도를 구한다: ({경로: dpi}, 알릴 말). 크기가 비슷한 이미지는 같은 스캔으로 보고
+    같은 값을 쓴다 (장마다 조금씩 다른 쪽 크기가 되지 않게). 첫 이미지부터 맞지 않으면 ValueError,
+    뒤의 이미지만 맞지 않으면 그것은 모르는 채로 두고 알린다."""
+    from PIL import Image
+
+    out: dict[str, float] = {}
+    notes: list[str] = []
+    seen: list[tuple[tuple[int, int], float]] = []
+    norm = {str(Path(k)): v for k, v in (boxes or {}).items()}
+    for p in paths:
+        with Image.open(p) as im:
+            size = im.size
+        dpi = next((d for s, d in seen if all(abs(a - b) <= 0.1 * b for a, b in zip(size, s))), None)
+        if dpi is None:
+            try:
+                dpi = dpi_from_card(sheet_card_px(p, cols, rows, norm.get(str(Path(p)))), card_mm)
+            except ValueError as e:
+                if not seen:
+                    raise
+                notes.append(f"{Path(p).name}: 해상도를 알 수 없음 ({e})")
+                continue
+            seen.append((size, dpi))
+        out[str(Path(p))] = dpi
+    return out, notes
+
+
+def fit_size_px(path: Path | str, card_mm_size: tuple[float, float] | None,
+                from_pdf: bool = False) -> tuple[float, float] | None:
+    """카드를 다시 찾을 크기 (px). 파일에 해상도가 적힌 그림만: 없는 그림은 자동으로 찾은 자리에서 해상도를 구하므로,
+    그 크기로 다시 찾으면 새로 아는 것 없이 맞게 잘린 자리만 흐트러진다 (실제 시트에서 206px 어긋남). None = 자동 그대로."""
+    dpi = known_dpi(path, from_pdf) if card_mm_size else None
+    return mm_to_px(card_mm_size, dpi) if dpi else None
+
+
+def _new_cut(path: Path | str, size: tuple[int, int], frame: int, dpi: float | None, from_pdf: bool) -> SheetCut:
+    """아직 자르지 않은 SheetCut. dpi: 사람이 알려 준 해상도 (None = 파일에 적힌 값)."""
+    v = dpi or known_dpi(path, from_pdf)
+    return SheetCut(str(path), size, [], float(v or ASSUMED_DPI), frame=frame, dpi_known=bool(v))
 
 
 BG_MATCH_PX = 30  # 그림 네 변의 픽셀이 바탕색(중앙값)과 이만큼 안이면 바탕과 같은 색
@@ -765,11 +857,13 @@ def _fit_to_size(rgb: np.ndarray, cut: SheetCut, card_size: tuple[float, float])
 
 
 def cut_sheet(path: Path | str, cols: int = 1, rows: int = 1, frame: int = 0,
-              card_size: tuple[float, float] | None = None) -> SheetCut:
+              card_size: tuple[float, float] | None = None, dpi: float | None = None,
+              from_pdf: bool = False) -> SheetCut:
     """이미지 한 장(frame: 여러 쪽 TIFF의 몇 번째)을 cols×rows 카드로 자른다.
     스캔에 카드 말고 다른 것(자·모눈종이·빈 종이)이 있으면 카드가 있는 곳만 쓰고, 카드가 없는 칸은 뺀다.
-    card_size: 카드 크기 (가로, 세로) px — 사람이 정한 크기. 있으면 자동으로 찾은 자리를 그 크기의 카드로 다시 맞춘다."""
-    cut = _cut_sheet_auto(path, cols, rows, frame)
+    card_size: 카드 크기 (가로, 세로) px — 사람이 정한 크기. 있으면 자동으로 찾은 자리를 그 크기의 카드로 다시 맞춘다.
+    dpi: 사람이 알려 준 해상도, from_pdf: known_dpi 참고."""
+    cut = _cut_sheet_auto(path, cols, rows, frame, dpi, from_pdf)
     if card_size and cols * rows > 1 and cut.boxes:
         _fit_to_size(np.asarray(load_images(path)[frame]), cut, card_size)
     # 어떤 경우에도 뒤집히거나 너무 작은 상자는 쪽으로 만들지 않는다
@@ -778,13 +872,11 @@ def cut_sheet(path: Path | str, cols: int = 1, rows: int = 1, frame: int = 0,
 
 
 def card_mm(cut: SheetCut) -> tuple[float, float] | None:
-    """자른 카드의 크기 (가로, 세로) mm (카드 크기 중앙값, 그림 끝에 걸린 카드는 빼고). 카드가 없으면 None."""
-    if not cut.boxes:
+    """자른 카드의 크기 (가로, 세로) mm (카드 크기 중앙값, 그림 끝에 걸린 카드는 빼고). 카드가 없거나 해상도를 모르면 None."""
+    px = card_px(cut)
+    if px is None or not cut.dpi_known:
         return None
-    W, H = cut.size
-    inner = [b for b in cut.boxes if b[0] > 0 and b[1] > 0 and b[2] < W and b[3] < H] or cut.boxes
-    w = float(np.median([b[2] - b[0] for b in inner]))
-    h = float(np.median([b[3] - b[1] for b in inner]))
+    w, h = px
     return round(w * 25.4 / cut.dpi, 1), round(h * 25.4 / cut.dpi, 1)
 
 
@@ -792,11 +884,12 @@ def mm_to_px(size_mm: tuple[float, float], dpi: float) -> tuple[float, float]:
     return float(size_mm[0]) * dpi / 25.4, float(size_mm[1]) * dpi / 25.4
 
 
-def _cut_sheet_auto(path: Path | str, cols: int, rows: int, frame: int) -> SheetCut:
+def _cut_sheet_auto(path: Path | str, cols: int, rows: int, frame: int, dpi: float | None = None,
+                    from_pdf: bool = False) -> SheetCut:
     im = load_images(path)[frame]
     rgb = np.asarray(im)
     h, w = rgb.shape[:2]
-    cut = SheetCut(str(path), (w, h), [], image_dpi(path), frame=frame)
+    cut = _new_cut(path, (w, h), frame, dpi, from_pdf)
     if cols < 1 or rows < 1:
         raise ValueError("가로·세로 장수는 1 이상")
     area, cmask, k = _card_area(rgb)
@@ -1142,12 +1235,13 @@ def reading_order(boxes: list) -> list[tuple[int, int, int, int]]:
     return [b for _cy, row in rows for b in sorted(row, key=lambda b: b[0])]
 
 
-def manual_cut(path: Path | str, boxes: list, frame: int = 0, im=None) -> SheetCut:
+def manual_cut(path: Path | str, boxes: list, frame: int = 0, im=None, dpi: float | None = None,
+               from_pdf: bool = False) -> SheetCut:
     """사람이 그린 카드 상자(이미지 px, 회전 정보 반영한 그림 기준)로 자른다. 이미지 밖은 잘라 내고, 너무 작은 상자는 버린다.
     im: 이미 읽은 그 쪽 그림 (여러 쪽 TIFF를 쪽마다 다시 읽지 않게). 상자가 빈 목록이면 그 그림에서는 카드를 만들지 않는다."""
     im = im if im is not None else load_images(path)[frame]
     w, h = im.size
-    cut = SheetCut(str(path), (w, h), [], image_dpi(path), frame=frame)
+    cut = _new_cut(path, (w, h), frame, dpi, from_pdf)
     out = []
     for b in boxes:
         x0, y0, x1, y1 = (int(round(v)) for v in b)
@@ -1174,13 +1268,18 @@ def display_png(path: Path | str, max_px: int = 1600) -> tuple[bytes, tuple[int,
 
 
 def preview_png(path: Path | str, cols: int = 1, rows: int = 1, max_px: int = 900,
-                card_mm_size: tuple[float, float] | None = None) -> tuple[bytes, SheetCut]:
-    """자를 자리를 빨간 상자와 번호로 표시한 미리 보기 PNG. card_mm_size: 사람이 정한 카드 크기 (가로, 세로) mm."""
+                card_mm_size: tuple[float, float] | None = None, dpi: float | None = None,
+                from_pdf: bool = False) -> tuple[bytes, SheetCut]:
+    """자를 자리를 빨간 상자와 번호로 표시한 미리 보기 PNG. card_mm_size: 사람이 정한 카드 크기 (가로, 세로) mm.
+    해상도를 모르는 그림이면 그 크기로 해상도만 구하고 자리는 그대로 둔다 (맞지 않으면 ValueError). dpi: 이미 알려 준 해상도."""
     import io
 
     from PIL import ImageDraw
 
-    cut = cut_sheet(path, cols, rows, card_size=mm_to_px(card_mm_size, image_dpi(path)) if card_mm_size else None)
+    dpi = dpi or known_dpi(path, from_pdf)
+    if card_mm_size and not dpi:
+        dpi = dpi_from_card(sheet_card_px(path, cols, rows), card_mm_size)
+    cut = cut_sheet(path, cols, rows, card_size=fit_size_px(path, card_mm_size, from_pdf), dpi=dpi, from_pdf=from_pdf)
     im = load_images(path)[0]
     s = min(1.0, max_px / max(im.size))
     if s < 1.0:
@@ -1205,11 +1304,13 @@ class ImagePdfResult:
 
 
 def images_to_pdf(paths: list[Path | str], out_pdf: Path | str, cols: int = 1, rows: int = 1,
-                  boxes: dict | None = None, card_mm_size: tuple[float, float] | None = None) -> ImagePdfResult:
+                  boxes: dict | None = None, card_mm_size: tuple[float, float] | None = None,
+                  dpis: dict | None = None, from_pdf: bool = False) -> ImagePdfResult:
     """이미지 여러 장 -> 카드 한 장이 한 쪽인 PDF. 이미지 순서대로, 한 이미지 안에서는 왼쪽 위부터 가로 먼저.
     boxes: 수동으로 영역 지정 {이미지 경로: [(x0, y0, x1, y1), …]} (있으면 cols·rows 대신 그 상자대로 자른다.
     경로는 / 와 \\ 를 가리지 않는다. 목록에 없는 이미지는 통째로 한 장, 빈 목록이면 그 이미지에서는 카드를 만들지 않는다.
-    여러 쪽 TIFF는 모든 쪽에 같은 상자를 쓴다 (쪽 크기가 첫 쪽과 다르면 알린다))."""
+    여러 쪽 TIFF는 모든 쪽에 같은 상자를 쓴다 (쪽 크기가 첫 쪽과 다르면 알린다)).
+    dpis: {이미지 경로: 사람이 알려 준 해상도} (card_size_dpis), from_pdf: PDF 쪽을 그린 그림들 (known_dpi)."""
     import io
 
     import pymupdf
@@ -1218,20 +1319,30 @@ def images_to_pdf(paths: list[Path | str], out_pdf: Path | str, cols: int = 1, r
     doc = pymupdf.open()
     sheets, warnings = [], []
     norm = {str(Path(k)): v for k, v in (boxes or {}).items()}  # 파일 고르기 창은 C:/x/a.png, Path는 C:\\x\\a.png
+    given = {str(Path(k)): v for k, v in (dpis or {}).items()}
     for p in paths:
+        dpi = given.get(str(Path(p))) or known_dpi(p, from_pdf)
+        if card_mm_size and not dpi and dpis is None:  # 해상도를 모른다: 그 크기로 구한다 (dpis를 받았으면 이미 정한 것)
+            got, notes = {}, []
+            try:
+                got, notes = card_size_dpis([p], card_mm_size, cols, rows)
+            except ValueError as e:
+                notes = [f"{Path(p).name}: 해상도를 알 수 없음 ({e})"]
+            dpi = got.get(str(Path(p)))
+            warnings += notes
         frames = load_images(p)
         for fi, im in enumerate(frames):
             if boxes is not None:
                 own = norm.get(str(Path(p)))
                 if own is None:
-                    cut = cut_sheet(p, 1, 1, frame=fi)
+                    cut = cut_sheet(p, 1, 1, frame=fi, dpi=dpi, from_pdf=from_pdf)
                 else:
-                    cut = manual_cut(p, own, frame=fi, im=im)
+                    cut = manual_cut(p, own, frame=fi, im=im, dpi=dpi, from_pdf=from_pdf)
                     if fi and im.size != frames[0].size:
                         cut.warnings.append(f"{fi + 1}쪽은 첫 쪽과 크기가 달라 그린 자리가 맞지 않을 수 있습니다")
             else:  # card_mm_size: 사람이 정한 카드 크기 (mm, 이미지마다 그 해상도로 px)
-                cut = cut_sheet(p, cols, rows, frame=fi,
-                                card_size=mm_to_px(card_mm_size, image_dpi(p)) if card_mm_size else None)
+                cut = cut_sheet(p, cols, rows, frame=fi, dpi=dpi, from_pdf=from_pdf,
+                                card_size=fit_size_px(p, card_mm_size, from_pdf))
             sheets.append(cut)
             warnings += [f"{Path(p).name}: {w}" for w in cut.warnings]
             jpeg_src = Path(p).suffix.lower() in (".jpg", ".jpeg")
@@ -1264,14 +1375,15 @@ def sheet_output_name(layout: dict, frames_in_file: int = 1) -> str:
 
 
 def compose_sheets(layouts: list[dict], images_dir: Path | str, cards_pdf: Path | str, page_numbers: list[int],
-                   out_dir: Path | str, extra: list[tuple[Path, list[int]]] | None = None) -> list[Path]:
+                   out_dir: Path | str, extra: list[tuple[Path, list[int]]] | None = None,
+                   from_pdf: bool = False) -> list[Path]:
     """한글을 넣은 카드(쪽)를 원본 시트 이미지의 같은 자리에 다시 붙여, 원래 크기·배열의 이미지로 저장한다.
 
     layouts: 시트마다 {"file", "frame", "size", "dpi", "boxes"} (이미지 순서·카드 순서 = PDF 쪽 순서).
     cards_pdf의 i번째 쪽이 원래 PDF의 page_numbers[i]쪽이다. 그 안에 없는 쪽(뺀 쪽)은 원본 그대로 둔다.
     카드 사이 틈과 바깥 여백도 원본 그대로다.
     extra: [(다른 결과 PDF, 쪽 번호들)] — 같은 시트의 카드를 다른 그룹에서 넣은 결과도 함께 붙인다
-    (cards_pdf에 있는 쪽이 먼저)."""
+    (cards_pdf에 있는 쪽이 먼저). 원본의 해상도를 모르면 결과 이미지에도 해상도를 적지 않는다."""
     import pymupdf
     from PIL import Image
 
@@ -1306,11 +1418,12 @@ def compose_sheets(layouts: list[dict], images_dir: Path | str, cards_pdf: Path 
                     card = card.resize((bw, bh), Image.Resampling.LANCZOS)
                 sheet.paste(card, (x0, y0))
             out = out_dir / sheet_output_name(lay, frames[lay["file"]])
-            dpi = (float(lay.get("dpi") or DEFAULT_DPI),) * 2
+            known = layout_dpi(lay, images_dir, from_pdf)
+            tag = {"dpi": (known, known)} if known else {}
             if out.suffix == ".jpg":
-                sheet.save(out, format="JPEG", quality=95, subsampling=0, dpi=dpi)
+                sheet.save(out, format="JPEG", quality=95, subsampling=0, **tag)
             else:
-                sheet.save(out, format="PNG", optimize=True, dpi=dpi)
+                sheet.save(out, format="PNG", optimize=True, **tag)
             outs.append(out)
     finally:
         for d_ in docs:

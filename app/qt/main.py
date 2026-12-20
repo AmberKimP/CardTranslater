@@ -714,7 +714,7 @@ class ProjectPage(QWidget):
                 ex = f"{len(f['excluded'])}쪽 뺌" if f["excluded"] else "—"
                 full = f["included"] > 0 and f["extracted"] >= f["included"]
                 ext = f"{f['extracted']}/{f['included']}장" + (" (시험)" if lim else "")
-                res, res_tip = self._dpi_cell(f.get("dpi"), up_on)
+                res, res_tip = self._dpi_cell(f.get("dpi"), up_on, bool(f.get("dpi_unknown")))
                 fi = QTreeWidgetItem([f["name"], str(f["pages"]), ex, ext,
                                       "완료" if f["erased"] else "—", "완료" if f["composed"] else "—", res])
                 fi.setToolTip(6, res_tip)
@@ -725,7 +725,7 @@ class ProjectPage(QWidget):
                 if f["excluded"]:
                     tip = "뺀 쪽: " + ", ".join(map(str, f["excluded"]))
                     fi.setToolTip(2, tip + (f"\n이유: {f['exclude_reason']}" if f["exclude_reason"] else ""))
-                if f.get("dpi") and f["dpi"] < service.UPSCALE_ASK_BELOW_DPI:  # 낮은 해상도: 눈에 띄게
+                if f.get("dpi_unknown") or (f.get("dpi") and f["dpi"] < service.UPSCALE_ASK_BELOW_DPI):  # 낮은 해상도: 눈에 띄게
                     fi.setForeground(6, QColor("#B25000"))
                 for col in range(1, 7):
                     fi.setTextAlignment(col, Qt.AlignmentFlag.AlignCenter)
@@ -876,8 +876,13 @@ class ProjectPage(QWidget):
         return (kind, None if kind == "all" else str(d["dir"]))
 
     @staticmethod
-    def _dpi_cell(dpi, up_on: bool) -> tuple[str, str]:
-        """파일 목록의 해상도 칸 (글, 말풍선): ‘150dpi → 300’(키울 때), ‘600dpi’, 벡터 PDF는 ‘벡터’."""
+    def _dpi_cell(dpi, up_on: bool, unknown: bool = False) -> tuple[str, str]:
+        """파일 목록의 해상도 칸 (글, 말풍선): ‘150dpi → 300’(키울 때), ‘600dpi’, 벡터 PDF는 ‘벡터’,
+        해상도 정보 없이 넣은 그림은 ‘알 수 없음’."""
+        if unknown:
+            return "알 수 없음", ("이 그림에는 믿을 수 있는 해상도 정보가 없습니다. 300dpi로 키우기가 맞게 되지 않고, "
+                                "결과 PDF의 카드 크기가 실제와 다를 수 있습니다.\n오른쪽 클릭 ‘다시 자르기…’에서 실제 카드 크기를 "
+                                "넣으면 해상도를 계산합니다 (카드 자리를 직접 그린 파일은 삭제하고 다시 넣으세요)")
         if not dpi:
             return "벡터", "배경 스캔 그림이 없는 PDF (글자가 벡터): 해상도 키우기와 상관없습니다"
         text, tip = f"{round(dpi)}dpi", f"카드 배경 스캔 해상도 {round(dpi)}dpi"
@@ -1202,7 +1207,8 @@ class ProjectPage(QWidget):
         # 자를 자리를 보고 카드 크기를 정한다 (예상 카드 크기를 바꾸면 그 크기의 카드로 다시 찾는다)
         from app.qt.cut_preview import CutPreviewDialog
 
-        dlg = CutPreviewDialog(chk.image, chk.cols, chk.rows, chk.card_mm, self, ok_text="이대로 다시 자르기")
+        dlg = CutPreviewDialog(chk.image, chk.cols, chk.rows, chk.card_mm, self, ok_text="이대로 다시 자르기",
+                               dpi=chk.dpi, from_pdf=chk.from_pdf)
         if not dlg.exec():
             return
         mm = dlg.chosen_mm()
@@ -1222,7 +1228,12 @@ class ProjectPage(QWidget):
                                     f"(카드 {chk.cards_after}장). 다시 자를 필요가 없습니다.")
             return
         diff = (f"카드 수가 {chk.cards_before}장에서 {chk.cards_after}장으로 바뀝니다." if chk.cards_before != chk.cards_after
-                else f"카드 {chk.cards_after}장의 자리가 최대 {chk.moved_px}px 달라집니다.")
+                else f"카드 {chk.cards_after}장의 자리가 최대 {chk.moved_px}px 달라집니다." if chk.moved_px else "카드 자리는 그대로입니다.")
+        if chk.new_dpi:
+            diff += (f"\n해상도가 {f'{round(chk.dpi)}dpi' if chk.dpi else '알 수 없음'}에서 {round(chk.new_dpi)}dpi로 바뀝니다 "
+                     "(카드 쪽 크기도 실제 크기로).")
+        if chk.notes:
+            diff += "\n" + "\n".join(chk.notes)
         what = (f"‘{d['key']}’을(를) 지금 방식으로 다시 자를까요?\n\n{diff}\n\n"
                 "카드 그림이 바뀌므로 이 파일의 추출·지운 카드·한글 카드는 휴지통(.trash)으로 옮기고, "
                 "① 글자 추출부터 다시 해야 합니다. 그룹의 영역은 그대로입니다."
