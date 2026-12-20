@@ -156,6 +156,13 @@ def check(source: str, ko: str, glossary: list[dict], icons: dict | None = None)
     return status, missing
 
 
+def _term_cell_status(ko: str, glossary: list[dict], icons: dict | None) -> list[str]:
+    """칸 전체가 확정 용어일 때의 상태: 용어집 번역에 남은 일본어와 ‘을/를’만 본다
+    (모델에게 다시 묻지 않는다: 용어집에서 고칠 일이다)."""
+    status = [STATUS_LEFTOVER] if _JA_CHARS.search(_ICON.sub("", ko)) else []
+    return status + ([STATUS_JOSA] if josa.doubled_particles(ko, glossary, icons) else [])
+
+
 def _must_retry(status: list[str]) -> list[str]:
     """모델에게 다시 물어야 하는 상태만 (조사는 코드로 고치므로 다시 묻지 않는다)."""
     return [s for s in status if s not in (STATUS_JOSA, STATUS_JOSA_FIXED)]
@@ -319,6 +326,7 @@ class TranslateResult:
     josa_fixed: list[str] = field(default_factory=list)  # 이번에 조사를 고친 원문
     cleaned: dict[str, tuple[str, str]] = field(default_factory=dict)  # 괄호·‘을/를’을 바로잡은 저장된 번역 {원문: (예전, 새)}
     clean_waiting: int = 0  # 바로잡을 것이 있지만 clean_saved가 꺼져 다음 실행으로 미룬 칸
+    restated: int = 0  # 저장된 용어집 칸 중 상태가 바뀐 칸 (번역은 그대로여도 검수 엑셀을 다시 만든다)
     reason: str = ""
     retry_after: str | None = None
     equiv_usd: float = 0.0
@@ -396,7 +404,7 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
                     again_leftover.add(text)  # 답을 받은 뒤에 ‘다시 해 봄’으로 적는다 (실패하면 다음에 또 묻게)
                     todo.append((text, region, kind))  # 일본어가 남은 번역은 한 번 다시 번역한다
                     continue
-            else:  # 칸 전체가 확정 용어: ‘을/를’만 하나로 고른다
+            else:  # 칸 전체가 확정 용어: ‘을/를’만 하나로 고르고 상태를 다시 매긴다
                 old = cache[text]["ko"]
                 new, picked = josa.pick_doubled(old, glossary, icons)
                 if picked and clean_saved:
@@ -404,13 +412,15 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
                     res.cleaned[text] = (old, new)
                 elif picked:
                     res.clean_waiting += 1
-                cache[text]["status"] = [STATUS_JOSA] if josa.doubled_particles(cache[text]["ko"], glossary, icons) else []
+                st = _term_cell_status(cache[text]["ko"], glossary, icons)
+                res.restated += st != cache[text].get("status", [])
+                cache[text]["status"] = st
             res.cached += 1
             continue
         t = by_source.get(text) or next((g for g in glossary if text in g.get("variants", [])), None)
         if t and t["ko"]:  # 칸 전체가 확정 용어 (카드 이름·태그 라벨)
             ko, _picked = josa.pick_doubled(t["ko"], glossary, icons)
-            cache[text] = {"ko": ko, "status": [STATUS_JOSA] if josa.doubled_particles(ko, glossary, icons) else [],
+            cache[text] = {"ko": ko, "status": _term_cell_status(ko, glossary, icons),
                            "terms_used": {t["source"]: t["ko"]}, "by": "glossary", "region": region}
             res.from_glossary += 1
             continue

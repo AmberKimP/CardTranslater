@@ -538,3 +538,35 @@ def test_whole_cell_term_with_a_doubled_particle_gets_one(tmp_path):
     save_cache(info.dir, cache)
     r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=FakeRunner([])))
     assert load_cache(info.dir)["金貨を得る"]["ko"] == "금화를 얻는다" and "金貨を得る" in r.cleaned
+
+
+def test_whole_cell_term_with_japanese_left_is_reported(tmp_path):
+    """용어집 번역에 일본어가 섞였으면 모델을 부르지 않고 알린다. 예전 버전이 표시 없이 저장한 것은 엑셀도 다시 만든다."""
+    import openpyxl
+
+    name = "ケット・シー"
+    info, _fd = _project(tmp_path, [name], terms=[{"source": name, "ko": "케ット 시", "variants": []}])
+
+    def translate():
+        run = FakeRunner([])
+        r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+        assert r.state == "done" and run.calls == []
+        return r
+
+    def marked():
+        wb = openpyxl.load_workbook(info.game_dir / "번역_검수.xlsx")
+        return any(c.value == "원문 글자 남음" for ws in wb for row in ws.iter_rows() for c in row)
+
+    r = translate()
+    assert r.leftover == [name] and load_cache(info.dir)[name]["status"] == ["원문 글자 남음"]
+    cache = load_cache(info.dir)
+    cache[name]["status"] = []  # 1.61.0까지 저장된 모양
+    save_cache(info.dir, cache)
+    service.export_project_excel(info.dir, force=True)
+    assert not marked()
+    r = translate()
+    assert r.leftover == [name] and r.restated == 1 and marked()
+    assert translate().restated == 0
+
+    glossary.confirm(info, [{"source": name, "ko": "케트 시", "variants": []}])  # 용어집에서 고치면 사라진다
+    assert translate().leftover == [] and load_cache(info.dir)[name]["ko"] == "케트 시" and not marked()

@@ -110,8 +110,8 @@ def translate_project(project_dir: Path | str, *, model: str = "sonnet", engine:
     if r.state == "done":
         if not partial or info.status == "translated":
             workspace.set_status(info, "translated")
-    if not (r.translated or r.from_glossary or r.cleaned or was_pending):
-        pending.unlink(missing_ok=True)  # 바뀐 번역이 없다
+    if not (r.translated or r.from_glossary or r.cleaned or r.restated or was_pending):
+        pending.unlink(missing_ok=True)  # 바뀐 번역도 상태도 없다
     elif xlsx.exists():
         # 검수 엑셀이 이미 있으면 새 번역으로 다시 만든다 (한글 넣기는 엑셀을 먼저 쓰므로, 옛 번역이 남지 않게).
         # 중간에 멈췄거나 일부 칸을 못 했어도 저장한 번역이 있으면 한다 (다음 실행에는 새 번역이 없을 수 있다).
