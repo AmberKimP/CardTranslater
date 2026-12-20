@@ -21,6 +21,7 @@ from app.typeset import ROOT, TypesetResult, typeset_region
 from app.typeset_accents import (_WORDY, _line_style, _rgb, _rgb_to_hex, _source_lines_for, assign_lines, gap_cuts,
                                  ink_icon_names, layout_icon_scales, layout_sections, order_tag_accents,
                                  swap_line_accents, text_accents)
+from app.typeset_frames import frames_on_line, split_at_frames
 from app.typeset_segments import (JUSTIFIED_FULL, LEAD_ICON, PIN_GAP, PIN_INDENT, _SENTENCE_END, block_center_shift,
                                   erased_clusters, kept_lead_icon, segment_layout, sentence_blocks, split_segments,
                                   text_left_edge, with_edge_icons)
@@ -111,6 +112,9 @@ class _LayoutCtx:
     auto_mode: bool
     icon_lines_out: bool
     seg_cache: dict = field(default_factory=dict)
+    frames: list = field(default_factory=list)  # 낱말을 감싼 네모 테두리 (카드에 남아 있다)
+    frame_terms: list = field(default_factory=list)  # [[원문 낱말, 번역]]
+    frame_shift: tuple[float, float] = (0.0, 0.0)  # 결과 보기에서 옮긴 글 위치: 테두리는 옮겨지지 않는다
 
 
 def _layout_good_lines(layout: dict, source_text: str | None) -> list[dict] | None:
@@ -708,6 +712,52 @@ def _line_slot(ctx: _LayoutCtx, ln: dict, ko: str, blk: dict | None) -> dict:
     return {"ln": ln, "ko": ko, "r": r, "st": st, "top": top, "pinned": pinned}
 
 
+FRAME_MIN_SIZE = 0.85  # 테두리에 맞추느라 글자가 원래 크기의 이 배보다 작아지면 맞추지 않는다
+
+
+def _frame_slots(ctx: _LayoutCtx, ln: dict, ko: str, whole: dict) -> list[dict] | None:
+    """네모 테두리가 감싼 낱말이 있는 줄: 그 낱말은 테두리 가운데에, 앞뒤 글은 테두리 옆에 붙여 넣을 자리들.
+    whole: 그 줄을 나누지 않고 넣을 자리. 낱말을 못 찾거나 글이 들어가지 않으면 None (보통 줄로 넣고 ‘네모 테두리 확인’으로 알린다)."""
+    if not ctx.frames or ctx.pivot is not None:
+        return None
+    here = frames_on_line(ln, ctx.frames)
+    parts = split_at_frames(ln, here, ko, ctx.frame_terms)
+    if not parts:
+        return None
+    gh = ln["glyph_h_pt"]
+    dx, dy = ctx.frame_shift  # 다 그린 뒤 영역 전체를 이만큼 옮기므로 미리 되돌려 둔다
+    cy = ln.get("cy_pt") if ln.get("cy_pt") is not None else (ln["bbox_pt"][1] + ln["bbox_pt"][3]) / 2
+    lo, hi = max(ctx.rect.x0, ctx.left - 0.5 * gh), min(ctx.rect.x1, ctx.right + 0.5 * gh)
+    if whole["st"].align == "left":  # 원문 줄 시작점: 들여 쓴 줄 앞에 지우지 않은 그림이 있을 수 있어 더 왼쪽에서 시작하지 않는다
+        lo = whole["r"].x0
+    out = []
+    for i, part in enumerate(parts):
+        left = parts[i - 1]["frame"] if i and "frame" in parts[i - 1] else None
+        right = parts[i + 1]["frame"] if i + 1 < len(parts) and "frame" in parts[i + 1] else None
+        st = _line_style(ctx.style_d, ctx.base_dir, ln, ctx.region_accents, ctx.pivot, ctx.icon_fit, ctx.ink_names)
+        st.baseline_text = ko
+        at = st.lead_icon_at
+        st.lead_icon_at = (at[0], at[1] - dx, at[2] - dy) if at and i == 0 else None
+        if "frame" in part:
+            x0, x1 = part["frame"][0], part["frame"][2]
+            pad = min(0.1 * gh, 0.1 * (x1 - x0))  # 테두리 선에 닿지 않게
+            x0, x1, st.align = x0 + pad, x1 - pad, "center"
+        else:
+            x0 = left[2] + part["gap_l"] * gh if left else lo
+            x1 = right[0] - part["gap_r"] * gh if right else hi
+            st.align = "center" if left and right else "right" if right else "left"
+        if x1 - x0 < 0.5 * gh:
+            return None
+        top = cy - gh / 2 - dy
+        r = pymupdf.Rect(x0 - dx, top, x1 - dx, top + ctx.slot_k * gh)
+        r, top = _grow_for_big_icons(ctx, ko, r, top, gh)
+        dry = typeset_region(ctx.page, r, part["text"], st, top_anchor=top, draw=False)
+        if not dry.size or dry.overflow_text or len(dry.lines) != 1 or dry.size < FRAME_MIN_SIZE * dry.start_size:
+            return None
+        out.append({"ln": ln, "ko": part["text"], "r": r, "st": st, "top": top, "pinned": True, "mode": "frame"})
+    return out
+
+
 def _section_line_slots(ctx: _LayoutCtx, src: list[dict], kos: list[str], lines_all: list[dict],
                         starts: set[int] | None, slots: list[dict], seg_note: list[str]) -> None:
     """줄 수가 같은 묶음: 원문 줄 자리마다 번역 한 줄씩 넣을 자리를 slots에 더한다."""
@@ -720,13 +770,15 @@ def _section_line_slots(ctx: _LayoutCtx, src: list[dict], kos: list[str], lines_
             slots.extend(_segment_slots(ctx, ln, seg))
             seg_note.append(f"그림 아래 이름 {len(split_segments(ko))}개를 원문 자리마다 가운데에")
             continue
-        slots.append(_line_slot(ctx, ln, ko, block_of.get(id(ln))))
+        slot = _line_slot(ctx, ln, ko, block_of.get(id(ln)))
+        # (줄 앞에 지우지 않은 그림이 남은 줄은 그 그림에 맞춘 자리 그대로)
+        slots.extend((_frame_slots(ctx, ln, ko, slot) if slot["ko"] == ko else None) or [slot])
 
 
 def _slot_size_key(s: dict):
-    """크기를 함께 맞출 묶음. 그림 아래 이름 조각은 그 줄의 조각끼리만 (좁은 이름 칸이 같은 묶음의 다른 줄까지
-    작게 만들지 않게)."""
-    return ("segment", id(s["ln"])) if s.get("mode") == "segment" else s["ln"]["_g"]
+    """크기를 함께 맞출 묶음. 그림 아래 이름 조각과 네모 테두리에 맞춘 조각은 그 줄의 조각끼리만 (좁은 이름 칸이 같은
+    묶음의 다른 줄까지 작게 만들지 않게)."""
+    return (s["mode"], id(s["ln"])) if s.get("mode") in ("segment", "frame") else s["ln"]["_g"]
 
 
 def _fit_slot_sizes(ctx: _LayoutCtx, slots: list[dict]) -> None:
@@ -743,6 +795,8 @@ def _fit_slot_sizes(ctx: _LayoutCtx, slots: list[dict]) -> None:
     for i, s in enumerate(slots):
         ln, ko, r, st, top = s["ln"], s["ko"], s["r"], s["st"], s["top"]
         size = fit_size.get(_slot_size_key(s))
+        if s.get("mode") == "frame" and size:  # 같은 묶음의 다른 줄보다 크지 않게
+            size = min(size, fit_size.get(ln["_g"], size))
         if size and i in own and size > own[i] + 1e-6:
             # 기호·아이콘 줄처럼 원문 높이가 낮게 재진 줄: 묶음 크기로 넣어 보고, 안 들어가면 이 줄만 작게
             st.fixed_size_pt = size
@@ -768,7 +822,8 @@ def _center_left_block(ctx: _LayoutCtx, slots: list[dict], paras: list[dict], ha
     (SEV_07 1쪽: 가운데 정렬 문단 사이 굵은 머리 줄 하나만 원문 왼쪽 끝에 붙어 2쪽과 달리 왼쪽으로 쏠렸다)."""
     group = [s for s in slots if s["st"].align == "left"]
     para_left = any(p_["st"].align == "left" for p_ in paras)
-    if (ctx.auto_mode and ctx.pivot is None and ctx.style_d.get("block_center", True) and group and not para_left
+    framed = any(s.get("mode") == "frame" for s in slots)  # 테두리에 맞춘 줄은 옮길 수 없어 그 줄만 어긋난다
+    if (ctx.auto_mode and ctx.pivot is None and ctx.style_d.get("block_center", True) and group and not para_left and not framed
             and not has_keep and not any(s["pinned"] or s["dry"].overflow_text for s in group)):
         ends = [b[2] for s in group for b in s["dry"].line_boxes]
         if ends:
@@ -879,7 +934,8 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
         slot_k=1.6 * max(1.0, float(style_d.get("size_scale") or 1.0)),  # 크기를 키우면 줄 자리도 높게
         left=min(ln["bbox_pt"][0] for ln in lines_all), right=max(ln["bbox_pt"][2] for ln in lines_all),
         text_left=text_left_edge(lines_all), auto_mode=not (style_d.get("align") or ""),
-        icon_lines_out=icon_lines_out)
+        icon_lines_out=icon_lines_out, frames=(layout.get("frames_pt") or []) if style_d.get("fit_frames", True) else [],
+        frame_terms=layout.get("frame_terms") or [], frame_shift=tuple(layout.get("frame_shift") or (0.0, 0.0)))
     secs, parts = _split_by_look(ctx, secs, parts, para_starts, lines_all)
     results: list[tuple[TypesetResult, str]] = []
     slots: list[dict] = []  # 줄 자리마다 {ln: 줄 모양, ko: 번역, r: 사각형, st: 서식, top: 위, pinned, mode}

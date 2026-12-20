@@ -1033,10 +1033,11 @@ def preview_render(file_dir: Path | str, page: int, region: str, font_file: str 
         return None
     try:
         m = json.loads((fd / "cleared" / "meta" / f"page-{int(page):03d}.json").read_text(encoding="utf-8"))
-        from app.typeset_compose import TYPICAL_KEY, evened_regions, typical_for_dir
+        from app.typeset_compose import TYPICAL_KEY, evened_regions, typical_for_dir, with_frame_terms
 
         m["regions"] = evened_regions(fd / "cleared" / "meta", page) or m["regions"]
         reg = next(r for r in m["regions"] if r["name"] == region)
+        reg = with_frame_terms(fd, {int(page): {"regions": [reg]}}, {int(page): {region: entry}})[int(page)]["regions"][0]
         typ = typical_for_dir(fd / "cleared" / "meta")  # 한글 넣기와 같게: 같은 파일 다른 카드의 글자 높이
         if typ:
             m = {**m, TYPICAL_KEY: typ}

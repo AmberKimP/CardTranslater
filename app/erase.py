@@ -1284,7 +1284,7 @@ def _text_region_icons(ctx: _PageCtx, tr: _TextRegion, regs_by_name: dict, icon_
 
 def _text_region_frames(tr: _TextRegion) -> None:
     """글을 감싼 네모 테두리를 찾아 카드에 남긴다 (frame_px: 채운 뒤 원본으로 되돌릴 픽셀). 예전에는 테두리가 글자로 잡힌 카드에서만 지워져
-    같은 모양이 카드마다 달랐다. 한글 낱말은 사람이 결과 보기에서 띄어쓰기로 테두리 안에 맞춘다."""
+    같은 모양이 카드마다 달랐다. 한글 낱말은 한글 넣기가 테두리 안에 맞춘다 (typeset_frames)."""
     from app import erase_text
 
     if tr.picture_bg or tr.lay.get("keep_failed"):

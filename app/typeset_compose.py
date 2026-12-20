@@ -28,6 +28,7 @@ from app.typeset_layout import wrap_sentence_fonts
 from app.font_files import resolve as resolve_font
 from app.typeset import ROOT, TextStyle, _bold_variant, finalize, typeset_region, typeset_tags
 from app.typeset_even import even_across_cards
+from app.typeset_frames import relevant_terms
 from app.typeset_ink import measure_source_ink
 from app.typeset_accents import (  # noqa: F401 - 옮긴 모듈의 이름도 예전처럼 app.typeset_compose.이름으로 쓴다
     BOX_ICON_SCALE_RANGE, GAP_CUT, LAYOUT_ICON_SCALE, SLOT_MIN_RATIO, STROKE_MAX_OF_GLYPH, assign_lines,
@@ -394,6 +395,8 @@ def compose_page(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict, card: d
         if missing:
             rec["warnings"].append(f"고른 글꼴 파일이 없어 영역 글꼴로 넣음: {missing}" + _pack_hint(missing))
             rec["font_missing"] = missing
+        if off and (reg.get("text_layout") or {}).get("frames_pt"):  # 테두리는 옮겨지지 않는다: 그 낱말은 제자리에
+            reg = {**reg, "text_layout": {**reg["text_layout"], "frame_shift": off}}
         if reg.get("kind") == "tag_pills" and not _tag_as_text(reg, entry):
             _compose_tag_region(page, src_page, reg, entry, style_d, tl, base_dir, rec)
         elif reg.get("kind") == "tag_pills":  # 단색 라벨이 없어 글자처럼 지운 태그 영역: 글자 영역처럼 줄 자리에
@@ -659,7 +662,7 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
             pages = parse_page_spec(pages_spec, d.page_count)
     else:
         pages = _run_pages(erase_run)
-    metas = _load_metas(erase_run, pages)
+    metas = with_frame_terms(project.root, _load_metas(erase_run, pages), cards)
 
     from app import parallel
 
@@ -766,6 +769,27 @@ def _load_metas(erase_run: Path, pages: list[int]) -> dict:
     return metas
 
 
+def with_frame_terms(project_dir, metas: dict, cards: dict) -> dict:
+    """네모 테두리가 있는 영역의 메타에 그 칸 원문에 나오는 용어(frame_terms)를 붙인 사본: 테두리 속 낱말의 번역을 찾는다.
+    테두리가 없는 쪽은 그대로다 (용어집이 바뀌어도 다시 넣을 쪽으로 보이지 않게)."""
+    def framed(reg):
+        return bool((reg.get("text_layout") or {}).get("frames_pt"))
+
+    if not any(framed(r) for m in metas.values() for r in m.get("regions") or []):
+        return metas
+    from app.glossary import load_glossary
+    from app.workspace import project_of
+
+    info = project_of(project_dir)
+    terms = load_glossary(info).get("terms", []) if info is not None else []
+
+    def fix(pno, reg):
+        found = relevant_terms(((cards.get(pno) or {}).get(reg["name"]) or {}).get("source"), terms) if framed(reg) else []
+        return {**reg, "text_layout": {**reg["text_layout"], "frame_terms": found}} if found else reg
+
+    return {p: {**m, "regions": [fix(p, r) for r in m.get("regions") or []]} for p, m in metas.items()}
+
+
 def compose_signatures(project_dir: Path | str, erase_run: Path | str, cards: dict | None = None,
                        pages: list[int] | None = None) -> dict[int, str]:
     """한글을 넣지 않고 쪽마다 넣을 재료의 지문(앱 버전을 뺀 content_sig)만 구한다 {쪽: sha1}. run_compose가 같은
@@ -775,7 +799,7 @@ def compose_signatures(project_dir: Path | str, erase_run: Path | str, cards: di
     erased_path = erased_pdf_path(erase_run)
     cards, _ = _prepare_cards(project, cards)
     pages = _run_pages(erase_run) if pages is None else list(pages)
-    metas = _load_metas(erase_run, pages)
+    metas = with_frame_terms(project.root, _load_metas(erase_run, pages), cards)
     from app import upscale
 
     pairs = _compose_sig_pairs(project.root, project, pages, metas, cards, sha256_file(project.source_pdf),

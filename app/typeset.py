@@ -95,6 +95,8 @@ class TextStyle:
     # 그린다. 한글 줄 앞 아이콘이 원래 자리에서 옆으로 아이콘 높이의 1/4 넘게(가운데 정렬 짧은 줄 등) 또는 위아래로
     # 절반 넘게(줄이 다른 자리로 감) 떨어지면 쓰지 않는다 (내린 아이콘이 다음 줄 글자를 덮는다)
     lead_icon_at: tuple | None = None
+    # 한 줄을 나눠 넣을 때 그 줄 전체 글: 조각마다 글자 높이가 달라도(‘.’만 있는 조각) 기준선이 같게
+    baseline_text: str | None = None
     # 180이면 글자를 pivot(pt) 둘레로 180도 돌려 그린다 (카드 위 반쪽처럼 거꾸로 인쇄된 영역).
     # 배치 계산은 돌린 틀(frame) 좌표에서 하고, 그릴 때만 돌린다.
     rotate: int = 0
@@ -543,7 +545,11 @@ def typeset_region(page: pymupdf.Page, rect, text: str | None, style: TextStyle,
         top = rect.y1 - block_h
     else:
         top = rect.y0
-    baseline0 = top + fit.ink_top * size
+    ink_top = fit.ink_top
+    if style.baseline_text:
+        whole = to_atoms(parse_markup(style.baseline_text)[0])
+        ink_top = m.ink_extent([a for a in whole if a.kind in ("char", "icon")])[0]
+    baseline0 = top + ink_top * size
     boxes = []
     for i, ln in enumerate(fit.lines):
         bl = baseline0 + i * pitch
