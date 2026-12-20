@@ -593,6 +593,23 @@ def _render(page: pymupdf.Page, dpi: int, clip=None) -> np.ndarray:
     return np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, 3).copy()
 
 
+COMPARE_DPI = 600  # 영역 비교 그림 (원본 | 결과)
+
+
+def compare_clip(reg: dict, rec: dict | None, page_rect: pymupdf.Rect) -> pymupdf.Rect:
+    """영역 비교 그림에 담을 자리: 영역·라벨·넣은 글을 모두 담고 둘레에 3pt 여백. rec: compose_page가 준 그 칸의 기록.
+    저장하는 그림과 결과 보기의 미리 보기가 함께 쓴다 (자리가 다르면 미리 보기를 누를 때 그림 비율이 바뀐다)."""
+    r = pymupdf.Rect(reg["rect_pt"])
+    for lab in reg.get("tag_labels") or []:
+        r |= pymupdf.Rect(lab["bbox_pt"])
+    for box in (rec or {}).get("line_boxes_pt") or []:
+        r |= pymupdf.Rect(box)
+    for t in (rec or {}).get("results") or []:
+        if t.get("label_rect_pt"):
+            r |= pymupdf.Rect(t["label_rect_pt"])
+    return pymupdf.Rect(r.x0 - 3, r.y0 - 3, r.x1 + 3, r.y1 + 3) & page_rect
+
+
 SAFE = {"태그": "tag", "이름": "name", "본문": "body",
         "위_이름": "top_name", "위_설명": "top_flavor", "위_효과": "top_effect",
         "아래_이름": "bot_name", "아래_설명": "bot_flavor", "아래_효과": "bot_effect"}
@@ -966,17 +983,8 @@ def _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, r
         report.save(report.side_by_side(_render(sp, 300), _render(cp, 300)), cdir / f"p{pno:03d}_card.png")
         for ri, reg in enumerate(metas[pno]["regions"]):
             sn = safe_name(reg["name"], ri)
-            r = pymupdf.Rect(reg["rect_pt"])
-            for lab in reg.get("tag_labels") or []:
-                r |= pymupdf.Rect(lab["bbox_pt"])
-            res_rect = page_recs[i]["regions"].get(reg["name"], {})
-            for rr in res_rect.get("line_boxes_pt") or []:
-                r |= pymupdf.Rect(rr)
-            for t in res_rect.get("results") or []:
-                if t.get("label_rect_pt"):
-                    r |= pymupdf.Rect(t["label_rect_pt"])
-            clip = pymupdf.Rect(r.x0 - 3, r.y0 - 3, r.x1 + 3, r.y1 + 3) & sp.rect
-            img = report.side_by_side(_render(sp, 600, clip), _render(cp, 600, clip),
+            clip = compare_clip(reg, page_recs[i]["regions"].get(reg["name"]), sp.rect)
+            img = report.side_by_side(_render(sp, COMPARE_DPI, clip), _render(cp, COMPARE_DPI, clip),
                                       (f"ORIGINAL p{pno} {sn} 600dpi", "COMPOSED"))  # 카드 전체와 같이 좌우로
             report.save(img, cdir / f"p{pno:03d}_{sn}.png")
         page_recs[i]["extracted_text"] = cp.get_text()

@@ -989,35 +989,31 @@ def preview_source(file_dir: Path | str, page: int, region: str) -> dict | None:
     return out
 
 
-def original_png(file_dir: Path | str, page: int, region: str, zoom: float) -> bytes | None:
-    """원본 카드의 그 영역을 zoom(px/pt) 배율로 그린 PNG (preview_source의 original_png과 같은 자리·방향). 없으면 None."""
-    import pymupdf
+def _compare_png(orig_page, page, clip, rotated: bool) -> bytes:
+    """‘원본 | 저장 전 미리 보기’ PNG. 한글 넣기가 저장하는 영역 비교 그림과 같은 해상도·자리 (rotated: 바로 세워)."""
+    import io
 
-    from app.project import load_project
+    import numpy as np
 
-    fd = Path(file_dir)
-    reg = _region_meta(fd, page, region)
-    if reg is None:
-        return None
-    project = load_project(fd)
-    tmpl = next((r for r in project.template.regions if r.name == region), None)
-    style = (tmpl.style if tmpl is not None else None) or reg.get("style_defaults") or {}
-    mat = pymupdf.Matrix(zoom, zoom)
-    if int(style.get("rotate", 0) or 0) % 360 == 180:
-        mat = mat.prerotate(180)
-    with pymupdf.open(project.source_pdf) as src:
-        sp = src[int(page) - 1]
-        rect = pymupdf.Rect(reg["rect_pt"]) & sp.rect
-        return None if rect.is_empty else sp.get_pixmap(matrix=mat, clip=rect, alpha=False).tobytes("png")
+    from app import report
+    from app.typeset_compose import COMPARE_DPI, _render
+
+    a, b = (_render(p, COMPARE_DPI, clip) for p in (orig_page, page))
+    if rotated:
+        a, b = (np.ascontiguousarray(im[::-1, ::-1]) for im in (a, b))
+    buf = io.BytesIO()
+    # 화면에 바로 쓰고 버리는 그림: 압축에 시간을 쓰지 않는다
+    report.side_by_side(a, b, ("ORIGINAL", "PREVIEW (not saved)")).save(buf, "PNG", compress_level=1)
+    return buf.getvalue()
 
 
 def preview_render(file_dir: Path | str, page: int, region: str, font_file: str | None, scale: float = 1.0,
                    align: str | None = None, sentence: int | None = None, text=None, slots: dict | None = None,
                    base_font: str | None = None, para_fonts: dict | None = None,
                    offset: tuple[float, float] | None = None, para_breaks: list[int] | None = None,
-                   zoom: float | None = None) -> bytes | None:
+                   compare: bool = False) -> bytes | None:
     """글꼴 창 미리 보기를 한글 넣기와 똑같이 그린 PNG (지운 카드 사본에 그 칸만 실제로 넣어 본다).
-    zoom: 그릴 배율 px/pt (None이면 글꼴 창 칸에 맞춘 preview_source의 배율).
+    compare: 결과 보기용 ‘원본 | 미리 보기’ (저장된 비교 그림과 같은 자리·해상도. False면 글꼴 창 칸에 맞춘 한 장).
     원본 미리 보기(preview_source)와 같은 자리·배율. sentence가 있으면 그 문장에만 그 글꼴 (‘문장마다 글꼴’).
     text: 저장하지 않은 고친 번역으로 그려 본다. 번역이 없거나 그리지 못하면 None (화면은 예전처럼 간단히 그린다).
     offset: 결과 보기에서 옮긴 글 위치 (dx, dy) pt. 옮긴 자리까지 보이게 잘라 낸다.
@@ -1026,7 +1022,7 @@ def preview_render(file_dir: Path | str, page: int, region: str, font_file: str 
 
     from app.project import load_project
     from app.typeset import finalize
-    from app.typeset_compose import ROOT as T_ROOT, compose_page, icon_style_for
+    from app.typeset_compose import ROOT as T_ROOT, compare_clip, compose_page, icon_style_for
 
     fd = Path(file_dir)
     src = preview_source(fd, page, region)
@@ -1078,21 +1074,25 @@ def preview_render(file_dir: Path | str, page: int, region: str, font_file: str 
             doc = pymupdf.open()
             idx = min(m.get("output_page_index", int(page) - 1), cdoc.page_count - 1)
             doc.insert_pdf(cdoc, from_page=idx, to_page=idx)
-            compose_page(doc[0], sdoc[int(page) - 1], {**m, "regions": [reg]}, {region: entry}, T_ROOT,
-                         {region: style}, {region: tmpl.erase if tmpl is not None else None}, fonts, sent,
-                         {region: float(scale or 1.0)}, al,
-                         {region: tuple(offset)} if offset and any(abs(v) > 1e-6 for v in offset) else None)
+            recs = compose_page(doc[0], sdoc[int(page) - 1], {**m, "regions": [reg]}, {region: entry}, T_ROOT,
+                                {region: style}, {region: tmpl.erase if tmpl is not None else None}, fonts, sent,
+                                {region: float(scale or 1.0)}, al,
+                                {region: tuple(offset)} if offset and any(abs(v) > 1e-6 for v in offset) else None)
             finalize(doc)
             data = doc.tobytes()
             doc.close()
+            rotated = int(style.get("rotate", 0) or 0) % 360 == 180
+            if compare:
+                sp = sdoc[int(page) - 1]
+                with pymupdf.open(stream=data, filetype="pdf") as out:
+                    return _compare_png(sp, out[0], compare_clip(reg, recs.get(region), sp.rect), rotated)
         with pymupdf.open(stream=data, filetype="pdf") as out:
             rect = pymupdf.Rect(reg["rect_pt"])
             if offset and any(abs(v) > 1e-6 for v in offset):  # 옮긴 자리까지 (원래 칸과 옮긴 칸을 함께)
                 rect = rect | (rect + (offset[0], offset[1], offset[0], offset[1]))
             rect = rect & out[0].rect
-            z = zoom or src["zoom"]
-            mat = pymupdf.Matrix(z, z)
-            if int(style.get("rotate", 0) or 0) % 360 == 180:
+            mat = pymupdf.Matrix(src["zoom"], src["zoom"])
+            if rotated:
                 mat = mat.prerotate(180)
             return out[0].get_pixmap(matrix=mat, clip=rect, alpha=False).tobytes("png")
     except Exception:  # noqa: BLE001 - 미리 보기를 못 그려도 고르기는 된다

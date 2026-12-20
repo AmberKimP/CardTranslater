@@ -74,7 +74,7 @@ def test_result_viewer_nudge_buttons_show_arrows_and_preview_live(qapp, tmp_path
 
 
 def test_result_viewer_preview_and_reset_keep_picture_size(qapp, tmp_path):
-    """‘미리 보기’(9A-13)와, 위치를 옮긴 뒤 ‘원래대로’(9A-12)를 눌러도 그림이 저장된 비교 그림보다 작아지지 않는다."""
+    """‘미리 보기’(9A-13)와, 위치를 옮긴 뒤 ‘원래대로’(9A-12)를 눌러도 그림의 크기·비율이 저장된 비교 그림과 같다."""
     from app.qt import ui_codes
     from app.qt.results import ResultViewer
     from tests.test_qt import _translated_project
@@ -91,15 +91,14 @@ def test_result_viewer_preview_and_reset_keep_picture_size(qapp, tmp_path):
 
     def same_size():
         assert v._img_path is None  # 저장된 그림이 아니라 미리 보기
-        raw, shown = v._raw_pm.size(), v.image.pixmap().size()
-        # 저장된 그림은 영역 둘레를 3pt씩 더 담는다 (좌우 두 장이라 폭은 네 번)
-        assert 0 <= saved_raw.width() - raw.width() <= 4 * 3 * 600 / 72 + 4
-        assert shown.width() >= saved.width() * 0.8
+        assert (v._raw_pm.size(), v.image.pixmap().size()) == (saved_raw, saved)
 
     assert ui_codes.button_code(v.preview_btn) == "9A-13"
     v.preview_btn.click()
     same_size()
     v.nudge_text(1, 0)
+    v._offset_timer.timeout.emit()  # 글을 옮겨도 칸 안이면 담는 자리는 그대로
+    same_size()
     reset = next(b for b in v.findChildren(type(v.preview_btn)) if ui_codes.button_code(b) == "9A-12")
     reset.click()
     assert v._offset() == (0.0, 0.0) and v._offset_timer.isActive()
