@@ -941,7 +941,8 @@ def set_icon_box(project_dir: Path | str, occ_id: str, box) -> dict:
     info = workspace.load_project_info(project_dir)
     work = info.game_dir / "work" / "icons"
     r = icons.set_manual_box(info, work, occ_id, tuple(box))
-    log.info("자리 저장: %s %s → %s", occ_id, list(box), r.get("group"))
+    # 줄 이름(group)은 적지 않는다: 손으로 잡아도 예전 이름 ‘위치 못 찾음 …’이 남아 저장에 실패한 것처럼 읽혔다
+    log.info("자리 저장: %s %s → 저장됨 (사전 이름 %s)", occ_id, list(box), r.get("dict") or "없음")
     # 바로 옆에 붙은 [[?]] 중 합칠 후보: 못 찾은 자리, 그리고 찾은 자리 중 이 상자와 겹친 것 (세트를 한 상자로 잡음).
     # 겹친 넓이가 작은 쪽 상자의 OVERLAP_MIN 이상이면 후보 (‘겹친 아이콘 흡수’와 같은 기준. 가운데 점으로 보면
     # 상자를 몇 px 작게 그렸을 때 옆 아이콘이 빠졌다)

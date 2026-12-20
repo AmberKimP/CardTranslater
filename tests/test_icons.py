@@ -685,3 +685,23 @@ def test_find_icons_renames_suggestion_that_clashes_with_dictionary(tmp_path):
     assert r.state == "icons_review"
     g2 = next(g for g in service.icon_review(info2.dir)["groups"] if not g["named"])
     assert g2["suggest"] == "crown_2" and not g2["dict"]
+
+
+def test_saved_icon_box_is_not_logged_as_not_found(tmp_path, caplog):
+    """위치를 못 찾았던 줄은 손으로 잡아도 이름이 ‘위치 못 찾음 …’ 그대로라, 로그에는 줄 이름 대신 저장됨을 적는다."""
+    import json
+
+    info, _fd = _project(tmp_path, "savelog", pages=1)
+    service.find_icons(info.dir, suggest=False)
+    scan = info.game_dir / "work" / "icons" / "scan.json"
+    res = icons.load_scan(scan.parent)
+    o = res.occurrences[0]
+    data = json.loads(scan.read_text(encoding="utf-8"))
+    lost = f"위치 못 찾음 {o.id}"
+    data["groups"][lost] = data["groups"].pop(o.group)
+    next(x for x in data["occurrences"] if x["id"] == o.id)["group"] = lost
+    scan.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    with caplog.at_level("INFO", logger="cardtranslater.icons"):
+        assert service.set_icon_box(info.dir, o.id, o.box)["group"] == lost
+    line = next(m for m in caplog.messages if m.startswith("자리 저장"))
+    assert "저장됨" in line and "못 찾음" not in line

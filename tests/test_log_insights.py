@@ -229,6 +229,25 @@ def test_stall_is_recorded_with_what_it_was_doing(events, qapp, capsys):  # noqa
     assert item["n"] == 1 and item["worst"]["at"] == got[0]["at"]
 
 
+def test_stall_names_the_window_that_froze_not_the_one_opened_after(events, qapp, monkeypatch):  # noqa: F811
+    from app.qt import ui_log
+    from app.qt.stall import StallWatch
+
+    now = ["2B"]
+    monkeypatch.setattr(ui_log, "_win_of", lambda _w: (now[0], None))
+    w = StallWatch()
+    try:
+        QTest.qWait(250)
+        _slow_slot()
+        now[0] = "0Y"  # 멈춤이 끝나자마자 진행 창이 떴다
+        QTest.qWait(250)
+        _slow_slot()
+        QTest.qWait(250)
+    finally:
+        w.stop()
+    assert [e["win"] for e in events("ui.stall")] == ["2B", "0Y"]
+
+
 def test_sleep_is_not_a_stall(events, qapp):  # noqa: F811
     from app.qt.stall import StallWatch
 
