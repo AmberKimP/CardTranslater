@@ -89,6 +89,8 @@ class TextStyle:
     icons_dir: str | None = None
     icon_scale: float = 1.1  # 글자(한글 잉크) 높이 대비
     icon_scales: dict = field(default_factory=dict)  # 아이콘 사전의 아이콘별 표시 크기 {이름: 배율}
+    # 원본에서 잰 아이콘 높이 {이름: pt} (영문 원문 카드): 글자를 줄여도 이 높이로 그린다. 그 크기로 넘치면 배율대로
+    icon_heights: dict = field(default_factory=dict)
     # 크기가 원본 아이콘의 잉크 상자로 잰 것인 아이콘 이름: 사전 그림도 둘레 여백을 잘라 잉크만 그 크기로 그린다
     ink_icons: frozenset = frozenset()
     # 원본 줄 앞 큰 아이콘의 (이름, 왼쪽 x, 가운데 y) (틀 좌표). 두 줄에 걸친 아이콘은 줄 가운데보다 아래에 있어 그 높이에
@@ -125,7 +127,8 @@ class TextStyle:
         if style.get("tag_fonts"):
             kw["tag_fonts"] = {k: str(resolve_font(v, base_dir)) for k, v in style["tag_fonts"].items()}
         for k in ("tag_colors", "size_pt", "line_pitch_pt", "fixed_size_pt", "min_ratio", "floor_pt",
-                  "floor_basis", "tracking", "rotate", "icons_dir", "icon_scales", "size_scale", "join_two"):
+                  "floor_basis", "tracking", "rotate", "icons_dir", "icon_scales", "icon_heights", "size_scale",
+                  "join_two"):
             if k in style:
                 kw[k] = style[k]
         kw.update(overrides)
@@ -229,9 +232,19 @@ class FontMeasurer:
         g = _glyph_ink(self.style.font_file, "한") or (0.8, 0.0)
         return g
 
-    def icon_size(self, name: str, size: float) -> tuple[float, float]:
+    @property
+    def extent_by_size(self) -> bool:
+        """잉크 높이 비율이 글자 크기마다 다른가 (원본 높이로 그리는 아이콘이 있다)."""
+        return bool(self.style.icon_heights)
+
+    def icon_height(self, name: str, size: float) -> float:
+        if name in self.style.icon_heights:
+            return float(self.style.icon_heights[name])
         top, bottom = self.hangul_ink()
-        h = self.style.icon_scales.get(name, self.style.icon_scale) * (top + bottom) * size
+        return self.style.icon_scales.get(name, self.style.icon_scale) * (top + bottom) * size
+
+    def icon_size(self, name: str, size: float) -> tuple[float, float]:
+        h = self.icon_height(name, size)
         aspect = 1.0
         path = self.icon_path(name)
         if path and path.exists():
@@ -270,7 +283,9 @@ class FontMeasurer:
         ff, _ = self.file_for_char(ch, atom.fmt)
         return _font(ff).glyph_advance(ord(ch)) * size
 
-    def ink_extent(self, atoms: list[Atom]) -> tuple[float, float]:
+    def ink_extent(self, atoms: list[Atom], size: float | None = None) -> tuple[float, float]:
+        """기준선 위·아래 잉크 (글자 크기 1 기준). size: 원본 높이로 그리는 아이콘(icon_heights)을 셈할 글자 크기
+        (없으면 시작 크기)."""
         top = bottom = 0.0
         chars = {(self.file_for_char(a.text, a.fmt)[0], a.text) for a in atoms if a.kind == "char"}
         if not chars:
@@ -282,9 +297,13 @@ class FontMeasurer:
         if any(a.kind == "icon" for a in atoms):
             ht, hb = self.hangul_ink()
             mid = (ht - hb) / 2
-            scale = max([self.style.icon_scales.get(a.text, self.style.icon_scale)
-                         for a in atoms if a.kind == "icon"])
-            half = scale * (ht + hb) / 2
+            if self.style.icon_heights:
+                size = size or self.style.start_size()
+                half = max(self.icon_height(a.text, size) for a in atoms if a.kind == "icon") / size / 2
+            else:
+                scale = max([self.style.icon_scales.get(a.text, self.style.icon_scale)
+                             for a in atoms if a.kind == "icon"])
+                half = scale * (ht + hb) / 2
             top, bottom = max(top, mid + half), max(bottom, half - mid)
         return top, bottom
 
@@ -534,6 +553,12 @@ def typeset_region(page: pymupdf.Page, rect, text: str | None, style: TextStyle,
         line_pitch=style.line_pitch_pt, respect_manual=style.respect_manual, join_two=style.join_two,
     )
     fit: FitResult = fit_text(atoms, params, m)
+    if fit.overflow_text and style.icon_heights:  # 원본 크기 아이콘으로는 넘친다: 아이콘도 글자와 함께 줄여 본다
+        small = dataclasses.replace(style, icon_heights={})
+        m2 = FontMeasurer(small)
+        fit2 = fit_text(atoms, params, m2)
+        if not fit2.overflow_text:
+            fit, style, m = fit2, small, m2
     size, t = fit.size, fit.tracking
     pitch = params.pitch(size)
     block_h = fit.block_height(pitch)
@@ -545,10 +570,13 @@ def typeset_region(page: pymupdf.Page, rect, text: str | None, style: TextStyle,
         top = rect.y1 - block_h
     else:
         top = rect.y0
-    ink_top = fit.ink_top
+    ink_top, ink_bottom = fit.ink_top, fit.ink_bottom
+    if style.icon_heights and size:  # 원본 높이로 그린 아이콘은 글자를 줄여도 그대로라 정한 크기에서 다시 잰다
+        ink_top, ink_bottom = m.ink_extent([a for a in atoms if a.kind in ("char", "icon")], size)
+    box_top = ink_top
     if style.baseline_text:
         whole = to_atoms(parse_markup(style.baseline_text)[0])
-        ink_top = m.ink_extent([a for a in whole if a.kind in ("char", "icon")])[0]
+        ink_top = m.ink_extent([a for a in whole if a.kind in ("char", "icon")], size)[0]
     baseline0 = top + ink_top * size
     boxes = []
     for i, ln in enumerate(fit.lines):
@@ -559,7 +587,7 @@ def typeset_region(page: pymupdf.Page, rect, text: str | None, style: TextStyle,
             x = rect.x1 - ln.width
         else:
             x = rect.x0
-        boxes.append((float(x), float(bl - fit.ink_top * size), float(x + ln.width), float(bl + fit.ink_bottom * size)))
+        boxes.append((float(x), float(bl - box_top * size), float(x + ln.width), float(bl + ink_bottom * size)))
         if draw:
             _draw_line(page, ln.atoms, x, bl, size, t, style, m)
     return TypesetResult(

@@ -46,6 +46,7 @@ from app.typeset_slots import (  # noqa: F401 - 옮긴 모듈의 이름도 예�
     _sections_and_parts, _split_score, compose_layout_region, fit_whole_region, paragraph_align, split_by_source,
     whole_line_tags, with_tall_lead_icons,
 )
+from app.typeset_source import with_source_sizes
 
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)"
 _TOKEN = re.compile(rf"{_NUM}|[A-Za-z*'\"]+")
@@ -342,6 +343,14 @@ def _compose_text_region(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict,
         # (번역문·원문에는 남긴 문단이 빠져 있어 줄 수가 남은 줄과 맞는다. 남은 문단이 남긴 문단 자리로 밀려 올라가지 않는다)
         layout = {**layout, "lines": [ln for ln in layout.get("lines") or [] if not ln.get("keep_para")]}
     if layout.get("lines") and text and int(style_d.get("rotate", 0)) % 360 in (0, 180):
+        # 영문 원문: 줄마다 다르게 재진 글자 높이를 원본에서 다시 잰다 (같은 크기 본문은 같은 크기로)
+        # (거꾸로 인쇄된 영역은 바로 선 글로 재면 세로 자리가 어긋나므로 지우기가 잰 값 그대로)
+        if int(style_d.get("rotate", 0)) % 360 == 0:
+            layout = with_source_sizes(page, src_page, layout, entry.get("source"))
+        if layout.get("source_sized"):
+            if isinstance(entry.get("paragraph_breaks"), list):  # 줄을 다시 나눌 때 문단끼리 잇지 않게
+                layout["ko_breaks"] = [int(i) for i in entry["paragraph_breaks"]]
+            layout["others_pt"] = [r_["rect_pt"] for r_ in meta["regions"] if r_ is not reg and r_["name"] != name]
         done, rect = _compose_by_layout(page, src_page, rect, text, style_d, layout, entry, base_dir, para_breaks,
                                         partial_keep, rec)
         if done:

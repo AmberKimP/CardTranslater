@@ -13,7 +13,9 @@ STATUS_ICON_TWICE = "아이콘 겹침"  # 다른 자리에 남은 원본 아이�
 STATUS_STROKE_LEFT = "지운 자리에 획 남음"
 STATUS_FRAME = "네모 테두리 확인"  # 낱말을 감싼 테두리가 카드에 남아 한글과 겹침
 STATUS_MISPLACED = "줄 자리 어긋남"  # 카드 번호 줄을 본문 줄로 짝지어 한글이 밀림
-STATUSES = (STATUS_OUT_OF_LABEL, STATUS_ICON_TWICE, STATUS_STROKE_LEFT, STATUS_FRAME, STATUS_MISPLACED)
+STATUS_NOT_ERASED = "원래 글자를 못 찾음"  # 글자를 거의 못 찾아 지우지 못한 자리에 한글이 겹침
+STATUSES = (STATUS_OUT_OF_LABEL, STATUS_ICON_TWICE, STATUS_STROKE_LEFT, STATUS_FRAME, STATUS_MISPLACED,
+            STATUS_NOT_ERASED)
 SLACK_PT = 0.5  # 라벨 밖으로 이만큼까지는 넘친 것으로 보지 않는다
 
 
@@ -31,6 +33,8 @@ def issues(reg: dict, rec: dict) -> list[str]:
         out.append(STATUS_STROKE_LEFT)
     if mask.get("misplaced"):
         out.append(STATUS_MISPLACED)
+    if mask.get("few_text") and rec.get("drawn"):  # 한글을 넣지 않은 칸은 원래 글자가 남아도 겹치지 않는다
+        out.append(STATUS_NOT_ERASED)
     if not layout or not rec.get("drawn"):
         return out
     boxes = rec.get("line_boxes_pt") or []

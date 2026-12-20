@@ -694,13 +694,18 @@ def fit_text(atoms: list[Atom], p: FitParams, m: Measurer) -> FitResult:
 
 
 def _fit_text(atoms: list[Atom], p: FitParams, m: Measurer) -> FitResult:
-    top, bottom = m.ink_extent([a for a in atoms if a.kind in ("char", "icon")])
+    vis = [a for a in atoms if a.kind in ("char", "icon")]
+    top, bottom = m.ink_extent(vis)
+    # 글자를 줄여도 그대로인 아이콘이 있으면 잉크 비율(글자 크기 1 기준)이 크기마다 다르다: 크기마다 다시 잰다
+    by_size = getattr(m, "extent_by_size", False)
     n_track = int(round(p.max_tracking / p.tracking_step))
     trackings = [p.base_tracking - i * p.tracking_step for i in range(n_track + 1)]
     sizes = _size_ladder(p)
     start = p.fixed_size or p.start_size
     lo = sizes[-1]
     for size in sizes:
+        if by_size:
+            top, bottom = m.ink_extent(vis, size)
         for t in trackings:
             lines = wrap_text(atoms, p.box_w, size, t, m, p.respect_manual)
             if _fits(lines, size, p, top, bottom):

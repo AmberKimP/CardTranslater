@@ -1117,6 +1117,7 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
         if prefer_picture_mask(tr.tm, alt):
             alt.texture = tr.tm.texture  # 좁힌 상자를 풀었으면 tm을 다시 쟀으므로 그 값으로
             tr.tm, tr.picture_strokes = alt, True
+    _rescue_title(tr, (sources or {}).get(name))
     tm, lb, core = tr.tm, tr.lb, tr.core
     if lb != lb_region:
         # 지울 픽셀은 상자 몸통 안으로만: 밖(띠 테두리·그림)까지 번지면 채울 때 그 색이 끌려와 얼룩이 생긴다
@@ -1125,6 +1126,11 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
         tm.mask &= inside
         tm.core &= inside
         tr.inside = inside
+    from app import erase_missed
+
+    ok_px = ~prot if tr.inside is None else ~prot & tr.inside
+    if erase_missed.recover(tr.look, tm, (sources or {}).get(name), ok_px, lb_region):
+        tm.notes.append("한 줄 제목에서 놓친 글자를 더 찾아 지움")
     lay = erase_text.text_layout(tr.look, tm, lb)
     zone = cs.zone_m[oy0 - cy0:oy1 - cy0, ox0 - cx0:ox1 - cx0] if cs.zone_m is not None else None
     lay["lines"] = _mark_protected_lines(lay.get("lines") or [], zone)
@@ -1133,6 +1139,24 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
     lay["edge_y"] = [lb[1], lb[3]]  # 영역 위·아래 끝 (끝에 닿은 짧은 조각을 원문에 없는 줄로 먼저 뺀다)
     tr.lay = lay
     return tr
+
+
+def _rescue_title(tr: _TextRegion, source) -> None:
+    """한 줄 제목인데 글자를 하나도 못 찾았으면 ‘복잡한 그림 배경’ 방식으로 다시 찾는다. 제목 뒤로 그림 조각이 지나가면
+    그 조각으로 글자 크기를 재서 글자를 모두 버린다 (T2 14쪽). 찾은 줄의 폭이 원문과 맞을 때만 쓴다.
+    글자 자리만 가져오고 채우기는 기존 방식으로 한다: 그림 방식으로 채우면 명판 밖 그림이 글자 자리로 번진다."""
+    from app import erase_missed, erase_picture
+
+    if tr.mode != "auto" or tr.picture_tried or tr.tm.core.any() or not erase_missed.title_units(source):
+        return
+    pic = erase_picture.picture_text_mask(tr.sub, tr.lb_region, tr.prot, expected_rows=1)
+    if pic is None or not erase_missed.fits_title(pic.rows, source):
+        return
+    tr.tm.core[:] = pic.core
+    tr.tm.mask[:] = erase_missed.with_edges(pic.core, pic.rows[0]["box"]) & ~tr.prot
+    tr.tm.glyph_px = pic.glyph_px
+    tr.tm.notes.append("글자를 찾지 못해 획 모양으로 다시 찾음")
+    tr.lb, tr.core, tr.look = tr.lb_region, tr.lb_region, tr.sub
 
 
 WHOLE_GLYPH_OUTSIDE = 0.6  # 글자 덩어리가 보호 영역 밖에 이만큼 넘게 있으면 본문 글자다
@@ -1366,6 +1390,17 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
     cs.res.mask[oy0 - cy0:oy1 - cy0, ox0 - cx0:ox1 - cx0] |= changed
     cs.res.image[oy0 - cy0:oy1 - cy0, ox0 - cx0:ox1 - cx0] = filled
     wa = max(1, (b[3] - b[1]) * (b[2] - b[0]))
+    lines = tr.lay.get("lines") or []
+    # 채운 뒤에도 남은 글자 획. 그림 배경은 글자색이 그림에도 있어 leftover_strokes로 재지 않는다. 한 줄 제목은 줄 높이와
+    # 원문 폭으로 글자를 가릴 수 있어 배경과 상관없이, 처음부터 글자로 고르지 못한 획까지 본다
+    left = not tr.picture_bg and erase_text.leftover_strokes(sub, filled, tm.core, lines)
+    if not left and not tr.lay.get("keep_failed"):
+        from app import erase_missed
+
+        ok_px = ~prot if tr.inside is None else ~prot & tr.inside
+        if tr.frame_px is not None:  # 일부러 남긴 네모 테두리
+            ok_px = ok_px & ~tr.frame_px
+        left = erase_missed.remains(sub, filled, erase_missed.within(tm.core, lines), tr.src, ok_px, lb_region)
     text_mask_meta[name] = {
         "mode": mode, "used": used, "background": erase_text.background_kind(sub, tm),
         "mask_ratio": round(float(changed.sum()) / wa, 4), "texture": round(tm.texture, 2),
@@ -1375,9 +1410,8 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
         "few_text": bool(float(tm.core[lb[1]:lb[3], lb[0]:lb[2]].mean()) < 0.01) and not _lines_match(tr),
         # 배경이 그림인가, 글자를 획 모양으로 다시 찾았는가 (화면이 주의 표시를 할 때 쓴다)
         "picture_bg": tr.picture_bg, "picture_strokes": tr.picture_strokes,
-        # 채운 뒤에도 글자 획이 남음 (결과 보기가 문제 쪽으로 보인다). 그림 배경은 글자색이 그림에도 있어 재지 않는다
-        "leftover": not tr.picture_bg and erase_text.leftover_strokes(sub, filled, tm.core, tr.lay.get("lines") or []),
-        "misplaced": _line_misplaced(tr.src, tr.lay.get("lines") or []),
+        "leftover": bool(left),  # 결과 보기가 문제 쪽으로 보인다
+        "misplaced": _line_misplaced(tr.src, lines),
     }
     if tr.picture_tried:
         from app import erase_picture

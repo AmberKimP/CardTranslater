@@ -46,6 +46,7 @@ STATUS_TEXT = {"글리프 없음": "글꼴에 없는 글자", "글자 축소": "
                "지운 자리에 획 남음": "원문 획이 덜 지워짐 — 지우기 방식을 바꿔 다시 지우세요",
                "네모 테두리 확인": "낱말을 감싼 네모 테두리가 글자와 겹침 — 용어집에 있는 낱말은 여러 칸 띄운 것을 지우면 자동으로 맞춥니다. 아니면 띄어쓰기로 맞추세요",
                "줄 자리 어긋남": "한글이 카드 번호 줄부터 밀려 들어감 — 원문 줄이 카드와 같은지 확인하고 다시 지우세요",
+               "원래 글자를 못 찾음": "원래 글자를 찾지 못해 덜 지워짐 — 영역 위치를 확인하거나 지우기 방식을 바꿔 다시 지우세요",
                "모두 아이콘이라 건너뜀": "모두 아이콘이라 건너뜀 (원본 그대로)"}  # 엔진 상태 낱말을 화면용으로
 
 
@@ -393,6 +394,11 @@ class ResultViewer(QDialog):
         egl.setSpacing(6)
         self.erase_title = QLabel("<b>이 카드의 이 영역 고치기</b>")
         egl.addWidget(self.erase_title)
+        self.region_note = QLabel()  # 고른 영역의 문제·알림 (카드 전체일 때는 erase_hint에 쪽의 문제 목록)
+        self.region_note.setWordWrap(True)
+        self.region_note.setTextFormat(Qt.TextFormat.RichText)
+        self.region_note.hide()
+        egl.addWidget(self.region_note)
         egl.addWidget(self.erase_hint)
         self.edit_form = QWidget()
         fl = QVBoxLayout(self.edit_form)
@@ -542,19 +548,22 @@ class ResultViewer(QDialog):
         self.state_chip.setToolTip(status_text(p["status"]))
         self.state_chip.show()
 
+    def _region_problem_html(self, r: dict) -> str:
+        """영역 하나의 문제(주황)나 알림(회색) 글. 없으면 빈 글."""
+        bits = [status_text(r["status"])] if r["status"] else []
+        if r.get("overflow"):
+            bits.append(f"빠진 글자 «{r['overflow'][:60]}{'…' if len(r['overflow']) > 60 else ''}»")
+        if r["errors"]:
+            bits.append("; ".join(r["errors"])[:100])
+        if not bits:
+            return ""
+        color = "#B35C00" if self.problems(r["status"]) or r.get("overflow") else "#6E6E73"
+        return f'<span style="color:{color}">{_html.escape(" · ".join(bits))}</span>'
+
     def _page_problems_html(self, p: dict) -> str:
         """영역을 고르지 않았을 때 오른쪽 칸: 이 쪽의 영역별 문제 목록."""
-        rows = []
-        for r in p["regions"]:
-            bits = [status_text(r["status"])] if r["status"] else []
-            if r.get("overflow"):
-                bits.append(f"빠진 글자 «{r['overflow'][:60]}{'…' if len(r['overflow']) > 60 else ''}»")
-            if r["errors"]:
-                bits.append("; ".join(r["errors"])[:100])
-            if bits:
-                color = "#B35C00" if self.problems(r["status"]) or r.get("overflow") else "#6E6E73"
-                rows.append(f'<li><b>{_html.escape(r["name"])}</b> — <span style="color:{color}">'
-                            f'{_html.escape(" · ".join(bits))}</span></li>')
+        notes = [(r["name"], self._region_problem_html(r)) for r in p["regions"]]
+        rows = [f"<li><b>{_html.escape(name)}</b> — {note}</li>" for name, note in notes if note]
         head = "<b>이 쪽의 문제</b>"
         body = f"<ul style='margin-left:-20px'>{''.join(rows)}</ul>" if rows else "<p>이 쪽에는 문제가 없습니다.</p>"
         tail = ("<p>왼쪽 ‘이 쪽 영역’에서 영역을 고르면 그 칸의 번역·글꼴·크기·정렬·위치·지우기 방식을 여기서 고칩니다.</p>"
@@ -716,7 +725,6 @@ class ResultViewer(QDialog):
         p = self.current()
         if p is None:
             return
-        self._set_image(p["card_png"])
         self.regions.blockSignals(True)
         self.regions.clear()
         self.regions.addItem("카드 전체")
@@ -745,6 +753,7 @@ class ResultViewer(QDialog):
             self.regions.addItem(it)
         self.regions.setCurrentRow(0)
         self.regions.blockSignals(False)
+        self._set_image(p["card_png"])  # ‘카드 전체’를 고른 뒤에: 먼저 그리면 앞 카드에서 보던 영역의 배치(위아래)를 따른다
         fit_list_rows(self.regions, 2, 8)
         self._show_state(p)
         self.region_head.setText("카드 전체")
@@ -759,6 +768,9 @@ class ResultViewer(QDialog):
         p, name, fd = self.current(), self._region_name(), self.file_dir()
         ei = (getattr(self, "_erase_info", {}) or {}).get(name) if name else None
         self._edit = None
+        note = self._region_problem_html(p["regions"][self.regions.currentRow() - 1]) if name else ""
+        self.region_note.setText(f"<b>이 영역의 문제</b> — {note}" if "#B35C00" in note else f"<b>알림</b> — {note}" if note else "")
+        self.region_note.setVisible(bool(note))
         info = None
         if p and name and fd:
             try:

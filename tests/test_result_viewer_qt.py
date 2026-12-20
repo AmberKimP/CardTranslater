@@ -363,6 +363,51 @@ def test_result_viewer_compare_layout_defaults_and_toggle(qapp, tmp_path):
     v.close()
 
 
+def test_other_card_goes_back_to_side_by_side_after_viewing_a_region(qapp, tmp_path, monkeypatch):
+    """영역(위아래)을 보다가 다른 카드를 고르면 ‘카드 전체’가 좌우로 보인다."""
+    from app.qt.results import ResultViewer
+
+    _info, fd, _cards = _r9a_project(tmp_path, monkeypatch)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.resize(1400, 900)
+    v.show()
+    v.regions.setCurrentRow(1)
+    assert v.layout_btn.text() == "좌우로 보기"
+    v.pages.setCurrentRow(1)
+    pm = v.image.pixmap()
+    assert v.regions.currentRow() == 0 and v.layout_btn.text() == "위아래로 보기" and pm.width() > pm.height()
+    v._edit = None
+    v.close()
+
+
+def test_selected_region_shows_its_own_problem(qapp, tmp_path, monkeypatch):
+    """문제가 있는 영역을 고르면 오른쪽 칸에도 그 문제가 보이고, 문제가 없는 카드로 옮기면 사라진다."""
+    from app.qt.results import ResultViewer
+
+    _info, fd, _cards = _r9a_project(tmp_path, monkeypatch)
+    real = service.result_pages
+
+    def pages(d):
+        out = real(d)
+        for p in out:
+            for r in p["regions"]:
+                r.update(status=["넘침"] if p["page"] == 1 else [], overflow="빠진<글>" if p["page"] == 1 else "", errors=[])
+        return out
+
+    monkeypatch.setattr(service, "result_pages", pages)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.show()
+    assert v.region_note.isHidden()  # 카드 전체: 쪽의 문제 목록이 대신 보인다
+    v.regions.setCurrentRow(1)
+    assert v.region_note.isVisible() and "이 영역의 문제" in v.region_note.text()
+    assert "넘침" in v.region_note.text() and "빠진&lt;글&gt;" in v.region_note.text()
+    v.pages.setCurrentRow(1)
+    v.regions.setCurrentRow(1)
+    assert v.region_note.isHidden()
+    v._edit = None
+    v.close()
+
+
 def test_edit_left_behind_by_a_changed_source_can_be_put_back(qapp, tmp_path, monkeypatch):
     """고친 뒤 원문·번역이 바뀐 칸: 저절로 쓰지 않고, 알린 뒤 단추로 다시 넣게 한다."""
     from app import card_edits

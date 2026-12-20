@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +25,7 @@ from app.typeset_frames import frames_on_line, split_at_frames
 from app.typeset_segments import (JUSTIFIED_FULL, LEAD_ICON, PIN_GAP, PIN_INDENT, _SENTENCE_END, block_center_shift,
                                   erased_clusters, kept_lead_icon, segment_layout, sentence_blocks, split_segments,
                                   text_left_edge, with_edge_icons)
+from app.typeset_source import free_bottom, source_icon_heights
 
 
 STATUS_MISSING_LINE = "읽지 못한 줄 있음 (지운 줄이 원문보다 많음)"
@@ -813,6 +814,155 @@ def _fit_slot_sizes(ctx: _LayoutCtx, slots: list[dict]) -> None:
         st.fixed_size_pt = None
 
 
+FLOW_STEP = 0.03  # 아래 빈 자리에도 원래 크기로 안 들어가면 이만큼씩 줄여 본다 (줄 자리에 맞춘 크기보다 클 때까지)
+
+
+def _flow_section(ctx: _LayoutCtx, slots: list[dict], breaks: set[int], size: float, pitch: float,
+                  bottom: float) -> list[dict] | None:
+    """한 묶음의 줄들을 글자 크기 size로: 폭을 넘는 줄은 이어지는 다음 줄과 이어 다시 나누고, 줄이 늘면 아래 줄을 그만큼
+    내린다. 마지막 줄이 bottom을 넘거나 옮길 수 없는 줄(pinned)을 옮겨야 하면 None.
+    breaks: 앞줄과 잇지 않는 줄 번호 (문장·문단이 새로 시작하는 줄)."""
+
+    def lay(k: int, n: int):
+        """k번째부터 n줄을 이은 글: (줄 자리, 그 크기로 나눈 결과)."""
+        group = slots[k:k + n]
+        s = dict(group[0])
+        bold = sum(bool(g["st"].bold) for g in group) * 2 > n
+        s["st"] = replace(s["st"], bold=bold, fixed_size_pt=size, line_pitch_pt=pitch, baseline_text="한")
+        s["ko"] = " ".join(g["ko"] for g in group)
+        ln = s["ln"]
+        cy = ln.get("cy_pt") if ln.get("cy_pt") is not None else sum(ln["bbox_pt"][1::2]) / 2
+        s["top"] = cy - size / s["start"] * ln["glyph_h_pt"] / 2
+        x0, x1 = min(g["r"].x0 for g in group), max(g["r"].x1 for g in group)
+        s["r"] = pymupdf.Rect(x0 if s["st"].align != "left" else s["r"].x0, s["top"], x1, s["top"] + (2 * n + 4) * pitch)
+        d = typeset_region(ctx.page, s["r"], s["ko"], s["st"], top_anchor=s["top"], draw=False)
+        s.update(size=size, dry=d, n=len(d.lines))
+        return s
+
+    out: list[dict] = []
+    i, cursor = 0, None
+    while i < len(slots):
+        best, used = None, 1
+        n = 1
+        while i + n <= len(slots) and (n == 1 or (i + n - 1 not in breaks and not slots[i + n - 1]["pinned"])):
+            s = lay(i, n)
+            if s["dry"].overflow_text or not s["dry"].size:
+                return None
+            if best is None or s["n"] - n < best["n"] - used:
+                best, used = s, n
+            if s["n"] <= n:
+                break
+            n += 1
+        if best is None:
+            return None
+        if cursor is not None and best["top"] < cursor - 0.02 * pitch:
+            if best["pinned"]:
+                return None
+            best["r"] = best["r"] + (0, cursor - best["top"], 0, cursor - best["top"])
+            best["top"] = cursor
+            best["dry"] = typeset_region(ctx.page, best["r"], best["ko"], best["st"], top_anchor=cursor, draw=False)
+        cursor = best["top"] + best["n"] * pitch
+        out.append(best)
+        i += used
+    for s in out:  # 크기는 "size"로 그린다 (_draw_slots가 원래 시작 크기와 견줘 ‘글자 축소’를 적게 고정 크기는 푼다)
+        s["st"].fixed_size_pt = None
+    last = out[-1]
+    return out if last["dry"].line_boxes[-1][3] <= bottom + 1e-6 else None
+
+
+def _wrap_to_keep_size(ctx: _LayoutCtx, sec: dict, ko: str, r: pymupdf.Rect, st, top: float, others: list,
+                       notes: list[str]):
+    """영문 원문 칸의 묶음 전체 배치(_paragraph): 번역 줄바꿈을 지키려고 글자를 줄여야 하면, 긴 줄을 칸 폭에서 한 번 더 나눠
+    원래 크기에 가깝게 넣을 (자리, 서식). 나눠도 커지지 않으면 받은 그대로."""
+    d = typeset_region(ctx.page, r, ko, st, top_anchor=top, draw=False)
+    start = st.start_size()
+    if d.size and d.size >= start - 1e-6 and not d.overflow_text:
+        return r, st
+    low = max(ln["bbox_pt"][3] for ln in sec["lines"])
+    r2 = pymupdf.Rect(r.x0, r.y0, r.x1, max(low, free_bottom(ctx.page, r.x0, r.x1, low + 0.5, r.y1, others)))
+    st2 = replace(st, respect_manual=False)
+    d2 = typeset_region(ctx.page, r2, ko, st2, top_anchor=top, draw=False)
+    if d2.overflow_text or not d2.size or (d.size and not d.overflow_text and d2.size <= d.size * 1.02):
+        return r, st
+    notes.append("글자를 줄이지 않게 긴 줄을 나눠 아래 빈 자리까지 넣음")
+    return r2, st2
+
+
+def source_continues(prev: dict, nxt: dict, right: float) -> bool:
+    """원문 줄 prev가 문장 중간에서 nxt로 넘어간 줄인가 (자리가 모자라 바뀐 줄). 마침표 없는 목록의 항목들처럼 일부러 바꾼
+    줄이면 아니다. 문장 끝이 아니고, 다음 줄 첫 낱말이 글 칸 오른쪽 끝(right)까지 남은 자리에 들어가지 않았어야 한다."""
+    # 아이콘은 글자 두 칸으로 친다 (‘]]’를 닫는 괄호로 보아 문장 끝으로 잘못 알지 않게도)
+    a, b = (re.sub(r"\[\[[^\]]*\]\]", "□□", strip_tags(ln.get("_src") or "")).strip() for ln in (prev, nxt))
+    if not a or not b or _ends_sentence(a) or a.endswith(":"):
+        return False
+    n, word = len(a), b.split()[0]
+    x0, x1 = prev["bbox_pt"][0], prev["bbox_pt"][2]
+    if word[:1].isupper() and x1 >= right - 1e-6:
+        return False  # 대문자로 시작하는 줄 앞의 가장 긴 줄: 글 칸 폭을 알려 줄 더 긴 줄이 없어 목록 항목과 가를 수 없다
+    return x1 + (x1 - x0) / n * (len(word) + 1) >= right - 0.5 * prev["glyph_h_pt"]
+
+
+def _flow_starts(text: str, ko_lines: list[str]) -> set[int]:
+    """다시 나눌 때 앞줄과 잇지 않을 번역 줄 (ko_lines 번호): 빈 줄 다음 줄, 아이콘만 있는 줄과 그 다음 줄."""
+    out, i, blank = set(), 0, False
+    for t in text.split("\n"):
+        if not t.strip():
+            blank = True
+            continue
+        if blank:
+            out.add(i)
+        blank = False
+        i += 1
+    for j, t in enumerate(ko_lines):
+        if is_icon_line(strip_tags(t)):
+            out |= {j, j + 1}
+    return out
+
+
+def _flow_down(ctx: _LayoutCtx, secs: list[dict], slots: list[dict], order: list[dict], para_lines: set,
+               others: list) -> list[str]:
+    """영문 원문 칸: 한 줄 자리에 넣으려고 글자를 줄여야 하는 묶음은, 원문 글 아래의 빈 자리까지 써서 원래 크기로 줄을 다시
+    나눠 본다. 들어가면 slots·order의 그 묶음 줄을 바꾸고 알림 글을 돌려준다. 안 들어가면 줄 자리에 맞춘 그대로.
+    para_lines: 사람이 정한 문단이 시작하는 원문 줄 id."""
+    notes = []
+    for sec in secs:
+        ids = {id(ln) for ln in sec["lines"]}
+        mine = [s for s in slots if id(s["ln"]) in ids]
+        if (not mine or len(mine) != len(sec["lines"]) or any(s.get("mode") for s in mine)
+                or len({s["ln"]["_g"] for s in mine}) > 1 or not all(s["size"] for s in mine)):
+            continue
+        for s in mine:
+            s["start"] = s["st"].start_size()
+        start, now = min(s["start"] for s in mine), min(s["size"] for s in mine)
+        if now >= start - 1e-6:
+            continue
+        cys = [s["ln"].get("cy_pt") or sum(s["ln"]["bbox_pt"][1::2]) / 2 for s in mine]
+        gh = float(np.median([s["ln"]["glyph_h_pt"] for s in mine]))
+        steps = [b - a for a, b in zip(cys, cys[1:]) if 0 < b - a <= 2.5 * gh]
+        pitch = float(np.median(steps)) if steps else 1.5 * gh
+        low = max(ln["bbox_pt"][3] for ln in sec["lines"])
+        y_max = sec["y1"] - (0.3 * gh if sec["y1"] < ctx.rect.y1 else 0.1 * gh)
+        # (줄 자리의 실제 폭으로 본다: 가운데 정렬 줄은 원문 글보다 넓은 자리를 쓴다)
+        bottom = free_bottom(ctx.page, min(s["r"].x0 for s in mine), max(s["r"].x1 for s in mine), low + 0.5, y_max, others)
+        breaks = {k for k in range(1, len(mine))
+                  if id(mine[k]["ln"]) in para_lines or _ends_sentence(mine[k - 1]["ko"])
+                  or not source_continues(mine[k - 1]["ln"], mine[k]["ln"], ctx.right)}
+        k = 0
+        while start * (1 - k * FLOW_STEP) > now * 1.02:
+            got = _flow_section(ctx, mine, breaks, start * (1 - k * FLOW_STEP), pitch, bottom)
+            if got:
+                at = [j for j, s in enumerate(slots) if any(s is m for m in mine)][0]
+                at_o = [j for j, s in enumerate(order) if any(s is m for m in mine)][0]
+                slots[:] = [s for s in slots if not any(s is m for m in mine)]
+                order[:] = [s for s in order if not any(s is m for m in mine)]
+                slots[at:at] = got
+                order[at_o:at_o] = got
+                notes.append("글자를 줄이지 않게 줄을 다시 나눠 아래 빈 자리까지 넣음")
+                break
+            k += 1
+    return notes
+
+
 def _center_left_block(ctx: _LayoutCtx, slots: list[dict], paras: list[dict], has_keep: bool) -> None:
     """2차: 왼쪽 정렬 줄이 원문보다 짧으면 글 덩어리(영역의 왼쪽 정렬 줄 전부)를 원문 글 칸 가운데 쪽으로 같은 만큼 옮긴다.
     원문(일본어 등)은 글자가 넓어 줄이 칸을 꽉 채우는데 한글은 짧아져, 원문 줄 시작점에 맞추면 글이 왼쪽으로 쏠려 보인다.
@@ -915,14 +1065,20 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
     # 문단이 시작하는 번역 줄 (ko_lines 번호): 사람이 정한 문단 나눔이 있을 때만
     para_starts: set[int] | None = None if para_breaks is None else {int(i) for i in para_breaks}
     icon_lines_out = False  # 아이콘 줄을 뺐으면 그 앞뒤 줄은 이어진 문장이 아니다 (두 줄 합치기 안 함)
+    # 줄을 다시 나눌 때 앞줄과 잇지 않을 줄: 빈 줄·정해진 문단 나눔 (문단마다 다른 글꼴을 쓰지 않는 칸도)
+    flow_starts = _flow_starts(text or "", ko_lines) | (para_starts or set()) | set(layout.get("ko_breaks") or [])
     dropped = _drop_icon_lines(ko_lines, lines_all, para_starts, source_text)
     if dropped is not None:
+        flow_starts = _drop_icon_lines(ko_lines, lines_all, flow_starts, source_text)[2]
         icon_lines_out = True
         ko_lines, lines_all, para_starts = dropped
         if not lines_all:
             return None
         layout = {**layout, "lines": lines_all}
     icon_fit = layout_icon_scales(layout, text, style_d.get("icon_scales"))
+    heights = source_icon_heights(layout, float(style_d.get("size_scale") or 1.0))
+    if heights:  # 글자를 줄여도 아이콘은 원본에서 잰 크기로
+        style_d = {**style_d, "icon_heights": heights}
     region_accents = _region_accents(lines_all)
     lines_all = _group_style_lines(lines_all, layout_sections(layout, rect))
     layout = {**layout, "lines": lines_all}
@@ -973,9 +1129,17 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
             order.extend(slots[n0:])
         else:  # 줄 수가 다르면 묶음 안에서 줄바꿈
             r, st, top = _paragraph(ctx, src, sec)
+            if layout.get("source_sized") and pivot is None and not has_keep:
+                r, st = _wrap_to_keep_size(ctx, sec, "\n".join(kos), r, st, top, layout.get("others_pt") or [], seg_note)
             paras.append({"mode": "paragraph", "r": r, "ko": "\n".join(kos), "st": st, "top": top})
             order.append(paras[-1])
     _fit_slot_sizes(ctx, slots)
+    if layout.get("source_sized") and pivot is None and not has_keep:
+        marks, at = set(), 0
+        for sec, kos in zip(secs, parts):  # 번역 줄 수가 원문과 다른 묶음은 줄 자리가 없어 _flow_down이 다루지 않는다
+            marks |= {id(ln) for j, ln in enumerate(sec["lines"]) if at + j in flow_starts}
+            at += len(kos)
+        seg_note += _flow_down(ctx, secs, slots, order, marks, layout.get("others_pt") or [])
     _center_left_block(ctx, slots, paras, has_keep)
     for it in order:
         if it.get("mode") in ("paragraph", "joined"):
