@@ -48,6 +48,19 @@
 새 AI 요청은 부르는 쪽에서 `eventlog.labelled(함수, purpose=…, page=…, cells=…)`로 용도를 붙인다.
 필드 이름이 `key`·`auth`·`sig`이거나 `token_count` 같은 모양이면 값이 `(가림)`이 된다.
 
+## 테스트: 수정할 때는 묶음, 빌드할 때는 전체
+
+```bash
+.venv/Scripts/python scripts/run_tests.py            # 일반 수정: 커밋하지 않은 변경에 맞는 묶음만
+.venv/Scripts/python scripts/run_tests.py icons      # 묶음을 골라서 (--list: 돌리지 않고 보기)
+.venv/Scripts/python scripts/run_tests.py --all      # 전체 (네 묶음 동시에)
+```
+
+- 일반 수정과 커밋은 묶음만 통과하면 된다. 공용 파일(`workspace.py`·`conftest.py` 등)이나 표에 없는 앱 파일이 바뀌면
+  도구가 스스로 전체를 돌린다.
+- 설치 파일을 만들 때는 늘 전체: `packaging/release.py`가 빌드 전에 돌린다. `packaging/build.py`만 따로 쓸 때는 먼저 `--all`.
+- 새 테스트 파일은 `scripts/run_tests.py`의 `GROUPS`에, 새 앱 모듈은 `RULES`에 넣는다.
+
 ## GitHub 마일스톤·이슈 (진행 상황)
 
 새 기능이나 여러 단계로 나뉘는 작업에만 쓴다 (작은 수정·질문·문서 손질은 만들지 않는다). 아래 일은 사용자가 미리 허락했으므로

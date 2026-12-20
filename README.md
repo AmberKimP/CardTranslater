@@ -68,7 +68,7 @@ python -m venv .venv
 .venv/Scripts/python -m app.cli export-excel --project projects/sample
 # 8단계 한글 넣기 -> projects/sample/translated/ (지우기 없이 엑셀 번역만 다시 넣음. 고칠 때마다 반복)
 .venv/Scripts/python -m app.cli compose --project projects/sample --excel projects/sample/번역_검수.xlsx
-.venv/Scripts/python -m pytest -q
+.venv/Scripts/python scripts/run_tests.py          # 바뀐 코드에 맞는 테스트만 (--all: 전체)
 # 실제 카드 회귀 비교: projects/·데이터 폴더의 프로젝트와 scripts/regress_cases.json의 시트로 시트 자르기·지우기·한글 넣기를
 # 다시 해 기준(test_runs/regress/baseline)과 비교 -> test_runs/regress/runs/<시각>/report.html (프로젝트는 읽기만, Claude 안 부름)
 .venv/Scripts/python scripts/regress.py save      # 지금 결과를 기준으로 (의도한 변화를 받아들일 때도)

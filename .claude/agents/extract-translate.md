@@ -55,7 +55,7 @@ model: opus
 - Windows(Git Bash/PowerShell). `.venv/Scripts/python`을 쓴다. 경로는 `pathlib`로 다루고 한글 파일명을 깨뜨리지 않는다. 콘솔 출력이 깨지면 `PYTHONIOENCODING=utf-8`.
 - 프롬프트를 바꿀 때는 규칙 한 줄마다 그 규칙이 막는 실제 실패 사례(카드·영역)를 보고에 적는다. 막연한 규칙을 늘리지 않는다.
 - 순수 함수(용어 찾기, 불일치 검사, 캐시 만료, 응답 파싱, 한도 메시지 해석)는 pytest로 테스트한다. 엔진 동작은 가짜 runner로 응답·오류를 흉내 내 테스트한다.
-- 바꾼 뒤 `.venv/Scripts/python -m pytest -q` 전체를 돌리고 결과를 그대로 적는다.
+- 바꾼 뒤 `.venv/Scripts/python scripts/run_tests.py`(바뀐 코드에 맞는 묶음)를 돌리고 결과를 그대로 적는다.
 - 엔진 코드에는 화면 라이브러리 import와 print를 넣지 않는다. 진행은 `progress` 콜백, 취소는 `cancel` 토큰으로 한다.
 
 ## 보고 형식

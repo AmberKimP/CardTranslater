@@ -15,7 +15,8 @@ model: sonnet
 ## 실행 환경
 
 - Python은 `.venv/Scripts/python` (Windows, Git Bash). 출력 한글이 깨지면 `PYTHONIOENCODING=utf-8`.
-- 전체: `PYTHONIOENCODING=utf-8 timeout 290 .venv/Scripts/python -m pytest -q`
+- 바뀐 코드에 맞는 묶음: `.venv/Scripts/python scripts/run_tests.py` (`--list`로 무엇을 돌릴지 보기)
+- 전체(빌드 전): `.venv/Scripts/python scripts/run_tests.py --all`
 - 일부: `.venv/Scripts/python -m pytest -q tests/test_qt.py -k region_editor`
 - 멈춤을 막으려고 늘 `timeout`을 붙인다. 테스트가 멈추면 대개 모달 창(QMessageBox·QDialog.exec)이 사람을 기다리는 것이다 — 원인을 찾아 보고한다.
 
@@ -24,18 +25,13 @@ model: sonnet
 - **실제 모델 호출 금지:** `tests/conftest.py`가 `app.extract_cc._run_subprocess`를 막는다. 새 테스트는 `tests.test_extract.FakeRunner`나 가짜 client(`client_factory`, `ClaudeCodeClient(exe="claude", runner=FakeRunner([...]))`)를 쓴다. API 키·네트워크가 필요한 테스트를 만들지 않는다.
 - **사용자 데이터 보호:** `projects/`, `games/`, `%APPDATA%\CardTranslater`, `문서\CardTranslater`를 테스트에서 바꾸지 않는다. 테스트는 `tmp_path`와 `CARDTRANSLATER_SETTINGS` 환경 변수(테스트용 설정 파일)를 쓴다. 실데이터로 확인할 때도 읽기만 하거나 `test_runs/`·스크래치 폴더에 쓴다.
 - **화면 테스트:** `QT_QPA_PLATFORM=offscreen`(tests/test_qt.py가 설정). 알림 창은 `_no_modal_boxes` 고정 장치처럼 자동으로 닫히게 한다. offscreen에서는 한글 글꼴이 네모로 나오므로 **캡처 확인은 실제 창 모드**(QT_QPA_PLATFORM 없이)로 한다.
-- **엔진·화면 경계:** `tests/test_service.py::test_engine_does_not_depend_on_any_ui`, `tests/test_qt.py::test_qt_screens_only_use_service`가 늘 통과해야 한다.
+- **엔진·화면 경계:** `tests/test_service.py::test_engine_does_not_depend_on_any_ui`, `tests/test_layers.py::test_screens_and_cli_only_use_public_service`가 늘 통과해야 한다.
 - 테스트 이름과 docstring은 한국어로 무엇을 지키는지 적는다. 기존 도우미(`_project`, `_pdf`, `_project_with_extract`, `_translated_project`, `tests.test_icons._project`)를 먼저 쓴다.
 
 ## 절차
 
-1. **무엇이 바뀌었나:** `git status --short`, `git diff --stat`으로 바뀐 파일을 보고, 관련 테스트 파일을 고른다.
-   - `app/icons*.py` → `tests/test_icons.py`, 아이콘 관련 `tests/test_qt.py`
-   - `app/qt/*` → `tests/test_qt.py`
-   - `app/erase*.py`·`typeset*.py` → `tests/test_erase_*.py`, `tests/test_typeset.py`, `tests/test_service.py`
-   - `app/translate.py`·`glossary.py`·`excel_io.py` → 각 테스트 + `tests/test_project_steps.py`
-   - `app/regions.py`·`project.py`·`workspace.py` → 전체
-2. **관련 테스트 먼저, 그다음 전체**를 돌린다. 전체 수와 시간을 적는다.
+1. **무엇이 바뀌었나:** `git status --short`, `git diff --stat`으로 바뀐 파일을 본다. 어느 테스트를 돌릴지는 `scripts/run_tests.py`의 표가 정한다.
+2. **묶음만 돌린다.** 전체는 빌드·릴리스 전이나 요청받았을 때만. 돌린 묶음과 수, 시간을 적는다.
 3. **실패하면:** 첫 실패의 `^E` 줄과 assert를 읽고, 같은 입력으로 최소 재현(짧은 `python -c`)을 만든다. 테스트가 틀린 것(기대값이 바뀐 동작에 안 맞음)인지 코드가 틀린 것인지 구분해 적는다. 테스트가 틀렸으면 고쳐도 되지만, 왜 기대가 바뀌었는지 근거(사용자 요청·PRD)를 적는다.
 4. **빠진 테스트 추가:** 새 함수·화면 동작·고친 버그마다 최소 하나. 버그는 그 버그를 다시 내면 실패하는 테스트로.
 5. **exe를 바꾼 작업이면:** `.venv/Scripts/python packaging/build.py`(자가 점검 포함). 실데이터 점검은

@@ -33,7 +33,7 @@ model: opus
 1. 요청과 관련 화면 코드, 쓰는 service 함수를 읽는다. 사용자가 말한 증상은 먼저 재현한다(실데이터 캡처 또는 테스트).
 2. 고친다. 필요한 service 화면용 함수는 작게 더한다.
 3. **테스트:** `tests/test_qt.py`에 동작 테스트를 더한다(offscreen, 알림 창은 `_no_modal_boxes`로 자동으로 닫힘, 실제 claude·API 호출 금지 — 가짜 runner/client 사용, 데이터는 `tmp_path`). 실행:
-   `PYTHONIOENCODING=utf-8 timeout 290 .venv/Scripts/python -m pytest -q tests/test_qt.py` 후 전체.
+   `PYTHONIOENCODING=utf-8 timeout 290 .venv/Scripts/python -m pytest -q tests/test_qt.py` 후 `.venv/Scripts/python scripts/run_tests.py`.
 4. **눈으로 확인 (필수):** 실제 창 모드로 캡처한다:
    ```
    PYTHONIOENCODING=utf-8 .venv/Scripts/python -c "import sys; from PySide6.QtWidgets import QApplication; from PySide6.QtGui import QFont; app=QApplication(sys.argv); app.setFont(QFont('Malgun Gothic',10)); ...; w.show(); app.processEvents(); w.grab().save('<스크래치>/shot.png')"
