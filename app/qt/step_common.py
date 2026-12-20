@@ -250,6 +250,7 @@ class FitImage(QLabel):
 
     def __init__(self, min_height: int = 160):
         super().__init__()
+        self.setProperty("ui_code_image", True)  # ui_codes.IMAGE
         self._pm = QPixmap()
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(120, min_height)

@@ -633,6 +633,22 @@ def test_confirm_buttons_rename_when_no_other_problem(qapp, tmp_path):
     v.close()
 
 
+@pytest.mark.parametrize("size", [(1400, 880), (1024, 720)])
+def test_magnifier_sits_right_of_picture_and_source_starts_at_top(qapp, tmp_path, size):
+    """2B: 고른 아이콘 확대 칸은 영역 그림 오른쪽, 원문 칸은 오른쪽 맨 위(영역 머리와 같은 높이)부터."""
+    v = _viewer_of(qapp, tmp_path, f"magpos{size[0]}")
+    v.resize(*size)
+    v.show()
+    QTest.qWait(30)
+    assert (v.width(), v.height()) == size  # 작은 화면(1366×768, 125%)에도 들어간다
+    view, mag, where, src = (_rect(w, v) for w in (v.view, v.mag, v.mag_where, v.source_panel))
+    frame = _rect(v.view_frame, v)
+    assert view.right() < mag.left() and frame.contains(mag) and where.top() > mag.bottom() and frame.contains(where)
+    assert src.left() > frame.right() and src.top() < frame.top()
+    assert "1번 줄" in v.mag_where.text()
+    v.close()
+
+
 def test_magnifier_shows_current_icon_and_follows_new_box(qapp, tmp_path):
     info, fd, files, v = _viewer(qapp, tmp_path, name="mag")
     v.show()

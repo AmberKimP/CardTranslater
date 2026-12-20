@@ -134,6 +134,7 @@ class CardMap(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setProperty("ui_code_image", True)  # ui_codes.IMAGE
         self._pm = QPixmap()
         self._rects: dict[str, tuple] = {}
         self._colors: dict[str, str] = {}

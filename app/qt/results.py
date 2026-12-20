@@ -204,6 +204,7 @@ class ResultViewer(QDialog):
         self.regions = QListWidget()
         self.regions.currentRowChanged.connect(lambda _r: self._show_region())
         self.image = QLabel()
+        self.image.setProperty(ui_codes.IMAGE, True)
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # 비교 그림을 좌우·위아래로 바꿔 보기. 기본: 카드 전체는 좌우, 영역은 위아래 (바꾸면 이 창에서 그 종류에 계속)
         self._stacked = {"card": False, "region": True}
@@ -1775,6 +1776,7 @@ class _FitImage(QLabel):
 
     def __init__(self):
         super().__init__()
+        self.setProperty("ui_code_image", True)  # ui_codes.IMAGE
         self._pix: QPixmap | None = None
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setMinimumSize(200, 200)

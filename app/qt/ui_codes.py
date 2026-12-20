@@ -8,6 +8,8 @@
 - 입력칸·목록 코드: 디버깅 모드에서는 글자 칸·목록·고르기 상자 왼쪽 위에도 노란 딱지로 ``창 번호-종류순번``을 붙인다
   (예: ``9A-E01``). 종류는 E = 글자·숫자 입력칸, C = 고르기 상자(콤보), L = 목록·표·나무. 순번은 종류마다 따로 센다
   (버튼 번호와 섞이지 않게). 딱지를 누르면 코드를 복사한다.
+- 그림·칸 코드: 같은 딱지를 그림(I = 카드·영역 그림, 미리 보기)과 칸(P = 테두리로 묶은 칸, 제목 오른쪽에)에도 붙인다
+  (예: ``2B-I01``, ``2B-P01``). 그림은 위젯에 속성 IMAGE를 켠 것과 QGraphicsView이다.
 
 - 버튼 클릭 기록: 같은 필터가 누른 버튼을 로그에 ``[UI]`` 한 줄로, 창을 열고 닫은 것과 함께 이벤트 로그에 남긴다 (ui_log).
 
@@ -15,11 +17,11 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QAbstractSpinBox, QApplication, QComboBox, QLabel, QLineEdit, QMessageBox,
-    QPlainTextEdit, QTextEdit, QToolTip, QWidget,
+    QAbstractButton, QAbstractItemView, QAbstractSpinBox, QApplication, QComboBox, QFrame, QGraphicsView, QGroupBox,
+    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QScrollArea, QTextEdit, QToolTip, QWidget,
 )
 
 # 클래스 이름 -> (번호, 이름). 문서 표(DESIGN.md ‘창 번호’)와 같게 유지한다.
@@ -105,12 +107,23 @@ FIELD_KINDS: tuple[tuple[str, tuple[type, ...]], ...] = (
     ("E", (QLineEdit, QPlainTextEdit, QTextEdit, QAbstractSpinBox)),
     ("L", (QAbstractItemView,)),
 )
+IMAGE = "ui_code_image"  # 이 속성이 참인 위젯은 그림(I): 그림이 아직 없어도 번호가 바뀌지 않게 화면이 정해 둔다
 BADGE = "_ui_code_badge"  # 딱지 QLabel의 objectName
 
 
+def _part_kind(w: QWidget) -> str | None:
+    """그림이면 I, 테두리로 묶은 칸이면 P. 칸은 묶음 상자와 이름(objectName)을 붙인 틀·스크롤 칸 (모양을 정하려고 붙인 이름)."""
+    if w.property(IMAGE) or isinstance(w, QGraphicsView):
+        return "I"
+    if isinstance(w, QGroupBox):
+        return "P"
+    named = bool(w.objectName()) and not w.objectName().startswith("qt_")
+    return "P" if named and (type(w) is QFrame or isinstance(w, QScrollArea)) else None
+
+
 def field_kind(w: QWidget) -> str | None:
-    """입력칸·목록이면 종류 글자 (E·C·L). 다른 입력칸 속 부품(숫자 칸·콤보 안의 글자 칸 등)은 None."""
-    kind = next((k for k, classes in FIELD_KINDS if isinstance(w, classes)), None)
+    """입력칸·목록·그림·칸이면 종류 글자 (E·C·L·I·P). 다른 입력칸 속 부품(숫자 칸·콤보 안의 글자 칸 등)은 None."""
+    kind = next((k for k, classes in FIELD_KINDS if isinstance(w, classes)), None) or _part_kind(w)
     if kind is None or w.objectName() == BADGE:
         return None
     p = w.parentWidget()
@@ -122,7 +135,7 @@ def field_kind(w: QWidget) -> str | None:
 
 
 def field_code(w: QWidget) -> str | None:
-    """입력칸·목록 코드 ``창 번호-종류순번`` (예 9A-E01). 번호 있는 화면 밖이거나 입력칸이 아니면 None.
+    """입력칸·목록·그림·칸 코드 ``창 번호-종류순번`` (예 9A-E01). 번호 있는 화면 밖이거나 그런 위젯이 아니면 None.
     순번은 버튼처럼 위젯 나무 순서 (LATE·LAST 속성이면 뒤에)."""
     kind = field_kind(w)
     own = owner_of(w) if kind else None
@@ -136,6 +149,23 @@ def field_code(w: QWidget) -> str | None:
     return f"{code_of(own)}-{kind}{n:02d}"
 
 
+def _badge_x(w: QWidget) -> int:
+    """딱지의 왼쪽 자리: 제목이 있는 칸은 제목 바로 오른쪽 (제목을 가리지 않게), 나머지는 왼쪽 끝."""
+    x = 1
+    if isinstance(w, QGroupBox):
+        x = 16 + w.fontMetrics().horizontalAdvance(w.title())
+    elif type(w) is QFrame or isinstance(w, QScrollArea):
+        body = w.widget() if isinstance(w, QScrollArea) else w
+        lay = body.layout() if body is not None else None
+        left = lay.contentsMargins().left() if lay is not None else 0
+        while lay is not None and lay.count() and lay.itemAt(0).layout() is not None:  # 제목 줄이 안쪽 배치에 있는 칸
+            lay = lay.itemAt(0).layout()
+        first = lay.itemAt(0).widget() if lay is not None and lay.count() else None
+        if isinstance(first, QLabel) and not first.wordWrap() and not first.property(IMAGE):
+            x = left + first.sizeHint().width() + 6
+    return x
+
+
 def titled(code: str, title: str) -> str:
     return title if title.startswith(f"[{code}]") else f"[{code}] {title}"
 
@@ -147,6 +177,9 @@ class UiCodes(QObject):
         super().__init__(app)
         self.debug = False
         self._busy = False
+        self._later = QTimer(self)  # 디버깅 중 새로 뜬 것: 배치가 끝난 뒤 딱지 자리를 다시 잡는다
+        self._later.setSingleShot(True)
+        self._later.timeout.connect(self._place_all)
         from app.qt.ui_log import UiLog
 
         self.clicks = UiLog(self)  # 버튼 클릭 기록 ([UI] 줄)
@@ -197,6 +230,7 @@ class UiCodes(QObject):
                 self._label(b) if self.debug else self._unlabel(b)
             for w in [top] + top.findChildren(QWidget):
                 self._badge(w) if self.debug else self._unbadge(w)
+        self._place_all()
         QToolTip.showText(QCursor.pos(), "디버깅 모드: 버튼·노란 딱지를 누르면 코드를 복사합니다 (Ctrl+D로 끄기)"
                           if self.debug else "디버깅 모드 끔")
 
@@ -219,9 +253,40 @@ class UiCodes(QObject):
         lab.setToolTip(f"{code} (누르면 복사)")
         lab.setCursor(Qt.CursorShape.PointingHandCursor)
         lab.adjustSize()
-        lab.move(1, 1)
+        lab.move(1, 1)  # 칸·그림의 자리는 배치가 끝난 뒤 _place_badges가 정한다
         lab.raise_()
         lab.show()
+
+    def _place_badges(self, win: QWidget) -> None:
+        """보이는 딱지의 자리를 정한다. 입력칸·목록은 늘 왼쪽 위. 칸·그림은 제목이나 다른 딱지를 피해 오른쪽으로 비킨다
+        (바깥 것부터). 숨은 칸은 배치 전이라 자리를 알 수 없다: 뜰 때 다시 부른다 (_later)."""
+        taken, movable = [], []
+        for lab in win.findChildren(QLabel, BADGE):
+            w = lab.parentWidget()
+            if w is None or w.window() is not win or not lab.isVisible():
+                continue
+            if _part_kind(w) and not any(isinstance(w, classes) for _k, classes in FIELD_KINDS):
+                depth, up = 0, w.parentWidget()
+                while up is not None:
+                    depth, up = depth + 1, up.parentWidget()
+                movable.append((depth, lab, w))
+            else:
+                taken.append(QRect(lab.mapTo(win, QPoint(0, 0)), lab.size()))
+        for _depth, lab, w in sorted(movable, key=lambda m: m[0]):
+            x = _badge_x(w)
+            spot = QRect(w.mapTo(win, QPoint(x, 1)), lab.size())
+            for r in sorted(taken, key=QRect.left):  # 왼쪽부터 보므로 한 번만 훑으면 된다
+                if r.intersects(spot):
+                    spot.moveLeft(r.right() + 3)
+            at = w.mapFrom(win, spot.topLeft())
+            lab.move(at if at.x() + lab.width() <= w.width() else QPoint(1, 1))
+            taken.append(QRect(lab.mapTo(win, QPoint(0, 0)), lab.size()))
+
+    def _place_all(self) -> None:
+        if self.debug:
+            for top in QApplication.topLevelWidgets():
+                if top.isVisible():
+                    self._place_badges(top)
 
     def _unbadge(self, w: QWidget):
         lab = self._badge_of(w) if isinstance(w, QWidget) else None
@@ -289,6 +354,7 @@ class UiCodes(QObject):
                     self._label(b)
                 for w in [obj] + obj.findChildren(QWidget):
                     self._badge(w)
+                self._later.start(0)
             return False
         if self.debug and obj.objectName() == BADGE:  # 딱지: 누르면 코드만 복사
             if t in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):

@@ -27,6 +27,7 @@ class CutPreviewDialog(QDialog):
         self._dpi = 300.0
         self.setWindowTitle(f"자를 자리 — {Path(path).name}")
         self.pic = QLabel()
+        self.pic.setProperty("ui_code_image", True)  # ui_codes.IMAGE
         self.pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.note = QLabel()
         self.note.setWordWrap(True)

@@ -264,3 +264,103 @@ def test_field_code_outside_coded_window_is_none(qapp):
     QVBoxLayout(w).addWidget(e)
     assert ui_codes.field_code(e) is None and ui_codes.field_kind(e) == "E"
     w.deleteLater()
+
+
+# ---------------------------------------------------------------- 디버그 모드: 그림(I)·칸(P) 딱지
+def test_debug_mode_badges_images_and_panels_without_overlap(ui):
+    from PySide6.QtCore import QPoint, QRect, Qt
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog, QFrame, QGraphicsView, QGroupBox, QLabel, QLineEdit, QScrollArea, QVBoxLayout, QWidget
+
+    from app.qt import ui_codes
+    from app.qt.work_layout import panel
+
+    class CardViewer(QDialog):  # 2B
+        pass
+
+    d = CardViewer()
+    d.resize(400, 600)
+    lay = QVBoxLayout(d)
+    edit, pic, view = QLineEdit(), QLabel(), QGraphicsView()
+    pic.setProperty(ui_codes.IMAGE, True)  # 그림이 아직 없어도 번호를 갖는다
+    box, plain, text = QGroupBox("묶음"), QFrame(), QLabel("글")
+    QVBoxLayout(box).addWidget(view)
+    scroll = QScrollArea()
+    scroll.setObjectName("cardview")
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(pic)
+    pan = panel("원문", edit)
+    side, body, head = QScrollArea(), QWidget(), QLabel("고치기")  # 제목이 스크롤 칸 안에 있는 칸
+    side.setObjectName("panel")
+    QVBoxLayout(body).addWidget(head)
+    side.setWidget(body)
+    for w in (pan, box, scroll, side, plain, text):
+        lay.addWidget(w)
+    d.show()
+    QTest.qWait(20)
+    ui.toggle()
+
+    def badge(w):
+        return w.findChild(QLabel, ui_codes.BADGE, Qt.FindChildOption.FindDirectChildrenOnly)
+
+    assert [badge(w).text() for w in (pan, box, scroll, view, pic, edit)] == \
+        ["2B-P01", "2B-P02", "2B-P03", "2B-I01", "2B-I02", "2B-E01"]
+    assert badge(plain) is None and badge(text) is None  # 이름 없는 틀·글자는 칸·그림이 아니다
+    rects = [QRect(badge(w).mapTo(d, QPoint(0, 0)), badge(w).size()) for w in (pan, box, scroll, view, pic, edit)]
+    assert not any(a.intersects(b) for i, a in enumerate(rects) for b in rects[i + 1:])
+    title = pan.findChildren(QLabel)[0]
+    assert not QRect(title.mapTo(d, QPoint(0, 0)), title.sizeHint()).intersects(rects[0])  # 제목을 가리지 않는다
+    assert badge(side).text() == "2B-P04"
+    assert not QRect(head.mapTo(d, QPoint(0, 0)), head.sizeHint()).intersects(
+        QRect(badge(side).mapTo(d, QPoint(0, 0)), badge(side).size()))
+    QTest.mouseClick(badge(pan), Qt.MouseButton.LeftButton, pos=QPoint(2, 2))
+    assert QGuiApplication.clipboard().text() == "2B-P01"
+    ui.toggle()
+    QGuiApplication.processEvents()
+    assert all(badge(w) is None for w in (pan, box, scroll, view, pic, edit))
+    d.close()
+
+
+def test_badges_of_widgets_shown_later_are_placed_after_layout(ui):
+    """숨은 폼·다른 쪽(QStackedWidget)의 딱지가 보이는 딱지를 밀지 않고, 나중에 뜨면 그때 제자리를 잡는다."""
+    from PySide6.QtCore import QPoint, QRect, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import (QComboBox, QDialog, QGroupBox, QLabel, QLineEdit, QStackedWidget, QVBoxLayout,
+                                   QWidget)
+
+    from app.qt import ui_codes
+
+    class RegionEditor(QDialog):  # 0F
+        pass
+
+    def badge(w):
+        return w.findChild(QLabel, ui_codes.BADGE, Qt.FindChildOption.FindDirectChildrenOnly)
+
+    d = RegionEditor()
+    d.resize(400, 500)
+    lay, form, stack = QVBoxLayout(d), QWidget(), QStackedWidget()
+    boxes, fields = [QGroupBox("가나다라"), QGroupBox("마바")], [QLineEdit(), QComboBox()]
+    fl = QVBoxLayout(form)
+    for b, f in zip(boxes, fields):
+        QVBoxLayout(b).addWidget(f)
+        fl.addWidget(b)
+    pics = [QLabel(), QLabel()]
+    for p in pics:
+        p.setProperty(ui_codes.IMAGE, True)
+        stack.addWidget(p)
+    lay.addWidget(form)
+    lay.addWidget(stack)
+    form.hide()
+    d.show()
+    QTest.qWait(20)
+    ui.toggle()
+    assert badge(pics[0]).pos() == QPoint(1, 1)  # 숨은 쪽의 딱지에 밀리지 않는다
+    form.show()
+    QTest.qWait(50)
+    assert all(badge(f).pos() == QPoint(1, 1) for f in fields)
+    assert all(badge(b).x() > b.fontMetrics().horizontalAdvance(b.title()) for b in boxes)  # 제목 오른쪽
+    rects = [QRect(badge(w).mapTo(d, QPoint(0, 0)), badge(w).size()) for w in boxes + fields]
+    assert not any(a.intersects(b) for i, a in enumerate(rects) for b in rects[i + 1:])
+    ui.toggle()
+    d.close()

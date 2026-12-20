@@ -69,6 +69,7 @@ class IconPlaceView(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setProperty("ui_code_image", True)  # ui_codes.IMAGE
         self._pm = QPixmap()
         self.marks: list[tuple] = []
         self.box = self.guess = self.new = None

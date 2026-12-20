@@ -72,6 +72,8 @@ class CardThumb(QFrame):
         lay.setContentsMargins(4, 4, 4, 3)
         lay.setSpacing(2)
         self.pic = QLabel()
+        self.pic.setProperty("ui_code_image", True)  # ui_codes.IMAGE
+        self.pic.setProperty("ui_code_late", True)  # ui_codes.LATE: 쪽 수만큼 생기므로 뒤에 센다
         self.pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.pic.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         lay.addWidget(self.pic, 1)

@@ -226,6 +226,7 @@ class FontPlanDialog(QDialog):
         self.orig = QLabel()
         self.sample = QLabel()
         for lb in (self.orig, self.sample):
+            lb.setProperty("ui_code_image", True)  # ui_codes.IMAGE
             lb.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lb.setMinimumSize(200, 100)
             lb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)  # 그림이 창을 넓히지 않게

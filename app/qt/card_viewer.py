@@ -48,6 +48,7 @@ from app.qt.card_fill import (  # noqa: F401 - 색·위젯: 예전처럼 여기�
 )
 
 log = logging.getLogger("cardtranslater.card_viewer")
+VIEW_MIN_W = 180  # 영역 그림 최소 폭 (px): 오른쪽에 확대 칸이 붙어도 창 최소 폭이 늘지 않게
 
 
 # ================================================================ 카드 보기 창
@@ -105,8 +106,8 @@ class CardViewer(CardFillMixin, QDialog):
     # 배치(시안 A): 한 영역을 왼쪽 → 오른쪽, 위 → 아래로 한 번에 처리한다.
     #   머리: 쪽 제목 · 이 카드 진행 · (이 카드 영역 고치기 · 목록으로)
     #   왼쪽(이동): 카드 전체 · 영역 목록 · 이전/다음 영역 · 다음 카드
-    #   가운데(그림): 영역 머리 · 영역 그림(가장 크게, 오른쪽 위 확대·축소) · 색 설명 · 아이콘 띠 · 고른 아이콘 조작 한 줄
-    #   오른쪽(글·확정): 고른 아이콘 확대 · 원문(읽은 결과·이것 쓰기·편집 칸·도구) · 확정 단추
+    #   가운데(그림): 영역 머리 · 영역 그림(가장 크게, 오른쪽 위 확대·축소, 오른쪽에 고른 아이콘 확대) · 색 설명 · 아이콘 띠 · 고른 아이콘 조작 한 줄
+    #   오른쪽(글·확정): 원문(읽은 결과·이것 쓰기·편집 칸·도구) · 확정 단추
     # 버튼 코드(ui_codes)는 창 안 위젯 나무의 순서다: 위치가 바뀌어도 예전 번호가 그대로이게 부모를 정해 둔 순서로 붙인다
     # (_adopt). 새 버튼은 맨 뒤에 붙인다.
     def _build(self) -> None:
@@ -191,8 +192,9 @@ class CardViewer(CardFillMixin, QDialog):
         return head
 
     def _build_view_box(self) -> QFrame:
-        """영역 그림 틀: 오른쪽 위 얇은 줄에 확대·축소, 그 아래 그림. 색 설명(view_hint)·고른 아이콘 확대 칸(mag)도 만든다."""
+        """영역 그림 틀: 오른쪽 위 얇은 줄에 확대·축소, 그 아래 그림과 그 오른쪽에 고른 아이콘 확대 칸(mag). 색 설명(view_hint)도 만든다."""
         self.view = IconPlaceView()
+        self.view.setMinimumWidth(VIEW_MIN_W)
         self.view.drawn.connect(self._drawn)
         self.view.picked.connect(self._pick_icon)
         self.view.zoomed.connect(self._zoomed)
@@ -227,23 +229,43 @@ class CardViewer(CardFillMixin, QDialog):
         view_tools.addWidget(self.zoom_label)
         view_tools.addWidget(self.zoom_in_btn)
         view_tools.addWidget(self.fit_btn)
-        # 고른 아이콘 확대 칸 (고정 크기, 오른쪽 칸 위): 지금 자리, 새 자리를 그리거나 크기를 바꾸면 따라 그린다
+        # 고른 아이콘 확대 칸 (고정 크기, 그림 오른쪽): 지금 자리, 새 자리를 그리거나 크기를 바꾸면 따라 그린다
         self.mag = QLabel()
         self.mag.setFixedSize(MAG_SIZE, MAG_SIZE)
         self.mag.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.mag.setWordWrap(True)
         self.mag.setStyleSheet("background: #FAFAFA; border: 1px solid #E5E5EA; border-radius: 6px; color: #8E8E93;")
         self.mag.setToolTip("고른 아이콘을 크게 봅니다 (파랑 = 지금 자리, 빨강 = 새로 잡는 자리)")
+        self.mag.setProperty(ui_codes.IMAGE, True)
         self.view.box_moved.connect(self._update_mag)
+        # 확대 칸 아래: 원문의 어느 [[…]]인가 (그림과 같은 눈높이에서 견주고, 오른쪽 칸은 원문이 다 쓴다)
+        self.mag_title = QLabel("<b>고른 아이콘</b>")
+        self.mag_where = QLabel()
+        self.mag_where.setFixedWidth(MAG_SIZE)
+        self.mag_where.setWordWrap(True)
+        self.mag_where.setStyleSheet("color: #3A3A3C;")
+        self.mag_where.setFont(source_font(self.mag_where.font(), 1))
+        self.mag_where.setToolTip("고른 아이콘이 원문 몇 번 줄의 어느 [[…]]인가 (■ = 이 아이콘, □ = 같은 줄의 다른 아이콘)")
+        mag_col = QVBoxLayout()
+        mag_col.setSpacing(4)
+        mag_col.addWidget(self.mag_title)
+        mag_col.addWidget(self.mag)
+        mag_col.addWidget(self.mag_where)
+        mag_col.addStretch(1)
+        pic_row = QHBoxLayout()
+        pic_row.setSpacing(8)
+        pic_row.addWidget(self.view, 1)
+        pic_row.addLayout(mag_col)
         frame = QFrame()
         frame.setObjectName("viewframe")
         frame.setStyleSheet("QFrame#viewframe { background: white; border: 1px solid #E5E5EA; border-radius: 10px; }")
         vl = QVBoxLayout(frame)
         vl.setContentsMargins(6, 4, 6, 6)
         vl.setSpacing(2)
-        _adopt(frame, (self.view, self.zoom_out_btn, self.zoom_label, self.zoom_in_btn, self.fit_btn))
+        _adopt(frame, (self.view, self.zoom_out_btn, self.zoom_label, self.zoom_in_btn, self.fit_btn,
+                       self.mag_title, self.mag, self.mag_where))
         vl.addLayout(view_tools)
-        vl.addWidget(self.view, 1)
+        vl.addLayout(pic_row, 1)
         self.view_frame = frame
         return frame
 
@@ -389,7 +411,7 @@ class CardViewer(CardFillMixin, QDialog):
         return cl
 
     def _build_right_panel(self) -> QVBoxLayout:
-        """오른쪽(글·확정): 고른 아이콘 확대 + 어느 [[…]]인지 · 원문 칸 · 큰 확정 단추 · ◀◀ 확정 → 이전 문제 · 단축키 안내.
+        """오른쪽(글·확정): 원문 칸(맨 위부터) · 큰 확정 단추 · ◀◀ 확정 → 이전 문제 · 단축키 안내.
         왼쪽 칸 아래에 이전·다음 영역·다음 카드 단추와 안내도 붙인다."""
         # 왼쪽 칸 아래: ◀ 이전 영역 | 다음 영역 ▶, 다음 카드 ▶▶, 안내
         # 자주 쓰지 않는 이동 단추 5개는 작은 한 줄에: ◀ ▶ (영역) · ◀◀ ▶▶ (문제 카드, 맨 나중에 만들어 가운데에 끼운다) · 카드▶ (다음 카드)
@@ -407,22 +429,6 @@ class CardViewer(CardFillMixin, QDialog):
         nav_hint.setStyleSheet("color: #8E8E93;")
         nav_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._left.addWidget(nav_hint)
-        # 오른쪽 위: 고른 아이콘 확대 + 원문의 어느 [[…]]인가
-        self.mag_title = QLabel("<b>고른 아이콘</b>")
-        self.mag_where = QLabel()
-        self.mag_where.setWordWrap(True)
-        self.mag_where.setStyleSheet("color: #3A3A3C;")
-        self.mag_where.setFont(source_font(self.mag_where.font(), 1))
-        self.mag_where.setToolTip("고른 아이콘이 원문 몇 번 줄의 어느 [[…]]인가 (■ = 이 아이콘, □ = 같은 줄의 다른 아이콘)")
-        mt = QVBoxLayout()
-        mt.setSpacing(4)
-        mt.addWidget(self.mag_title)
-        mt.addWidget(self.mag_where)
-        mt.addStretch(1)
-        mr = QHBoxLayout()
-        mr.setSpacing(10)
-        mr.addWidget(self.mag)
-        mr.addLayout(mt, 1)
         self.source_panel.setMinimumWidth(RIGHT_MIN_W)
         self.source_panel.setMaximumWidth(RIGHT_W)
         make_big_primary(self.confirm_btn)
@@ -435,7 +441,6 @@ class CardViewer(CardFillMixin, QDialog):
         hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         rl = QVBoxLayout()
         rl.setSpacing(6)
-        rl.addLayout(mr)
         rl.addWidget(self.source_panel, 1)
         rl.addWidget(self.confirm_btn)
         prev_sp = self.nav_btns["prev_bad"].sizePolicy()

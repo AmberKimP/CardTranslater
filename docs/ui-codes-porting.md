@@ -9,13 +9,15 @@ CardTranslater의 디버깅 모드는 `app/qt/ui_codes.py` 파일 하나에 다 
 |---|---|---|
 | 창 제목 앞 번호 | 늘 | `[2B] 카드 보기` |
 | 버튼 글자가 코드로 바뀜 | Ctrl+D를 켰을 때 | `0F-43` |
-| 입력칸·고르기 상자·목록 왼쪽 위의 노란 딱지 | Ctrl+D를 켰을 때 | `9A-E01` |
+| 입력칸·고르기 상자·목록·그림·칸 왼쪽 위의 노란 딱지 | Ctrl+D를 켰을 때 | `9A-E01` |
 
-딱지 종류는 세 가지다.
+딱지 종류는 다섯 가지다.
 
 - **E**: 글자·숫자 입력칸 (QLineEdit, QTextEdit, QPlainTextEdit, 스핀박스)
 - **C**: 고르기 상자 (QComboBox)
 - **L**: 목록·표·나무 (QAbstractItemView)
+- **I**: 그림 (QGraphicsView, 또는 속성 `ui_code_image`를 켠 위젯)
+- **P**: 테두리로 묶은 칸 (QGroupBox, objectName이 있는 QFrame·QScrollArea). 제목이 있으면 딱지는 제목 오른쪽에 붙는다
 
 디버깅 모드에서 버튼이나 딱지를 누르면 코드만 클립보드에 복사되고 원래 동작은 실행되지 않는다. 그래서 사용자가
 “9A-E01이 이상해요”처럼 정확히 알려 줄 수 있다. Ctrl+D를 다시 누르면 원래대로 돌아온다.
