@@ -137,6 +137,15 @@ def stack_compare(pm: QPixmap) -> QPixmap:
     return out
 
 
+def bad_pages_text(bad: list[int], total: int, show: int = 4) -> str:
+    """머리의 쪽 요약. 문제 있는 쪽의 번호를 먼저 적고 쪽 수에는 ‘전체’를 붙인다: ‘18쪽 · 문제 있는 쪽 1’은 ‘문제 있음’ 칩
+    옆에서 18쪽에 문제가 있다는 말로 읽혔다."""
+    if not bad:
+        return f"전체 {total}쪽 · 문제 있는 쪽 0"
+    more = f" 외 {len(bad) - show}개" if len(bad) > show else ""
+    return f"문제 있는 쪽: {', '.join(map(str, bad[:show]))}쪽{more} (전체 {total}쪽 중 {len(bad)}개)"
+
+
 class ResultViewer(QDialog):
     """한글 넣기 결과를 쪽마다 원본과 나란히 본다. runs: [(이름, 결과 폴더)]."""
 
@@ -174,7 +183,7 @@ class ResultViewer(QDialog):
         self.run.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.only = QCheckBox("문제 있는 쪽만 보기")
         self.only.setToolTip("넘침·아이콘 오류·글꼴에 없는 글자 등")
-        self.info = QLabel()  # 머리의 진행: ‘9쪽 · 문제 있는 쪽 0’
+        self.info = QLabel()  # 머리의 쪽 요약 (bad_pages_text)
         self.info.setStyleSheet("color: #6E6E73;")
         self.pdf_btn = pdf_btn = QPushButton("PDF 열기")
         pdf_btn.setAutoDefault(False)
@@ -554,8 +563,10 @@ class ResultViewer(QDialog):
         self.import_btn.setVisible(fd is not None and service.can_import_edited(fd))  # 시험 결과는 빼고
         self.edited_btn.setVisible(fd is not None and bool(service.edited_sheet_images(fd)))
         allp = service.result_pages(self.run_dir())
-        n_bad = sum(1 for p in allp if self.problems(p["status"]))
-        self.info.setText(f"{len(allp)}쪽 · 문제 있는 쪽 {n_bad}" + (" — 주황 쪽을 먼저 보세요" if n_bad else ""))
+        bad = [p["page"] for p in allp if self.problems(p["status"])]
+        n_bad = len(bad)
+        self.info.setText(bad_pages_text(bad, len(allp)))
+        self.info.setToolTip("문제 있는 쪽: " + ", ".join(map(str, bad)) if bad else "")
         self.info.setStyleSheet("color: #B35C00; font-weight: 600;" if n_bad else "color: #6E6E73;")
         self.footer.setText(("영역을 고르면 오른쪽에서 그 칸의 번역·글꼴·크기·정렬·지우기 방식을 고치고 저장할 수 있습니다."
                              if self.file_dir() is not None
