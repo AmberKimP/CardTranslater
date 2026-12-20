@@ -405,6 +405,11 @@ def _sync_source_breaks(fd: Path, page: int, region: str, ko: str, breaks: list[
         formats.write_page(f, rec)
 
 
+# ‘원본 | 미리 보기’ 배율: 한글 넣기가 저장하는 영역 비교 그림(typeset_compose, 600dpi)과 같게.
+# 더 작게 그리면 결과 보기는 그림을 키우지 않으므로 미리 보기만 작게 보인다.
+COMPARE_ZOOM = 600 / 72
+
+
 def card_preview(file_dir: Path | str, page: int, region: str, text: str | None, font: str | None,
                  size: float | None = None, align: str | None = None,
                  paragraph_fonts: dict | None = None, offset: tuple[float, float] | None = None,
@@ -438,13 +443,11 @@ def card_preview(file_dir: Path | str, page: int, region: str, text: str | None,
         {int(i): v for i, v in ((((data.get("sentences") or {}).get(str(int(page))) or {}).get(region)) or {}).items()}
     off = tuple(offset) if offset is not None else tuple(card_text_offset(fd, page, region))
     png = font_plan.preview_render(fd, page, region, f, scale, al or None, None, ko, slots=slots, para_fonts=paras,
-                                   offset=off, para_breaks=paragraph_breaks)
+                                   offset=off, para_breaks=paragraph_breaks, zoom=COMPARE_ZOOM if compare else None)
     if not (compare and png):
         return png
-    src = font_plan.preview_source(fd, page, region)
-    if not src or not src.get("original_png"):
-        return png
-    return _side_by_side_png(src["original_png"], png)
+    orig = font_plan.original_png(fd, page, region, COMPARE_ZOOM)
+    return _side_by_side_png(orig, png) if orig else png
 
 
 # 비교 그림(원본 | 결과)의 구분선: 화면이 좌우 그림을 위아래로 다시 붙일 때 쓴다 (app.report와 같은 값)

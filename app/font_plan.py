@@ -989,11 +989,35 @@ def preview_source(file_dir: Path | str, page: int, region: str) -> dict | None:
     return out
 
 
+def original_png(file_dir: Path | str, page: int, region: str, zoom: float) -> bytes | None:
+    """원본 카드의 그 영역을 zoom(px/pt) 배율로 그린 PNG (preview_source의 original_png과 같은 자리·방향). 없으면 None."""
+    import pymupdf
+
+    from app.project import load_project
+
+    fd = Path(file_dir)
+    reg = _region_meta(fd, page, region)
+    if reg is None:
+        return None
+    project = load_project(fd)
+    tmpl = next((r for r in project.template.regions if r.name == region), None)
+    style = (tmpl.style if tmpl is not None else None) or reg.get("style_defaults") or {}
+    mat = pymupdf.Matrix(zoom, zoom)
+    if int(style.get("rotate", 0) or 0) % 360 == 180:
+        mat = mat.prerotate(180)
+    with pymupdf.open(project.source_pdf) as src:
+        sp = src[int(page) - 1]
+        rect = pymupdf.Rect(reg["rect_pt"]) & sp.rect
+        return None if rect.is_empty else sp.get_pixmap(matrix=mat, clip=rect, alpha=False).tobytes("png")
+
+
 def preview_render(file_dir: Path | str, page: int, region: str, font_file: str | None, scale: float = 1.0,
                    align: str | None = None, sentence: int | None = None, text=None, slots: dict | None = None,
                    base_font: str | None = None, para_fonts: dict | None = None,
-                   offset: tuple[float, float] | None = None, para_breaks: list[int] | None = None) -> bytes | None:
+                   offset: tuple[float, float] | None = None, para_breaks: list[int] | None = None,
+                   zoom: float | None = None) -> bytes | None:
     """글꼴 창 미리 보기를 한글 넣기와 똑같이 그린 PNG (지운 카드 사본에 그 칸만 실제로 넣어 본다).
+    zoom: 그릴 배율 px/pt (None이면 글꼴 창 칸에 맞춘 preview_source의 배율).
     원본 미리 보기(preview_source)와 같은 자리·배율. sentence가 있으면 그 문장에만 그 글꼴 (‘문장마다 글꼴’).
     text: 저장하지 않은 고친 번역으로 그려 본다. 번역이 없거나 그리지 못하면 None (화면은 예전처럼 간단히 그린다).
     offset: 결과 보기에서 옮긴 글 위치 (dx, dy) pt. 옮긴 자리까지 보이게 잘라 낸다.
@@ -1066,7 +1090,8 @@ def preview_render(file_dir: Path | str, page: int, region: str, font_file: str 
             if offset and any(abs(v) > 1e-6 for v in offset):  # 옮긴 자리까지 (원래 칸과 옮긴 칸을 함께)
                 rect = rect | (rect + (offset[0], offset[1], offset[0], offset[1]))
             rect = rect & out[0].rect
-            mat = pymupdf.Matrix(src["zoom"], src["zoom"])
+            z = zoom or src["zoom"]
+            mat = pymupdf.Matrix(z, z)
             if int(style.get("rotate", 0) or 0) % 360 == 180:
                 mat = mat.prerotate(180)
             return out[0].get_pixmap(matrix=mat, clip=rect, alpha=False).tobytes("png")
