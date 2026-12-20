@@ -99,6 +99,29 @@ def _no_modal_boxes(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _delete_leftover_windows(monkeypatch):
+    """이 테스트가 만들고 남긴 창을 지운다. 신호에 이은 람다가 창을 붙잡아 저절로 사라지지 않으므로, 전체 테스트에서 창이
+    수백 개 쌓여 앱 테마를 입히는 테스트가 50초씩 걸렸다 (모든 창을 다시 칠한다). 닫기(close)는 저장을 물을 수 있어
+    부르지 않는다. monkeypatch를 받는 것은 가짜로 바꾼 것이 되돌려지기 전에 지우려고."""
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    before = set(widgets.QApplication.topLevelWidgets()) if widgets and widgets.QApplication.instance() else set()
+    yield
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    if widgets is None or widgets.QApplication.instance() is None:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent, QThread
+
+    for w in widgets.QApplication.topLevelWidgets():
+        if w in before or w.parent() is not None:  # 부모가 있는 메뉴·목록 창은 부모와 함께 사라진다
+            continue
+        if any(t.isRunning() for t in w.findChildren(QThread)):  # 도는 스레드를 지우면 프로세스가 죽는다
+            continue
+        w.hide()
+        w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_claude(monkeypatch):
     def refuse(*a, **k):
         raise RuntimeError("테스트에서 실제 claude 명령을 실행하려 했습니다. 가짜 runner를 넣으세요")
