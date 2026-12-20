@@ -103,6 +103,7 @@ def test_close_buttons_bottom_right_in_review_and_region_editor(qapp, tmp_path, 
     ed.show()
     qapp.processEvents()
     r, s = _rect(ed.close_btn, ed), _rect(ed.save_btn, ed)
+    assert abs(s.center().y() - r.center().y()) <= 3 and r.right() > ed.width() - 40  # 같은 줄, 오른쪽 정렬
     assert r.bottom() > ed.height() - 60 and s.right() <= r.left()  # Windows 표준: 저장하고 닫기(주 버튼)가 닫기 바로 왼쪽
     from app.qt import ui_codes
 
@@ -236,17 +237,5 @@ def test_save_and_close_keeps_window_when_save_fails(qapp, tmp_path, monkeypatch
     ed.save_btn.click()
     assert ed.isVisible() and ed.dirty  # 저장하지 못했으면 닫지 않는다
     monkeypatch.undo()
-    ed.dirty = False
-    ed.close()
-
-
-def test_primary_left_of_close_in_0f(qapp, tmp_path):
-    ed = _editor(tmp_path / "ord")
-    ed.resize(1200, 800)
-    ed.show()
-    qapp.processEvents()
-    s, c = _rect(ed.save_btn, ed), _rect(ed.close_btn, ed)
-    assert abs(s.center().y() - c.center().y()) <= 3 and s.right() <= c.left()
-    assert c.right() > ed.width() - 40  # 닫기가 맨 오른쪽, 주 단추는 그 왼쪽 (오른쪽 정렬)
     ed.dirty = False
     ed.close()

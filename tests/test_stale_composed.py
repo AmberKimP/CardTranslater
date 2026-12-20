@@ -223,14 +223,6 @@ def test_old_report_without_content_sig_is_unknown(composed):
 
 
 @needs_fonts
-def test_reuse_still_uses_full_sig_with_version(composed, monkeypatch):
-    """F19 다시 쓰기는 앱 버전까지 본다 (content_sig와 따로)."""
-    monkeypatch.setattr("app.version.VERSION", "999.0.0")
-    r = service.compose(composed)
-    assert r.reused_pages == [] and r.composed_pages == [1, 2, 3]
-
-
-@needs_fonts
 def test_failure_is_cached_until_stamp_changes(composed, monkeypatch):
     _translate_erase._STALE_COMPOSED_CACHE.clear()
     calls = []

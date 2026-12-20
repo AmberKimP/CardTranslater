@@ -1985,8 +1985,9 @@ def test_erase_labels_cover_every_service_key_and_keep_keys():
     assert all(k not in v for k, v in erase_modes() if k != "auto")
 
 
-def test_theme_survives_unwritable_temp_dir(qapp, tmp_path, monkeypatch):
-    """임시 폴더에 쓸 수 없어도(읽기 전용·없는 폴더) 테마는 화살표 그림 없이 그대로 적용되고 죽지 않는다."""
+def test_theme_survives_unwritable_temp_dir(tmp_path, monkeypatch):
+    """임시 폴더에 쓸 수 없어도(읽기 전용·없는 폴더) 테마는 화살표 그림 없이 만들어지고 죽지 않는다.
+    앱에 입히는 것은 test_theme_applies_whole_app_style_and_restores가 본다 (남은 창을 모두 다시 칠해 30초 넘게 걸린다)."""
     from app.qt import theme
 
     blocker = tmp_path / "not_a_dir"
@@ -1995,12 +1996,6 @@ def test_theme_survives_unwritable_temp_dir(qapp, tmp_path, monkeypatch):
     assert theme._arrow_files() == {}
     sheet = theme.stylesheet()
     assert "QPushButton" in sheet and "url(" not in sheet
-    old_sheet, old_pal = qapp.styleSheet(), qapp.palette()
-    try:
-        theme.apply(qapp)
-    finally:
-        qapp.setStyleSheet(old_sheet)
-        qapp.setPalette(old_pal)
 
 
 def test_translate_done_offers_review_without_erasing(qapp, tmp_path, monkeypatch):

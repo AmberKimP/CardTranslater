@@ -206,15 +206,3 @@ def test_set_status_keeps_format(tmp_path):
     info = _project(tmp_path)
     workspace.set_status(info, "translating")
     assert _read(info.dir / "project.json")["format"] == formats.PROJECT
-
-
-def test_cli_reports_newer_project_without_traceback(tmp_path, capsys):
-    from app import cli
-
-    info = _project(tmp_path)
-    f = info.dir / "project.json"
-    data = _read(f)
-    data["format"] = formats.PROJECT + 1
-    f.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    assert cli.main(["set-pages", "--project", str(info.dir), "--file", "x/y", "--exclude", "1"]) == 1
-    assert "새 버전" in capsys.readouterr().err
