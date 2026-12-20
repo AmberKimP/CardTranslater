@@ -540,6 +540,26 @@ def test_whole_cell_term_with_a_doubled_particle_gets_one(tmp_path):
     assert load_cache(info.dir)["金貨を得る"]["ko"] == "금화를 얻는다" and "金貨を得る" in r.cleaned
 
 
+def test_phrase_cell_with_another_term_inside_is_filled_once(tmp_path):
+    """칸 전체가 ‘문구’이고 안에 다른 용어가 들었어도 다음 번역에서는 저장된 것을 쓴다. 용어집이 바뀌면 다시 채운다."""
+    phrase = "金貨を得る"
+    terms = [{"source": phrase, "ko": "금화를 얻는다", "variants": [], "category": "문구"},
+             {"source": "金貨", "ko": "금화", "variants": []}]
+    info, _fd = _project(tmp_path, [phrase], terms=terms)
+
+    def translate():
+        run = FakeRunner([])
+        r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+        assert r.state == "done" and run.calls == []
+        return r.from_glossary, r.cached
+
+    assert translate() == (1, 0)
+    assert translate() == (0, 1)
+    glossary.confirm(info, [{**terms[0], "ko": "금화를 받는다"}, terms[1]])
+    assert translate() == (1, 0) and load_cache(info.dir)[phrase]["ko"] == "금화를 받는다"
+    assert translate() == (0, 1)
+
+
 def test_whole_cell_term_with_japanese_left_is_reported(tmp_path):
     """용어집 번역에 일본어가 섞였으면 모델을 부르지 않고 알린다. 예전 버전이 표시 없이 저장한 것은 엑셀도 다시 만든다."""
     import openpyxl

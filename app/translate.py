@@ -420,8 +420,10 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
         t = by_source.get(text) or next((g for g in glossary if text in g.get("variants", [])), None)
         if t and t["ko"]:  # 칸 전체가 확정 용어 (카드 이름·태그 라벨)
             ko, _picked = josa.pick_doubled(t["ko"], glossary, icons)
+            # 칸 전체가 ‘문구’면 안에 든 짧은 용어도 terms_in에 나온다: 함께 적지 않으면 늘 바뀐 것으로 보고 번역할 때마다 다시 채웠다
+            used = {u["source"]: u["ko"] for u in [*terms_in(text, glossary), t]}
             cache[text] = {"ko": ko, "status": _term_cell_status(ko, glossary, icons),
-                           "terms_used": {t["source"]: t["ko"]}, "by": "glossary", "region": region}
+                           "terms_used": used, "by": "glossary", "region": region}
             res.from_glossary += 1
             continue
         todo.append((text, region, kind))

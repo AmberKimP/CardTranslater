@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -808,7 +808,52 @@ def _color_rows_match_source(sub: np.ndarray, tm, region_box: tuple[int, int, in
                for ln, n in zip(sorted(lines, key=lambda ln: ln["bbox"][1]), need))
 
 
-def region_text_mask(sub: np.ndarray,region_box: tuple[int, int, int, int], protect: np.ndarray | None, tm,
+FRAME_STROKE_SHARE = 0.7  # 그림 방식이 찾은 획의 이만큼 이상이 글자 묶음에 있어야 한다 (T2 1쪽 0.88)
+
+
+def _letters_without_frame(sub: np.ndarray, tm, region_box: tuple[int, int, int, int], texts: list[str],
+                           pic: PictureText):
+    """색으로 고른 것에 이름표 테두리가 섞였을 때(T2 1쪽: 흰 글자 + 초록 테두리) 글자만 남긴 TextMask, 아니면 None.
+    그림 조각이나 색이 다른 낱말을 테두리로 잘못 보지 않게, 다음이 모두 맞을 때만 쓴다: 덩어리의 색이 꼭 둘,
+    그림 방식이 찾은 획이 거의 한쪽(글자)에 있음, 나머지는 글자 줄 밖에서 양옆을 감싸고 글자보다 넓은 덩어리가 있음,
+    글자가 원문의 줄 수·폭과 맞음. 테두리에 더 가까운 자리는 지우지 않는다."""
+    n, lab, st, mid = cv2.connectedComponentsWithStats(tm.core.astype(np.uint8), connectivity=8)
+    if n < 3:
+        return None
+    st, mid = st[1:], mid[1:]
+    order = np.argsort(lab[tm.core], kind="stable")  # 덩어리마다 그림 전체를 훑지 않게 픽셀을 한 번만 나눈다
+    cuts = np.cumsum(st[:, cv2.CC_STAT_AREA])[:-1]
+    color = np.array([np.median(px, axis=0) for px in np.split(sub[tm.core][order], cuts)], np.float32)
+
+    def like(i: int) -> np.ndarray:
+        return np.abs(color - color[i]).max(axis=1) < SURE_COLOR_DIST
+
+    one = like(int(np.argmax(st[:, cv2.CC_STAT_AREA])))
+    if one.all() or not like(int(np.argmax(np.where(one, 0, st[:, cv2.CC_STAT_AREA]))))[~one].all():
+        return None  # 한 가지 색이거나 세 가지 이상
+    strokes = np.bincount(lab[pic.core], minlength=n)[1:]
+    keep = one if strokes[one].sum() >= strokes[~one].sum() else ~one
+    if strokes[keep].sum() < FRAME_STROKE_SHARE * max(1, int(pic.core.sum())):
+        return None
+    x0, y0 = st[:, cv2.CC_STAT_LEFT], st[:, cv2.CC_STAT_TOP]
+    x1, y1 = x0 + st[:, cv2.CC_STAT_WIDTH], y0 + st[:, cv2.CC_STAT_HEIGHT]
+    bx0, by0, bx1, by1 = x0[keep].min(), y0[keep].min(), x1[keep].max(), y1[keep].max()
+    glyph = float(np.percentile(np.maximum(x1 - x0, y1 - y0)[keep], 75))
+    inside = (mid[:, 0] >= bx0) & (mid[:, 0] <= bx1) & (mid[:, 1] >= by0) & (mid[:, 1] <= by1)
+    if (inside & ~keep).any() or x0[~keep].min() >= bx0 or x1[~keep].max() <= bx1 \
+            or (x1 - x0)[~keep].max() <= SURE_PIECE_WIDTH * glyph:
+        return None
+    core = np.concatenate([[False], keep])[lab]
+    got = replace(tm, core=core, glyph_px=glyph)
+    if not (_color_like_letters(sub, got, pic.polarity) and _color_rows_match_source(sub, got, region_box, texts)):
+        return None
+    to_core = cv2.distanceTransform((~core).astype(np.uint8), cv2.DIST_L2, 5)
+    to_rest = cv2.distanceTransform((core | ~tm.core).astype(np.uint8), cv2.DIST_L2, 5)
+    got.mask = tm.mask & (to_core <= to_rest)
+    return got
+
+
+def region_text_mask(sub: np.ndarray, region_box: tuple[int, int, int, int], protect: np.ndarray | None, tm,
                      source, has_source: bool, color_kept=None):
     """erase_page가 영역 하나에 부른다: (PictureText 또는 None, 쓸 TextMask).
 
@@ -835,10 +880,16 @@ def region_text_mask(sub: np.ndarray,region_box: tuple[int, int, int, int], prot
         # 자동: 스테인드글라스 같은 그림 위 굵은 흰 이름표는 그림 방식이 획 끝 조각만 잡아(색 글자의 4~30%) 원문이 거의
         # 그대로 남았다. 색으로 고른 줄이 원문과 꼭 맞으면 그것을 쓴다 (획 방식으로도 바꾸지 않는다: TextMask.sure)
         caught = int((pic.core & tm.core).sum()) / max(1, int(tm.core.sum()))
-        if caught < SURE_PICTURE_SHARE and _color_like_letters(sub, tm, pic.polarity) and _color_rows_match_source(
-                sub, tm, region_box, [t for t in source.split("\n") if t.strip() and not erase_text.is_icon_line(t)]):
-            tm.sure = True
-            return None, tm
+        texts = [t for t in source.split("\n") if t.strip() and not erase_text.is_icon_line(t)]
+        if caught < SURE_PICTURE_SHARE:
+            if _color_like_letters(sub, tm, pic.polarity) and _color_rows_match_source(sub, tm, region_box, texts):
+                tm.sure = True
+                return None, tm
+            letters = _letters_without_frame(sub, tm, region_box, texts, pic)
+            # 남긴 글자만 놓고 다시 잰다: 그림 방식이 글자는 다 잡았고 옆의 아이콘만 안 잡은 것이면 그림 방식 그대로
+            if letters is not None and (pic.core & letters.core).sum() < SURE_PICTURE_SHARE * letters.core.sum():
+                letters.sure = True
+                return None, letters
     if pic is None or _misses_solid_glyphs(pic, tm, color_kept):
         return None, tm
     return pic, erase_text.TextMask(pic.mask.copy(), pic.core.copy(), True, tm.texture, pic.glyph_px,

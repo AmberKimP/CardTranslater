@@ -239,6 +239,54 @@ def test_color_rows_that_match_the_source_win_over_a_partial_picture_mask(monkey
     assert run("キマイラ", color_kept=None)[1] is False  # 사람이 ‘복잡한 그림 배경’을 고름
 
 
+def test_label_frame_of_another_colour_is_left_out(monkeypatch):
+    """흰 글자와 초록 테두리가 함께 잡힌 이름표: 색으로 갈라 글자만 지운다. 글자도 같은 색이거나 원문과 안 맞으면 쓰지 않는다."""
+    from app.erase_text import TextMask
+
+    letters, frame = np.zeros((100, 300), bool), np.zeros((100, 300), bool)
+    for i in range(4):
+        letters[26:66, 40 + 50 * i:80 + 50 * i] = True
+    frame[78:88, 10:290] = frame[20:78, 10:14] = frame[20:78, 286:290] = True
+    core = letters | frame
+    sub = np.full((100, 300, 3), 30, np.uint8)
+    sub[letters], sub[frame] = (240, 240, 235), (90, 190, 100)
+    grown = cv2.dilate(core.astype(np.uint8), np.ones((13, 13), np.uint8)).astype(bool)  # 글자와 테두리가 맞닿을 만큼
+    strokes = letters.copy()
+    strokes[:40] = False  # 그림 방식은 글자를 일부만 잡았다
+    pic = erase_picture.PictureText(**{f: None for f in erase_picture.PictureText.__dataclass_fields__})
+    pic.core, pic.mask, pic.rows, pic.glyph_px, pic.polarity = strokes, strokes, [{"box": (40, 40, 230, 66)}], 26.0, 1
+    monkeypatch.setattr(erase_picture, "picture_text_mask", lambda *a, **k: pic)
+
+    def run(text, picture=sub, core=core):
+        tm = TextMask(grown.copy(), core.copy(), True, 15.0, 60.0)
+        _pic, got = erase_picture.region_text_mask(picture, (0, 0, 300, 100), None, tm, text, True, lambda: False)
+        assert (tm.core == core).all() and (tm.mask == grown).all()  # 받은 것은 바꾸지 않는다
+        return got if got.sure else None
+
+    got = run("キマイラ")
+    assert got is not None and (got.core == letters).all() and got.glyph_px == 40
+    assert got.mask[letters].all() and not (got.mask & frame).any()
+    assert run("キマイラキマイラキマ") is None  # 폭이 글자 수와 안 맞음
+
+    def painted(where, rgb):
+        out = sub.copy()
+        out[where] = rgb
+        return out
+
+    second = np.zeros_like(core)
+    second[26:66, 90:130] = True
+    assert run("キマイラ", painted(frame, (235, 235, 235))) is None  # 글자와 테두리가 같은 색
+    assert run("キマイラ", painted(second, (90, 190, 100))) is None  # 색이 다른 글자가 테두리 색과 같음
+    plain = run("キマイラ", painted(second, (90, 190, 100)), letters)  # 테두리 없이 글자 색만 다름: 빼는 글자 없이 모두
+    assert plain is not None and (plain.core == letters).all()
+    assert run("キマイラ", painted(second, (230, 60, 60))) is None  # 색이 셋
+    art = np.zeros_like(core)
+    art[72:92, 120:290] = True  # 한쪽에만 있는 넓은 그림: 글자를 감싸지 않는다
+    assert run("キマイラ", painted(art, (90, 190, 100)), letters | art) is None
+    pic.core = frame  # 그림 방식이 찾은 획이 테두리 쪽이면 글자가 어느 쪽인지 알 수 없다
+    assert run("キマイラ") is None
+
+
 def test_bright_art_is_not_taken_for_dark_letters():
     """색으로 고른 것이 글자와 명암이 반대이거나 색이 제각각이면 배경 그림이다."""
     from types import SimpleNamespace
