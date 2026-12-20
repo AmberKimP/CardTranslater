@@ -1587,9 +1587,8 @@ def suspicious_readings(cells: dict) -> dict:
     return out
 
 
-def flag_lookalikes(base: Path, pages: list[int] | None = None) -> int:
-    """추출 결과(base)에서 닮은 한자로 잘못 읽었을 법한 칸을 ‘확인 필요’로 바꾸고 이유를 남긴다 (두 번 읽기가
-    다시 읽게). 한 칸은 한 번만 본다 ("lookalike" 기록). 바꾼 칸 수."""
+def _page_records(base: Path) -> dict[int, tuple[Path, dict]]:
+    """추출 결과의 모든 쪽 {쪽: (파일, 내용)}. 읽지 못한 쪽은 뺀다."""
     recs = {}
     for f in sorted((Path(base) / "pages").glob("page-*.json")):
         try:
@@ -1597,6 +1596,89 @@ def flag_lookalikes(base: Path, pages: list[int] | None = None) -> int:
         except (OSError, ValueError):
             continue
         recs[int(rec["page"])] = (f, rec)
+    return recs
+
+
+def _mark_uncertain(rec: dict, name: str, why: str) -> None:
+    """그 칸을 ‘확인 필요’로 바꾸고 이유를 앞에 적는다 (두 번째 확인이 다시 읽는다)."""
+    r = rec["regions"][name]
+    r["uncertain"] = True
+    r["note"] = (why + " " + (r.get("note") or "")).strip()
+    if rec.get("recheck"):  # 이미 두 번 읽은 카드: 이 칸만 다시 읽게 (다른 칸의 두 모델 기록은 그대로)
+        pending = rec.setdefault("recheck_pending", [])
+        if name not in pending:
+            pending.append(name)
+
+
+_FRESH_KEYS = {"source", "uncertain", "note", "lookalike", "label_missing"}  # 1차 읽기와 여기 검사들이 적는 것
+
+
+def _untouched(r: dict) -> bool:
+    """1차 읽기가 적은 그대로인 칸인가. 아이콘 확정·원본 그대로·사람이 고침이나 확인·두 번째 읽기는 칸에 다른 값을 남긴다.
+    그런 칸을 ‘확인 필요’로 바꾸면 두 번째 확인이 칸을 통째로 새로 써서 사람이 정한 것이 사라진다 (추출을 다시 눌렀을 때)."""
+    return set(r) <= _FRESH_KEYS and not re.search(r"\[\[(?!\?\]\])", str(r.get("source") or ""))
+
+
+LABEL_MIN_CELLS = 5  # 이만큼의 카드가 같은 첫 줄로 시작해야 공통 라벨로 본다
+LABEL_SHARE = 0.8  # 그 영역 칸 가운데 이 비율 이상
+LABEL_MAX_CHARS = 20  # 라벨은 짧다 (긴 문장은 공통 첫 줄로 보지 않는다)
+
+
+def missing_labels(cells: dict) -> dict:
+    """cells {(쪽, 영역): 원문}. 같은 영역의 거의 모든 카드가 같은 짧은 첫 줄(색 띠 라벨: ‘プレイ時効果’)로 시작하는데 그 줄이
+    없는 칸 {(쪽, 영역): (라벨, 그 줄로 시작하는 칸 수)}. 읽기가 라벨 줄을 빠뜨리고도 ‘확실함’으로 적으면 지우기·번역도 그 줄을
+    모르고 지나가 라벨이 원문 그대로 남았다."""
+    from collections import Counter
+
+    by_region: dict[str, dict] = {}
+    for (pno, name), text in cells.items():
+        if (text or "").strip():
+            by_region.setdefault(name, {})[(pno, name)] = text.strip()
+    out: dict = {}
+    for group in by_region.values():
+        # 아래에 글이 더 있는 첫 줄만 라벨이다 (한 줄짜리 영역은 첫 줄이 값 자체라 카드마다 달라도 맞다)
+        first = {k: t.split("\n", 1)[0] for k, t in group.items() if "\n" in t}
+        if not first:
+            continue
+        label, n = Counter(_agree_norm(ln) for ln in first.values()).most_common(1)[0]
+        if n < LABEL_MIN_CELLS or n < LABEL_SHARE * len(group) or not 0 < len(label) <= LABEL_MAX_CHARS \
+                or "[[" in label:  # 아이콘 줄은 카드마다 다르다
+            continue
+        shown = FORMAT_TAG_RE.sub("", next(ln for ln in first.values() if _agree_norm(ln) == label)).strip()
+        for k, t in group.items():
+            # 본문 속 같은 낱말은 라벨이 아니다: 라벨로 시작하는 줄이 있는지 본다
+            if not any(_agree_norm(ln).startswith(label) for ln in t.split("\n")):
+                out[k] = (shown, n)
+    return out
+
+
+def flag_missing_labels(base: Path, pages: list[int] | None = None) -> int:
+    """추출 결과(base)에서 다른 카드에 모두 있는 라벨 줄이 빠진 칸을 ‘확인 필요’로 바꾼다. 한 칸은 한 번만 ("label_missing" 기록),
+    사람이 손댄 칸·두 모델이 읽은 칸은 그대로 둔다 (_untouched). 바꾼 칸 수."""
+    recs = _page_records(base)
+    cells = {(pno, name): r["source"] for pno, (_f, rec) in recs.items()
+             for name, r in (rec.get("regions") or {}).items() if isinstance(r.get("source"), str)}
+    n = 0
+    for (pno, name), (label, seen) in missing_labels(cells).items():
+        if pages is not None and pno not in pages:
+            continue
+        f, rec = recs[pno]
+        r = rec["regions"][name]
+        if r.get("label_missing") or not _untouched(r):
+            continue
+        r["label_missing"] = True
+        _mark_uncertain(rec, name, f"라벨 줄이 빠졌을 수 있음: 다른 카드 {seen}장은 «{label}»로 시작함.")
+        formats.write_page(f, rec, mkdir=False)
+        n += 1
+    if n:
+        log.info("라벨 줄이 빠진 듯한 칸 %d개를 확인 필요로 표시", n)
+    return n
+
+
+def flag_lookalikes(base: Path, pages: list[int] | None = None) -> int:
+    """추출 결과(base)에서 닮은 한자로 잘못 읽었을 법한 칸을 ‘확인 필요’로 바꾸고 이유를 남긴다 (두 번 읽기가
+    다시 읽게). 한 칸은 한 번만 본다 ("lookalike" 기록). 바꾼 칸 수."""
+    recs = _page_records(base)
     cells = {}
     for pno, (_f, rec) in recs.items():
         for name, r in (rec.get("regions") or {}).items():
@@ -1608,16 +1690,11 @@ def flag_lookalikes(base: Path, pages: list[int] | None = None) -> int:
             continue
         f, rec = recs[pno]
         r = rec["regions"][name]
-        if r.get("lookalike") is not None or model_readings(r):
-            continue  # 이미 봤거나 두 모델이 읽은 칸
+        if r.get("lookalike") is not None or not _untouched(r):
+            continue  # 이미 봤거나 사람이 손댔거나 두 모델이 읽은 칸
         r["lookalike"] = [{"read": w, "likely": o, "seen": c} for w, o, c in hits]
         why = ", ".join(f"«{w}»(다른 카드에서는 «{o}» {c}번)" for w, o, c in hits)
-        r["uncertain"] = True
-        r["note"] = (f"닮은 한자로 잘못 읽었을 수 있음: {why}. " + (r.get("note") or "")).strip()
-        if rec.get("recheck"):  # 이미 두 번 읽은 카드: 이 칸만 다시 읽게 (다른 칸의 두 모델 기록은 그대로)
-            pending = rec.setdefault("recheck_pending", [])
-            if name not in pending:
-                pending.append(name)
+        _mark_uncertain(rec, name, f"닮은 한자로 잘못 읽었을 수 있음: {why}.")
         formats.write_page(f, rec, mkdir=False)
         n += 1
     if n:

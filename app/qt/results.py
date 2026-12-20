@@ -26,7 +26,9 @@ from app.qt.fonts_dialog import ALIGN_CHOICES  # noqa: E402 (글꼴 창과 같�
 from app.qt.work_layout import (LEFT_W, FlashLabel, NavBox, adopt, chip_qss, fit_list_rows, make_big_primary,
                                 shortcut_hint)
 
-RIGHT_W = 510  # 오른쪽(고치기) 칸 폭 (px). 위치 줄(칸 2개 + 화살표 4개 + 원래 자리)이 들어가게
+# 오른쪽(고치기) 칸 폭 (px). 위치 줄(칸 2개 + 화살표 4개 + 원래 자리)이 앱 테마의 글꼴·여백(안쪽 521px)과 세로 스크롤 막대까지
+# 들어가게 (510일 때 오른쪽 13px이 잘렸다)
+RIGHT_W = 540
 NAV_HINT = "Alt+←/→ 쪽 · Alt+Shift+←/→ 문제 쪽"
 NAV_SPEC = [("prev", "◀ 이전 쪽", "목록의 앞 쪽으로", "Alt+Left"),
             ("next", "다음 쪽 ▶", "목록의 다음 쪽으로", "Alt+Right"),
@@ -953,6 +955,7 @@ class ResultViewer(QDialog):
         e = self._edit
         if not e:
             return
+        previewing = self._img_path is None and self._raw_pm is not None
         base = e["info"]["base"]
         self.edit_text.setPlainText(service.mark_paragraphs(base, e["info"].get("base_paragraph_breaks"))
                                     if self._para_on() else base)
@@ -966,6 +969,9 @@ class ResultViewer(QDialog):
             self.erase_mode.setCurrentIndex(0)
         self.off_x.setValue(0.0)
         self.off_y.setValue(0.0)
+        # 미리 보기를 보던 중이면 그림도 되돌린 값으로 (위치를 옮겼으면 _offset_timer가 곧 다시 그린다)
+        if previewing and not self._offset_timer.isActive():
+            self.preview_edit(silent=True)
 
     def preview_edit(self, silent: bool = False):
         """저장 전 미리 보기. silent: 위치를 옮길 때 저절로 하는 미리 보기 — 못 만들면 알림 창 대신 아래 글로만 알린다."""

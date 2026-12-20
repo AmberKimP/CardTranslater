@@ -464,6 +464,15 @@ def test_saving_box_suggests_a_name(qapp, tmp_path, monkeypatch):
     v._save_box()
     assert asked and "lily" in v.flash_label.text()
     assert _region(info, files, 1)["icons"][0]["name"] == "lily"
+    assert v._entries[0]["name"] == "lily"  # 제안 뒤에는 목록을 다시 읽는다
+    # 이름이 이미 있으면 묻지 않고, 목록은 저장 한 번에 한 번만 다시 읽는다 (두 번 그려 화면이 멈췄다)
+    asked.clear()
+    fetched = []
+    v.changed.connect(lambda: fetched.append(1))
+    v.view.new = (2, 2, 58, 58)
+    v._save_box()
+    assert not asked and fetched == [1]
+    assert _region(info, files, 1)["icons"][0]["occ"] == v._entries[0]["occ"] and v._place["box"] == [2, 2, 58, 58]
 
 
 def test_paragraph_mark_button(qapp, tmp_path, monkeypatch):

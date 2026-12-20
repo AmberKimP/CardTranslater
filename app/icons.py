@@ -121,14 +121,14 @@ def region_box_to_pt(page_rect, region, box) -> list[float] | None:
 
 def _ink(img: np.ndarray, em_px: float) -> np.ndarray:
     """글자·아이콘 잉크: 주변 종이보다 어두운 픽셀, 또는 채도가 높고 조금이라도 어두운 픽셀(색 아이콘)."""
-    from app.erase import dark_ink
+    from app.erase_fill import ink_depth
 
     bg_px = int(max(31, em_px * 2.2)) | 1  # 속이 찬 아이콘보다 커야 그 안까지 잉크로 잡힌다
-    dark = dark_ink(img, 50.0, bg_px)
+    depth = ink_depth(img, bg_px)
     f = img.astype(np.float32) / 255.0
     mx, mn = f.max(axis=2), f.min(axis=2)
     sat = (mx - mn) / np.maximum(mx, 1e-6)
-    return dark | ((sat > 0.35) & dark_ink(img, 20.0, bg_px))
+    return (depth > 50.0) | ((sat > 0.35) & (depth > 20.0))
 
 
 def _text_components(ink: np.ndarray) -> tuple[list[tuple[int, int, int, int, int]], list[tuple[int, int]]]:

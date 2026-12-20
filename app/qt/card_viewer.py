@@ -898,15 +898,18 @@ class CardViewer(CardFillMixin, QDialog):
         self._card_cache.clear()
         self._reload()
 
-    def _after_op(self, occ: str | None = None, msg: str = "", advance: str | None = None, icons: bool = True) -> None:
+    def _after_op(self, occ: str | None = None, msg: str = "", advance: str | None = None, icons: bool = True,
+                  fetched: bool = False) -> None:
         """조작 뒤 다시 그린다. advance(조작 전 고른 자리 id)를 주면 다음 문제 아이콘으로 옮기고, 남은 문제가 없으면
         이 영역을 정밀 읽기로 다시 읽는다 (이 자리로 저장·아이콘 추가·삭제·합치기 뒤).
-        icons=False: 아이콘 자리는 그대로인 조작 (원본 그대로 켜고 끄기)."""
+        icons=False: 아이콘 자리는 그대로인 조작 (원본 그대로 켜고 끄기).
+        fetched=True: 바로 앞에서 _refetch를 했고 그 뒤 바뀐 것이 없다 (목록 전체를 두 번 그리지 않게)."""
         if self.key is not None:  # 아이콘을 바꿨다: 앞서 다시 읽은 결과는 지금 아이콘 자리와 맞지 않을 수 있다
             self._fresh_reread.discard(_nk(self.key))
             if icons:
                 self._icons_touched.add(_nk(self.key))
-        self._refetch()
+        if not fetched:
+            self._refetch()
         self._show_region(self.key, keep_occ=occ or self._cur_occ)
         if msg:
             self._flash(msg)
@@ -1138,9 +1141,9 @@ class CardViewer(CardFillMixin, QDialog):
     def _suggest_then(self, occ: str, msg: str) -> None:
         """손으로 잡은 자리에 이름이 없으면 Claude에게 이름·뜻을 제안 받아 이름 칸에 채운 뒤 다시 그린다
         (사전과 모양이 같아 이름이 정해졌거나 연결할 수 없으면 바로). 제안은 ‘확정 전’ 값이 아니라 줄의 제안으로 남는다."""
-        def after(note: str = ""):
+        def after(note: str = "", fetched: bool = False):
             try:
-                self._after_op(occ, msg + (f" — {note}" if note else ""), advance=occ)
+                self._after_op(occ, msg + (f" — {note}" if note else ""), advance=occ, fetched=fetched)
             except RuntimeError:  # 제안을 받는 동안 창이 지워짐
                 return
         # 자리를 저장한 뒤의 줄(새 줄로 옮겨졌을 수 있다)의 이름으로 정한다: 이름이 있으면(사전·확정·적어 둔 값) 묻지 않는다
@@ -1149,7 +1152,7 @@ class CardViewer(CardFillMixin, QDialog):
         entry = next((x for x in reg.get("icons") or [] if x["occ"] == occ), None)
         group = entry["group"] if entry else None
         if entry is None or entry.get("name") or entry["state"] in ("not_icon", "absorbed"):
-            after()
+            after(fetched=True)
             return
         eng = self.engine or service.get_settings().engine
 

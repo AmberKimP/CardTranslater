@@ -557,6 +557,106 @@ def test_double_check_rereads_lookalike_cell(tmp_path, monkeypatch):
     assert reg["source"] == "20回復" and reg["uncertain"]  # 두 모델이 다르게 읽음: 확인 필요로 남고 Opus 결과
 
 
+# ---------------------------------------------------------------- 다른 카드에 모두 있는 라벨 줄이 빠진 칸
+def test_missing_labels_needs_a_short_first_line_shared_by_almost_all_cards():
+    from app.extract import missing_labels
+
+    label = "プレイ時効果"
+    cells = {(p, "본문"): f"{label}\n[[?]]を{p}枚得る" for p in range(1, 10)}
+    cells[(2, "본문")] = f"<c1>{label}</c1>\n[[?]]"  # 서식 태그만 다르면 라벨이 있는 것
+    cells[(10, "본문")] = "[[?]]\nコインを得る"
+    cells[(11, "본문")] = ""  # 글이 없는 칸은 보지 않는다
+    cells.update({(p, "제목"): f"名前{p}" for p in range(1, 11)})
+    assert missing_labels(cells) == {(10, "본문"): (label, 9)}
+    few = {k: v for k, v in cells.items() if k[0] in (1, 2, 3, 4, 10)}
+    assert missing_labels(few) == {}  # 카드가 적으면 우연일 수 있다
+    half = {(p, "본문"): (f"{label}\n글" if p <= 6 else "글만") for p in range(1, 11)}
+    assert missing_labels(half) == {}  # 라벨이 원래 없는 카드가 많은 영역
+    icons = {(p, "본문"): ("[[?]]\n글" if p < 10 else "글만") for p in range(1, 11)}
+    assert missing_labels(icons) == {}
+    kinds = {(p, "종류"): ("unit" if p < 10 else "event") for p in range(1, 11)}
+    assert missing_labels(kinds) == {}  # 한 줄짜리 영역은 첫 줄이 값 자체
+    inside = {(p, "본문"): ("効果\n글" if p < 10 else "この効果は続く\n글") for p in range(1, 11)}
+    assert missing_labels(inside) == {(10, "본문"): ("効果", 9)}  # 본문 속 같은 낱말은 라벨이 아니다
+
+
+def test_flag_missing_labels_leaves_cells_a_person_checked(tmp_path):
+    from app.extract import flag_missing_labels
+
+    d = tmp_path / "pages"
+    d.mkdir()
+
+    def put(p, source, **extra):
+        rec = {"page": p, "model": "m", "regions": {"본문": {"source": source, "uncertain": False, "note": "", **extra}}}
+        (d / f"page-{p:03d}.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    for p in [*range(1, 13), *range(20, 40)]:
+        put(p, "効果\n本文")
+    put(13, "本文だけ")
+    put(14, "本文だけ", checked_by="user")
+    put(15, "本文だけ", edited_by="user")
+    put(16, "[[coin]]\n本文だけ", icon_removed=0)  # 아이콘 확정
+    put(17, "本文だけ", keep_paragraphs={"lines": [0], "n": 1})
+    put(18, "本文だけ", readings=[{"model": "a", "source": "本文だけ"}, {"model": "b", "source": "本文だけ"}])
+    put(19, "[[coin]]\n本文だけ")  # 다른 흔적 없이 아이콘 이름만 정해진 칸
+    assert flag_missing_labels(tmp_path) == 1
+    r = json.loads((d / "page-013.json").read_text(encoding="utf-8"))["regions"]["본문"]
+    assert r["uncertain"] and "効果" in r["note"]
+    for p in range(14, 20):
+        assert not json.loads((d / f"page-{p:03d}.json").read_text(encoding="utf-8"))["regions"]["본문"]["uncertain"]
+    assert flag_missing_labels(tmp_path) == 0  # 한 칸은 한 번만
+
+
+def test_double_check_rereads_cell_that_lost_its_label(tmp_path):
+    """1차가 라벨 줄을 빠뜨리고 확실하다고 해도 두 번째 모델이 그 칸만 다시 읽어 라벨이 원문에 들어간다."""
+    proj = make_project(tmp_path, pages=6)
+    calls = []
+    c = FakeClient()
+
+    def create(**kw):
+        calls.append(kw["model"])
+        page = int(kw["messages"][0]["content"][0]["text"].split("page ")[1].split(".")[0])
+        full = f"効果\n本文{page}"
+        return _msg(page, full if page != 6 or kw["model"] == "claude-opus-5-5" else f"本文{page}")
+
+    c.beta = NS(messages=NS(create=create))
+    c.messages = NS(batches=c.messages.batches, create=create)
+    r = service.extract(proj, client=c, engine="api")
+    assert r.state == "done" and r.missing_label_cells == 1 and r.recheck_cells == 1
+    assert calls.count("claude-opus-5-5") == 1
+    reg = load_extracted(proj)[6]["이름"]
+    assert reg["source"] == "効果\n本文6" and reg["uncertain"]
+
+
+def test_extract_again_keeps_icons_a_person_confirmed(tmp_path):
+    """아이콘을 확정한 뒤 추출을 다시 눌러도 라벨·닮은 한자 검사가 그 칸을 다시 읽게 하지 않는다 (확정한 이름이 사라진다)."""
+    from app.extract import page_file
+
+    proj = make_project(tmp_path, pages=8)
+    texts = {1: "効果\n回復する", 2: "効果\n回復", 3: "効果\n回復した", 7: "[[?]]\nを得る", 8: "効果\n[[?]] 20回後"}
+    calls = []
+    c = FakeClient()
+
+    def create(**kw):
+        calls.append(kw["model"])
+        page = int(kw["messages"][0]["content"][0]["text"].split("page ")[1].split(".")[0])
+        return _msg(page, texts.get(page, f"効果\n本文{page}"))
+
+    c.beta = NS(messages=NS(create=create))
+    c.messages = NS(batches=c.messages.batches, create=create)
+    assert service.extract(proj, client=c, engine="api", mode="opus").state == "done"
+    base = Path(proj) / "extract"
+    for p in (7, 8):  # 예전 버전에서 추출하고 확정한 상태
+        f = page_file(base, p)
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        rec["regions"]["이름"] = {"source": texts[p].replace("[[?]]", "[[coin]]"), "uncertain": False, "note": "",
+                                "icon_removed": 0}
+        f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    calls.clear()
+    r = service.extract(proj, client=c, engine="api")
+    assert r.state == "done" and not calls and r.missing_label_cells == r.lookalike_cells == 0
+    assert load_extracted(proj)[7]["이름"]["source"] == "[[coin]]\nを得る"
+
+
 def test_recheck_rereads_only_pending_cell_on_already_rechecked_page(tmp_path):
     """이미 두 모델이 읽은 카드에 ‘닮은 한자’ 칸이 생기면 그 칸만 다시 읽는다 (다른 칸의 두 모델 기록·비용은 그대로)."""
     from app.extract import run_recheck

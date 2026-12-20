@@ -108,6 +108,31 @@ def test_result_viewer_preview_and_reset_keep_picture_size(qapp, tmp_path):
     v.close()
 
 
+def test_result_viewer_reset_redraws_preview_only_when_previewing(qapp, tmp_path, monkeypatch):
+    """미리 보기를 보다가 위치는 그대로 두고 ‘원래대로’를 누르면 그림도 되돌린 글로 다시 그린다 (입력칸만 돌아가고 그림은
+    앞서 본 미리 보기로 남았다). 저장된 그림을 보는 중이면 그 그림을 그대로 둔다."""
+    from app.qt.results import ResultViewer
+    from tests.test_qt import _translated_project
+
+    info, fd = _translated_project(tmp_path)
+    service.erase_project(info.dir)
+    service.compose_project(info.dir)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.regions.setCurrentRow(1)
+    drawn = []
+    real = service.card_preview
+    monkeypatch.setattr(service, "card_preview", lambda *a, **k: (drawn.append(a[3]), real(*a, **k))[1])
+    base = v.edit_text.toPlainText()
+    v.edit_text.setPlainText("바꾼 글")
+    v.reset_btn.click()
+    assert drawn == [] and v._img_path is not None
+    v.edit_text.setPlainText("바꾼 글")
+    v.preview_btn.click()
+    v.reset_btn.click()
+    assert v.edit_text.toPlainText() == base and drawn == ["바꾼 글", base]
+    v.close()
+
+
 def test_result_viewer_live_preview_failure_does_not_pop_dialog(qapp, tmp_path, monkeypatch):
     """위치를 옮길 때 저절로 하는 미리 보기는 못 만들어도 알림 창을 띄우지 않고 아래 글로만 알린다
     (미리 보기 단추로 부른 것은 예전처럼 창으로)."""
@@ -250,9 +275,22 @@ def test_ctrl_enter_saves_recomposes_then_moves_to_next_problem_page_but_button_
 
 
 # ---------------------------------------------------------------- 오른쪽 고치기 칸이 칸 폭을 넘지 않음
-def test_paragraph_font_rows_fit_right_panel(qapp, tmp_path, monkeypatch):
+@pytest.fixture
+def app_theme(qapp):
+    """앱이 실제로 쓰는 테마 (끝나면 되돌린다). 글꼴·여백이 달라 테마 없이 잰 폭은 앱과 다르다."""
+    from app.qt import theme
+    from tests.test_applog_more import _keep_look
+
+    back = _keep_look(qapp)
+    theme.apply(qapp)
+    yield
+    back()
+
+
+def test_paragraph_font_rows_fit_right_panel(qapp, app_theme, tmp_path, monkeypatch):
     """‘문단마다’ 영역의 문단 글꼴 줄(문단 이름 28자 + 글꼴 칸)이 오른쪽 칸보다 넓어 번역 칸 오른쪽이 화면 밖으로 밀렸다.
-    가로 스크롤이 없는 칸이므로 안의 최소 폭이 칸 폭 안이어야 한다."""
+    가로 스크롤이 없는 칸이므로 안의 최소 폭이 칸 폭 안이어야 한다. 테마 없이 재면 통과하는데 앱에서는 13px이 잘렸다
+    (앞 테스트가 테마를 켜 둔 순서에서만 실패했다)."""
     from app.qt.results import ResultViewer
 
     info, fd, cards = _r9a_project(tmp_path, monkeypatch)
@@ -265,7 +303,9 @@ def test_paragraph_font_rows_fit_right_panel(qapp, tmp_path, monkeypatch):
     qapp.processEvents()
     viewport = v.erase_box.parentWidget()
     assert v.para_box.isVisible() and len(v._para_combos) == 2
-    assert v.erase_box.minimumSizeHint().width() <= viewport.width()
+    bar = v.erase_box.parentWidget().parentWidget().verticalScrollBar()  # 창이 낮으면 세로 막대가 폭을 먹는다
+    room = viewport.width() - (0 if bar.isVisible() else bar.sizeHint().width())
+    assert v.erase_box.minimumSizeHint().width() <= room
     right = v.edit_text.mapTo(viewport, v.edit_text.rect().topRight()).x()
     assert right <= viewport.width()
     v.edit_text.setPlainText(v._edit["box0"])  # 닫을 때 저장을 묻지 않게

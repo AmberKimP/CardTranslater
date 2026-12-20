@@ -822,11 +822,7 @@ def icon_place(project_dir: Path | str, occ_id: str) -> dict:
     ok, buf = cv2.imencode(".png", cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
     if not ok:
         raise OSError("영역 그림을 만들지 못함")
-    try:
-        card = _card_overview_png(info, work, occ_id)
-    except Exception:  # noqa: BLE001 - 카드 전체 그림은 보조 (없어도 자리는 잡는다)
-        card = b""
-    return {**p, "png": buf.tobytes(), "size": (img.shape[1], img.shape[0]), "card_png": card}
+    return {**p, "png": buf.tobytes(), "size": (img.shape[1], img.shape[0])}
 
 
 CARD_OVERVIEW_DPI = 60
@@ -848,36 +844,6 @@ def card_regions(file_dir: Path | str, page: int, dpi: int = CARD_OVERVIEW_DPI) 
     regs = {r.name: tuple(int(round((v - o) * k)) for v, o in zip(ratio_to_pt(r.rect, pr), (pr[0], pr[1], pr[0], pr[1])))
             for r in proj.template.regions_for(int(page))}
     return {"png": png, "size": (pm.width, pm.height), "regions": regs}
-
-
-def _card_overview_png(info, work: Path, occ_id: str) -> bytes:
-    """카드 보기 옆에 보일 카드 전체 그림 (PNG): 그 자리의 영역은 굵은 파랑, 그 카드의 다른 아이콘 영역은 옅은 회색 테두리."""
-    import cv2
-    import numpy as np
-    import pymupdf
-
-    from app import icons
-    from app.regions import ratio_to_pt
-
-    res = icons.load_scan(work)
-    o = next(x for x in res.occurrences if x.id == occ_id)
-    fd = icons.occ_dir(info, o.file)
-    proj = load_project(fd)
-    others = {x.region for x in res.occurrences if (x.file, x.page) == (o.file, o.page)}
-    with pymupdf.open(proj.source_pdf) as doc:
-        page = doc[o.page - 1]
-        pm = page.get_pixmap(matrix=pymupdf.Matrix(CARD_OVERVIEW_DPI / 72, CARD_OVERVIEW_DPI / 72), alpha=False)
-        img = np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, pm.n)[:, :, :3].copy()
-        pr = tuple(page.rect)
-    k = CARD_OVERVIEW_DPI / 72
-    for reg in proj.template.regions_for(o.page):
-        if reg.name != o.region and reg.name not in others:
-            continue
-        x0, y0, x1, y1 = (int(round((v - off) * k)) for v, off in zip(ratio_to_pt(reg.rect, pr), (pr[0], pr[1], pr[0], pr[1])))
-        mine = reg.name == o.region
-        cv2.rectangle(img, (x0, y0), (x1, y1), (31, 111, 235) if mine else (150, 150, 150), 3 if mine else 1)
-    ok, buf = cv2.imencode(".png", cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
-    return buf.tobytes() if ok else b""
 
 
 @_locked

@@ -286,7 +286,12 @@ def clean_area(
 
 
 def dark_ink(img: np.ndarray, dark_delta: float = 70.0, bg_px: int = 61) -> np.ndarray:
-    """주변 종이보다 dark_delta 이상 어두운 픽셀 (회색 띠 214 vs 흰 종이 250 ≈ 36은 잉크가 아님; 글자 ≈ 160).
+    """주변 종이보다 dark_delta 이상 어두운 픽셀 (회색 띠 214 vs 흰 종이 250 ≈ 36은 잉크가 아님; 글자 ≈ 160)."""
+    return ink_depth(img, bg_px) > dark_delta
+
+
+def ink_depth(img: np.ndarray, bg_px: int = 61) -> np.ndarray:
+    """픽셀마다 주변 종이보다 어두운 정도 (기준을 여럿 쓸 때 오래 걸리는 이 계산을 한 번만 한다).
 
     배경은 bg_px 크기의 최대값 필터(가장 밝은 이웃)를 흐린 것이다. 중앙값 흐림은 굵은 획(+2 숫자)
     안쪽에서 배경까지 어두워져 획 가장자리만 잉크로 잡힌다.
@@ -295,7 +300,7 @@ def dark_ink(img: np.ndarray, dark_delta: float = 70.0, bg_px: int = 61) -> np.n
     lum = cv2.GaussianBlur(luminance(img.astype(np.float32)), (0, 0), 1.2)
     k = cv2.getStructuringElement(cv2.MORPH_RECT, (bg_px, bg_px))
     bg = cv2.GaussianBlur(cv2.dilate(lum, k), (0, 0), bg_px / 6)
-    return (bg - lum) > dark_delta
+    return bg - lum
 
 
 def text_ink_box(img: np.ndarray, box: tuple[int, int, int, int], max_h_px: float,
