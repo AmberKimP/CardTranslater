@@ -23,7 +23,7 @@ def test_patterns_and_rules_point_at_something():
     """이름을 바꾼 테스트·없는 묶음을 가리키는 줄이 남지 않게."""
     names = [n[5:-3] for n in rt.test_files()]
     dead = [(g, p) for g, pats in rt.GROUPS.items() for p in pats if not any(rt.fnmatch.fnmatchcase(n, p) for n in names)]
-    assert not [d for d in dead if d[1] != "local_read_script"]  # 아직 저장소에 없는 테스트
+    assert not dead
     assert {g for _p, gs in rt.RULES for g in gs} <= {*rt.GROUPS, rt.ALL}
 
 
