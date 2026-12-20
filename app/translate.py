@@ -461,8 +461,8 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             res.josa_wrong.append(text)
     for kind, texts in (("용어 불일치", res.term_mismatch), ("아이콘 불일치", res.icon_mismatch),
                         ("일본어 남음", res.leftover), (STATUS_JOSA, res.josa_wrong)):
-        if texts:  # 고칠 곳을 찾을 수 있게 원문 앞부분을 몇 개
-            log.warning("번역 %s %d칸: %s", kind, len(texts), " / ".join(t.replace("\n", " ")[:30] for t in texts[:5]))
+        if texts:  # 개수만: 로그에는 카드 원문을 넣지 않는다 (어느 칸인지는 번역 검수에 표시된다)
+            log.warning("번역 %s %d칸", kind, len(texts))
     tm.log(상태=res.state, 칸=res.cells, 새로번역=res.translated, 저장된번역=res.cached, 용어집=res.from_glossary,
            조사보정=len(res.josa_fixed) or None,
            비용=f"${res.spent_usd:.3f}" if res.spent_usd else None,

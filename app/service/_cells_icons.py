@@ -36,6 +36,40 @@ def _locked(fn):
     return run
 
 
+_review_due: set[Path] = set()  # 카드 보기에서 아이콘을 고쳐 검증 엑셀을 새로 만들어야 하는 프로젝트
+
+
+def icon_review_due(project_dir: Path | str) -> bool:
+    """카드 보기에서 고친 것이 아직 ‘아이콘_검증.xlsx’에 들어가지 않았나."""
+    return Path(project_dir) in _review_due
+
+
+@_locked
+def flush_icon_review(project_dir: Path | str) -> None:
+    """미뤄 둔 ‘아이콘_검증.xlsx’를 새로 만든다 (고친 것이 없으면 아무것도 안 함). 만드는 데 0.3초쯤 걸려 카드 보기의
+    조작마다 만들면 화면이 멈춘다: 카드 보기는 닫을 때 뒤에서 한 번 부른다. 화면의 확정에는 이 엑셀을 쓰지 않는다."""
+    from app import icons
+
+    if Path(project_dir) not in _review_due:
+        return
+    try:
+        info = workspace.load_project_info(project_dir)
+        icons.export_review(info, icons.load_scan(info.game_dir / "work" / "icons"), info.game_dir / "아이콘_검증.xlsx")
+    except FileNotFoundError:  # 그 사이 아이콘 목록·프로젝트를 지움: 만들 것이 없다
+        pass
+    except OSError:  # 엑셀이 열려 있으면 못 쓴다: 카드 보기를 다음에 닫을 때 다시 한다
+        log.info("아이콘 검증 엑셀을 새로 만들지 못함", exc_info=True)
+        return
+    _review_due.discard(Path(project_dir))
+
+
+@_locked
+def drop_icon_review(project_dir: Path | str) -> None:
+    """아이콘을 처음부터 다시 찾기 직전: 미뤄 둔 엑셀 만들기를 버리고(찾은 뒤 새로 만든다), 만드는 중이면 끝나기를 기다린다
+    (만드는 동안 열어 둔 그림 때문에 작업 폴더를 지우지 못하거나 같은 엑셀을 둘이 쓰지 않게)."""
+    _review_due.discard(Path(project_dir))
+
+
 def _reader_kind(model: str) -> str:
     """읽은 방식: opus(정밀 읽기) | sonnet(보통 읽기) | haiku | "" (모르는 이름·‘지금 원문’)."""
     low = (model or "").lower()
@@ -210,13 +244,18 @@ def _source_edit(rec: dict, region: str, source) -> dict:
     r = (rec.get("regions") or {}).get(region) or {}
     old, new = norm(r.get("source")), norm(source)
     reads = [*model_readings(r), *cell_rereads(r)]
+    made_by = r.get("read_by")
+    if not made_by and model_readings(r) and (
+            (r.get("note") or "").startswith("두 모델이 다르게 읽음") or ICON_PRECISE_NOTE in (r.get("note") or "")):
+        made_by = model_readings(r)[-1].get("model")  # 1.60.1까지 읽은 칸은 read_by가 없다: 원문은 마지막으로 읽은 모델의 것
+    saved = _icon_core(source, r.get("icon_numbers"))  # 아이콘 그림에 넣어 원문에서 뺀 숫자는 되살려 견준다
     return {"what": "source", "changed": old != new, "chars": len(old), "chars_changed": eventlog.chars_changed(old, new),
             "first": not (r.get("edited_by") or r.get("checked_by")),  # 사람이 이 칸을 처음 저장함
             "flagged": bool(r.get("uncertain")),  # ‘확인 필요’였다
-            "made_by": r.get("read_by") or (rec.get("model") if r.get("source") is not None else None),
+            "made_by": made_by or (rec.get("model") if r.get("source") is not None else None),
             "readings": [x.get("model") for x in reads] or None,
             # 저장한 글과 같게 읽은 모델 (아이콘 이름·공백·전각/반각은 보지 않음): 두 번째 확인이 맞았는지
-            "same_as": [x.get("model") for x in reads if _icon_core(x.get("source")) == _icon_core(source)] or None}
+            "same_as": [x.get("model") for x in reads if _icon_core(x.get("source")) == saved] or None}
 
 
 def _save_source_files(files, region: str, source, paragraph_breaks) -> None:
@@ -570,6 +609,7 @@ def _adopt_precise(cell: dict, b: dict) -> bool:
         cell.pop("icon_changed", None)
         cell["icon_settled"] = True  # ‘아이콘 고침’ 알림 (확인할 칸 아님)
         cell["source"] = prefer_punct(new, b["source"])
+        cell["read_by"] = b.get("model")  # 원문이 된 글을 읽은 모델 (쪽의 model은 1차로 읽은 모델)
         cell["uncertain"] = bool(b.get("uncertain"))
         cell["note"] = " / ".join([s for s in notes if not s.startswith((ICON_CHANGED_NOTE, "아이콘 고친 뒤"))]
                                  + [ICON_PRECISE_NOTE] + ([b["note"]] if b.get("note") else []))
@@ -851,10 +891,7 @@ def add_icon_box(project_dir: Path | str, anchor_occ: str, box) -> dict:
     work = info.game_dir / "work" / "icons"
     r = icons.add_icon(info, work, anchor_occ, tuple(box))
     log.info("아이콘 추가: %s 칸에 %s (%d줄 %d번째)", anchor_occ, r.get("occ"), r.get("line", 0), r.get("order", 0))
-    try:
-        icons.export_review(info, icons.load_scan(work), info.game_dir / "아이콘_검증.xlsx")
-    except OSError:
-        pass
+    _review_due.add(Path(project_dir))
     return r
 
 
@@ -889,12 +926,13 @@ def add_icon_box_region(project_dir: Path | str, file_dir: Path | str, page: int
     work = info.game_dir / "work" / "icons"
     r = icons.add_icon_in_region(info, work, Path(file_dir), int(page), region, tuple(box))
     log.info("아이콘 추가 (빈 영역): %s %s쪽 %s에 %s", file_dir, page, region, r.get("occ"))
+    _review_due.add(Path(project_dir))
     return r
 
 
 @_locked
 def set_icon_box(project_dir: Path | str, occ_id: str, box) -> dict:
-    """사람이 잡은 자리로 아이콘 그림을 다시 자르고 묶음을 다시 정한다 (검증 엑셀도 새로 만든다).
+    """사람이 잡은 자리로 아이콘 그림을 다시 자르고 묶음을 다시 정한다 (검증 엑셀은 flush_icon_review에서).
     {"group", "old", "old_gone", "new_group", "dict", "boxed_number"(상자가 감싼 옆 숫자, 확정할 때 원문에서 뺌),
     "order_conflict"(같은 영역에서 상자 순서가 원문 순서와 어긋나는 다른 자리 id들)}.
     자리가 너무 작으면 ValueError."""
@@ -916,10 +954,7 @@ def set_icon_box(project_dir: Path | str, occ_id: str, box) -> dict:
                    VERTICAL_COVER_MIN if i in part["other_line"] else icons.OVERLAP_MIN)]
     r["run_unfound"] = part["unfound"] + covered
     r["run_vertical"] = any(i in part["other_line"] for i in r["run_unfound"])
-    try:
-        icons.export_review(info, icons.load_scan(work), info.game_dir / "아이콘_검증.xlsx")
-    except OSError:  # 엑셀이 열려 있으면 못 쓴다: 화면 확정에는 필요 없다
-        pass
+    _review_due.add(Path(project_dir))
     return r
 
 
@@ -933,10 +968,7 @@ def swap_icon_boxes(project_dir: Path | str, occ_a: str, occ_b: str) -> dict:
     work = info.game_dir / "work" / "icons"
     r = icons.swap_boxes(info, work, occ_a, occ_b)
     log.info("자리 바꾸기: %s ↔ %s", occ_a, occ_b)
-    try:
-        icons.export_review(info, icons.load_scan(work), info.game_dir / "아이콘_검증.xlsx")
-    except OSError:
-        pass
+    _review_due.add(Path(project_dir))
     return r
 
 
@@ -950,10 +982,7 @@ def absorb_icon_run(project_dir: Path | str, host_occ: str, occ_ids: list[str]) 
     work = info.game_dir / "work" / "icons"
     groups = icons.absorb_into(info, work, host_occ, list(occ_ids))
     log.info("합치기: %s ← %s", host_occ, list(occ_ids))
-    try:
-        icons.export_review(info, icons.load_scan(work), info.game_dir / "아이콘_검증.xlsx")
-    except OSError:
-        pass
+    _review_due.add(Path(project_dir))
     return {"groups": groups}
 
 
@@ -992,10 +1021,7 @@ def set_icon_not_icon(project_dir: Path | str, occ_id: str) -> dict:
     work = info.game_dir / "work" / "icons"
     r = icons.set_not_icon(info, work, occ_id)
     log.info("아이콘 아님: %s", occ_id)
-    try:
-        icons.export_review(info, icons.load_scan(work), info.game_dir / "아이콘_검증.xlsx")
-    except OSError:
-        pass
+    _review_due.add(Path(project_dir))
     return r
 
 
@@ -1008,10 +1034,7 @@ def reopen_icon(project_dir: Path | str, anchor_occ: str, ti: int) -> dict:
     work = info.game_dir / "work" / "icons"
     r = icons.reopen_icon(info, work, anchor_occ, int(ti))
     log.info("확정 아이콘 다시 열기: %s 칸 %d번째 → %s", anchor_occ, int(ti), r.get("occ"))
-    try:
-        icons.export_review(info, icons.load_scan(work), info.game_dir / "아이콘_검증.xlsx")
-    except OSError:
-        pass
+    _review_due.add(Path(project_dir))
     return r
 
 
@@ -1238,10 +1261,7 @@ def keep_sentence_original(project_dir: Path | str, anchor_occ: str, tis: list[i
     log.info("문장만 원본 그대로 %s: %s %d쪽 %s 원문 줄 %s (남긴 줄 %s, 아이콘 아님 %s, 되돌림 %s)",
              "켬" if keep else "끔", o.file_key, o.page, o.region, changed, sorted(kept), done, restored)
     if done or restored:
-        try:
-            icons.export_review(info, icons.load_scan(work), info.game_dir / "아이콘_검증.xlsx")
-        except OSError:
-            pass
+        _review_due.add(Path(project_dir))
     return {"file_dir": fd, "page": o.page, "region": o.region, "keep": keep, "mode": mode, "lines": sorted(kept),
             "changed": changed, "not_icon": done, "restored": restored}
 
@@ -1352,10 +1372,7 @@ def restore_icon(project_dir: Path | str, occ_id: str) -> dict:
     work = info.game_dir / "work" / "icons"
     r = icons.restore_icon(info, work, occ_id)
     log.info("되돌리기: %s → %s", occ_id, r.get("group"))
-    try:
-        icons.export_review(info, icons.load_scan(work), info.game_dir / "아이콘_검증.xlsx")
-    except OSError:
-        pass
+    _review_due.add(Path(project_dir))
     return r
 
 
@@ -1511,6 +1528,8 @@ __all__ = [
     "add_icon_box_region",
     "region_icon_image",
     "set_icon_box",
+    "icon_review_due",
+    "flush_icon_review",
     "swap_icon_boxes",
     "absorb_icon_run",
     "overlapping_icons",

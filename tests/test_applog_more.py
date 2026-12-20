@@ -135,6 +135,21 @@ def test_show_error가_기록된다(qapp, logdir):
     assert "오류 창: 추출 실패 | 연결 안 됨 | 다시 시도" in text and "DETAILKEYKEY" not in text
 
 
+def test_card_text_in_problem_items_and_overflow_stays_out_of_the_log(qapp, logdir):
+    """용어집·엑셀의 막힌 항목과 한글 넣기에서 넘친 글은 화면에만 보이고 로그에는 개수만 남는다."""
+    from app import runlog
+    from app.qt.dialogs import show_problem
+
+    box = show_problem(None, "용어집을 확정하지 못했습니다", items=["'비밀원문'의 번역이 여러 개입니다: '비밀번역'", "빈 번역: 비밀둘"])
+    assert "비밀원문" in box.text() and "비밀둘" in box.detailedText()
+    show_problem(None, "추출 실패", "영역 지정이 필요합니다")
+    runlog.log_compose("f", [{"page": 1, "regions": {"본문": {
+        "status": ["넘침"], "errors": ["글꼴에 없는 글자: 비밀"], "overflow_text": "비밀번역문"}}}], 1.0, 1)
+    text = _read(logdir)
+    assert "비밀" not in text and "항목 2건" in text and "영역 지정이 필요합니다" in text
+    assert "글꼴에 없는 글자 2개; 빠진 글자 5자" in text
+
+
 def _fake_run(monkeypatch, rc=0, out="ok", err="", raise_=None):
     seen = {}
 

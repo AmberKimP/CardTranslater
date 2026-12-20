@@ -76,6 +76,9 @@ def log_erase(name: str, page_metas: list[dict], wall: float, workers: int) -> N
     tlog.info("%s 글자 지우기 [%s] %.1f초 | %s", TIME_TAG, name, wall, " | ".join(x for x in parts if x))
 
 
+NO_GLYPH = "글꼴에 없는 글자: "  # typeset.py가 적는 오류의 머리 (뒤에 번역문의 글자가 이어진다)
+
+
 def log_compose(name: str, page_recs: list[dict], wall: float, workers: int) -> None:
     """한글 넣기 한 번: 문제 칸(쪽·영역·상태·이유)과 상태별 개수, 단계별 시간."""
     counts: dict[str, int] = {}
@@ -95,8 +98,10 @@ def log_compose(name: str, page_recs: list[dict], wall: float, workers: int) -> 
                 problems.append({"page": p, "region": rname, "status": ", ".join(bad)})
             if bad and lines < MAX_LINES:
                 why = [str(x) for x in (rec.get("errors") or []) + (rec.get("warnings") or [])][:3]
+                # 번역문은 로그에 넣지 않는다 (밖으로 나가는 파일이다): 개수만. 글은 결과 보기에 있다
+                why = [f"글꼴에 없는 글자 {len(x) - len(NO_GLYPH)}개" if x.startswith(NO_GLYPH) else x for x in why]
                 if rec.get("overflow_text"):
-                    why.append(f"빠진 글자 «{str(rec['overflow_text'])[:40]}»")
+                    why.append(f"빠진 글자 {len(str(rec['overflow_text']))}자")
                 font = str(rec.get("font_file") or "").replace("\\", "/").split("/")[-1]
                 log.warning("[%s] %s쪽 %s 한글 넣기: %s%s%s", name, p, rname, ", ".join(bad),
                             f" — {'; '.join(why)}" if why else "", f" (글꼴 {font})" if font else "")

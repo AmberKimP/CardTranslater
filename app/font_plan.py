@@ -236,11 +236,33 @@ def catalog() -> list[dict]:
     return font_choices()
 
 
+_labels: tuple[tuple, dict[str, str]] | None = None  # (목록 파일들의 지문, {파일: 이름})
+
+
+def _catalog_labels() -> dict[str, str]:
+    """{목록 글꼴 파일: 이름}. 글꼴 폴더를 훑는 데 20ms쯤 걸려(글꼴마다 부르면 창이 멈춘다) 한 번만 만들고,
+    글꼴 묶음을 설치해 목록 파일이 바뀌면 다시 만든다."""
+    global _labels
+    from app.font_files import bundled_dir, pack_dir
+
+    key: list = []
+    for p in (bundled_dir() / "catalog.json", pack_dir() / "catalog.json", pack_dir() / "pack.json"):
+        try:
+            st = p.stat()
+            key.append((str(p), st.st_mtime_ns, st.st_size))
+        except OSError:
+            key.append((str(p), None, None))
+    got = _labels  # 다른 스레드가 바꿔도 지문과 표가 어긋나지 않게 한 번만 읽는다
+    if got is None or got[0] != tuple(key):
+        got = _labels = (tuple(key), {c["file"]: c["label"] for c in catalog()})
+    return got[1]
+
+
 def label_for(file: str) -> str:
     """글꼴 파일의 보이는 이름 (목록 글꼴은 '본고딕' 같은 이름, PC 글꼴은 글꼴 안의 이름)."""
-    for c in catalog():
-        if c["file"] == file:
-            return c["label"]
+    label = _catalog_labels().get(file)
+    if label is not None:
+        return label
     from app.font_match import font_info
 
     info = font_info(file)

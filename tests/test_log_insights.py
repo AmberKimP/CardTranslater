@@ -86,6 +86,41 @@ def test_source_edit_is_counted_without_its_text(events, tmp_path):  # noqa: F81
     assert "비밀" not in json.dumps(events(), ensure_ascii=False)
 
 
+def test_source_edit_names_the_model_whose_reading_became_the_source(events, tmp_path):  # noqa: F811
+    """두 번째 확인이 다르게 읽은 칸의 원문은 정밀 읽기의 것이다 (쪽의 model은 1차). 예전 칸(read_by 없음)도 메모로 안다."""
+    from app.extract import page_file, run_recheck
+    from app.project import load_project
+
+    proj = make_project(tmp_path, pages=1)
+    f = page_file(proj / "extract", 1)
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"page": 1, "model": "claude-sonnet-5-5", "regions": {
+        "이름": {"source": "다른 글", "uncertain": True, "note": ""}}}, ensure_ascii=False), encoding="utf-8")
+    assert run_recheck(load_project(proj), [1], FakeClient(), base=proj / "extract",
+                       check_model="claude-opus-5-5").disagreed == 1
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    cell = rec["regions"]["이름"]
+    assert cell["read_by"] == "claude-opus-5-5"
+    cell.pop("read_by")  # 1.60.1까지의 칸
+    f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    service.save_source(proj, 1, "이름", cell["source"])
+    e = events("edit.saved")[-1]
+    assert (e["made_by"], e["same_as"], e["changed"]) == ("claude-opus-5-5", ["claude-opus-5-5"], False)
+
+
+def test_same_as_restores_the_number_kept_in_the_icon_picture(events, tmp_path):  # noqa: F811
+    """아이콘 그림에 넣어 원문에서 뺀 숫자가 있으면, 숫자까지 읽은 모델이 ‘같게 읽은 모델’이다."""
+    _info, fd = _project(tmp_path, ["[[coin]]を得る"])
+    reads = [{"model": "claude-sonnet-5-5", "source": "[[?]]を得る"}, {"model": "claude-opus-5-5", "source": "3[[?]]を得る"}]
+    _write_extract(fd, 1, "[[coin]]を得る", uncertain=True, readings=reads)
+    f = fd / "extract" / "pages" / "page-001.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    rec["regions"]["이름"]["icon_numbers"] = [{"index": 0, "text": "3", "side": "before"}]
+    f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    service.save_source(fd, 1, "이름", "[[coin]]を得る")
+    assert events("edit.saved")[-1]["same_as"] == ["claude-opus-5-5"]
+
+
 def test_translation_edits_from_review_and_result(events, tmp_path, capsys):  # noqa: F811
     info, fd = _project(tmp_path, ["[炎]の判定", "水の判定"])
     run = FakeRunner([_reply(["[불꽃]의 판정", "물의 판정"])])

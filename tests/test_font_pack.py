@@ -91,3 +91,20 @@ def test_font_pack_hash_ignores_catalog_and_sees_font_changes(tmp_path):
     assert fonts_hash(tmp_path) == h
     (tmp_path / "a" / "A-Regular.ttf").write_bytes(b"font2")  # 글꼴이 바뀜
     assert fonts_hash(tmp_path) != h
+
+
+def test_font_names_are_listed_once_and_follow_a_new_pack(tmp_path, monkeypatch):
+    """이름을 물을 때마다 글꼴 폴더를 훑지 않는다. 글꼴 묶음을 새로 설치하면(목록 파일이 바뀜) 다시 만든다."""
+    from app import font_plan
+
+    pack = _pack(tmp_path, monkeypatch)
+    calls, real = [], font_plan.catalog
+    monkeypatch.setattr(font_plan, "catalog", lambda: calls.append(1) or real())
+    for c in service.font_choices():
+        assert service.font_label(c["file"]) == c["label"]
+    assert len(calls) == 1
+    (pack / "zzpack").mkdir()
+    (pack / "zzpack" / "ZzPack-Regular.ttf").write_bytes(b"x")
+    (pack / "catalog.json").write_text(json.dumps({"families": [
+        {"dir": "zzpack", "name": "ZzPack", "ko_name": "묶음 글꼴"}]}), encoding="utf-8")
+    assert service.font_label("fonts/zzpack/ZzPack-Regular.ttf") == "ZzPack — 묶음 글꼴" and len(calls) == 2

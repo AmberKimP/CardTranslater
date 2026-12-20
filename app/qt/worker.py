@@ -80,7 +80,7 @@ class Job(QRunnable):
             service.log_job_time(name, time.monotonic() - t0, f"실패: {type(e).__name__}")
             self.signals.failed.emit(f"{e}\n\n{traceback.format_exc(limit=3)}")
             return
-        log.info("작업 끝: %s (%.1f초) → %s", name, time.monotonic() - t0, _brief(result))
+        log.info("작업 끝: %s (%.1f초) → %s", name, time.monotonic() - t0, _brief(result, hide=self.secret_args))
         service.log_job_time(name, time.monotonic() - t0, _state_of(result))
         self.signals.done.emit(result)
 
@@ -116,13 +116,35 @@ def _state_of(result) -> str:
     return str(st) if st else "끝"
 
 
-def _brief(x, limit: int = 300) -> str:
-    s = repr(x)
+def _cut(s: str, limit: int) -> str:
     return s if len(s) <= limit else s[:limit] + "…"
 
 
+def _brief(x, limit: int = 300, hide: bool = False) -> str:
+    """로그에 적을 값 한 토막. 글은 카드 원문·번역문일 수 있어 길이만, 묶음은 개수만, 결과 객체는 상태·숫자만 적는다
+    (이 로그는 ‘로그 묶어서 저장’으로 밖에 나간다. PRD: 원문은 넣지 않는다)."""
+    if x is None or isinstance(x, (bool, int, float)):
+        return repr(x)
+    if isinstance(x, Path):
+        return _cut(str(x), limit)
+    if isinstance(x, str):
+        return f"글 {len(x)}자"
+    if isinstance(x, (list, tuple, set, frozenset)):
+        if x and all(isinstance(v, Path) for v in x):
+            return _cut("[" + ", ".join(v.name for v in x) + "]", limit)
+        return f"{len(x)}개"
+    info = {k: v for k, v in eventlog.summary(x, hide).items() if v is not None}
+    if isinstance(x, dict) and not info:
+        return f"{len(x)}개"
+    return _cut(f"{type(x).__name__}({', '.join(f'{k}={v}' for k, v in info.items())})", limit)
+
+
+CHOICES = ("engine", "model", "mode")  # 코드가 정한 이름이라 글 그대로 적어도 되는 인자
+
+
 def _describe(args, kwargs) -> str:
-    parts = [_brief(a, 120) for a in args] + [f"{k}={_brief(v, 120)}" for k, v in kwargs.items()]
+    parts = [_brief(a, 120) for a in args]
+    parts += [f"{k}={v if k in CHOICES and isinstance(v, str) else _brief(v, 120)}" for k, v in kwargs.items()]
     return "(" + ", ".join(parts) + ")"
 
 

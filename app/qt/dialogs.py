@@ -294,14 +294,18 @@ def group_issue_lines(items: list[str]) -> str:
 
 
 def show_error(parent, title: str, why: str | BaseException, todo: str = "", detail: str | None = None,
-               warn: bool = True) -> QMessageBox:
+               warn: bool = True, log_text: str | None = None) -> QMessageBox:
     """오류·경고 창. 제목=무엇이 안 됐는지, 본문=왜, 아래=무엇을 하면 되는지, 원문 메시지는 ‘자세히 보기’에.
-    why에 예외를 그대로 넘겨도 된다 (글로 바꾼다: QMessageBox.setText는 str만 받아 예외를 넘기면 오류 창 대신 TypeError가 났다)."""
+    why에 예외를 그대로 넘겨도 된다 (글로 바꾼다: QMessageBox.setText는 str만 받아 예외를 넘기면 오류 창 대신 TypeError가 났다).
+    log_text: 본문·자세히에 카드 글이 들어 있을 때 로그에 대신 적을 글."""
     import logging
 
     why = str(why)
-    logging.getLogger("cardtranslater.ui").warning("오류 창: %s | %s | %s%s", title, why, todo,
-                                                   f"\n  자세히: {detail.strip()[:4000]}" if detail else "")
+    if log_text is not None:
+        logging.getLogger("cardtranslater.ui").warning("오류 창: %s | %s", title, log_text)
+    else:
+        logging.getLogger("cardtranslater.ui").warning("오류 창: %s | %s | %s%s", title, why, todo,
+                                                       f"\n  자세히: {detail.strip()[:4000]}" if detail else "")
     box = QMessageBox(parent)
     box.setWindowTitle(title)
     box.setIcon(QMessageBox.Icon.Warning if warn else QMessageBox.Icon.Critical)
@@ -349,12 +353,14 @@ def show_problem(parent, title: str, reason: str = "", todo: str = "", retry_aft
                else _first_line(reason) + "\n(나머지는 ‘자세히 보기’에 있습니다)")
     full = "\n\n".join(x for x in (shown, (detail or "").strip()) if x)
     known = explain_error("\n".join([reason, *items]))
+    # 항목에는 용어집·엑셀의 원문과 번역이 들어 있다: 로그에는 건수만
+    log_text = f"항목 {len(items)}건" if items else None
     if retry_after:  # 사용 한도만이 아니다: 네트워크·서버 문제로 멈춰도 다시 할 시각이 있다
         return show_error(parent, title, known[0] if known else why or "Claude에 요청을 보내지 못해 멈췄습니다.",
-                          f"{retry_after} 이후 다시 누르면 멈춘 곳부터 이어서 합니다.", full)
+                          f"{retry_after} 이후 다시 누르면 멈춘 곳부터 이어서 합니다.", full, log_text=log_text)
     if known:
-        return show_error(parent, title, known[0], todo or known[1], full)
-    return show_error(parent, title, why or "작업을 마치지 못했습니다.", todo or UNKNOWN_TODO, full)
+        return show_error(parent, title, known[0], todo or known[1], full, log_text=log_text)
+    return show_error(parent, title, why or "작업을 마치지 못했습니다.", todo or UNKNOWN_TODO, full, log_text=log_text)
 
 
 def ask_choice(parent, title: str, text: str, buttons: list[tuple[str, str]], default: int | None = None,

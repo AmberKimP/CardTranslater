@@ -1323,3 +1323,55 @@ def test_edit_box_follows_longer_reading_and_explains_paragraph_mark_only_when_u
     QTest.qWait(30)
     assert v.edit.height() <= 3.5 * line  # 짧은 원문은 짧게
     v.close()
+
+
+def test_icon_review_excel_is_written_once_when_the_viewer_closes(qapp, tmp_path, monkeypatch):
+    """아이콘을 고칠 때마다 검증 엑셀을 만들면 화면이 멈춘다: 닫을 때 뒤에서 한 번만, 고친 것이 없으면 만들지 않는다."""
+    from PySide6.QtCore import QThreadPool
+
+    from app import icons
+
+    info, _fd, _files, v = _viewer(qapp, tmp_path, pages=1, name="xl")
+    made, real = [], icons.export_review
+    monkeypatch.setattr(icons, "export_review", lambda *a: made.append(a[2].name) or real(*a))
+    occ = next(x for x in icons.load_scan(info.game_dir / "work" / "icons").occurrences if x.id == v._entries[0]["occ"])
+    service.set_icon_box(info.dir, occ.id, occ.box)
+    service.set_icon_box(info.dir, occ.id, occ.box)
+    assert made == [] and service.icon_review_due(info.dir)
+    v.done(0)
+    QThreadPool.globalInstance().waitForDone(5000)
+    qapp.processEvents()
+    assert made == ["아이콘_검증.xlsx"] and not service.icon_review_due(info.dir)
+    service.flush_icon_review(info.dir)
+    assert len(made) == 1
+
+    def locked(*_a):
+        raise PermissionError("엑셀이 열려 있음")
+    service.set_icon_box(info.dir, occ.id, occ.box)
+    monkeypatch.setattr(icons, "export_review", locked)
+    service.flush_icon_review(info.dir)
+    assert service.icon_review_due(info.dir)  # 못 썼으면 다음에 닫을 때 다시
+    monkeypatch.setattr(icons, "export_review", real)
+    service.find_icons(info.dir, suggest=False)  # 다시 찾으면 새로 만드므로 미룬 것은 버린다
+    assert not service.icon_review_due(info.dir)
+
+
+def test_dictionary_shapes_are_measured_again_only_when_the_picture_changes(qapp, tmp_path, monkeypatch):
+    import numpy as np
+
+    from app import icons
+
+    info, _fd, _files, _v = _viewer(qapp, tmp_path, pages=1, name="shape")
+    png = icons.icons_dir(info) / "dot.png"
+    png.parent.mkdir(parents=True, exist_ok=True)
+    pic = np.full((40, 40, 4), 255, np.uint8)
+    pic[10:30, 10:30, :3] = 0
+    icons.save_png(pic, png)
+    icons.save_dictionary(info, {"icons": {"dot": {"file": "dot.png", "number": ""}}})
+    calls, real = [], icons.shape_pair
+    monkeypatch.setattr(icons, "shape_pair", lambda a: calls.append(1) or real(a))
+    first = icons._known_shapes(info)["dot"]
+    assert icons._known_shapes(info)["dot"][0] is first[0] and len(calls) == 1
+    pic[5:35, 18:22, :3] = 0  # 그림을 바꾸면 다시 셈한다
+    icons.save_png(pic, png)
+    assert icons._known_shapes(info)["dot"][0] is not first[0] and len(calls) == 2

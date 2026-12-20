@@ -581,7 +581,7 @@ class Op:
         if self._rec is None:
             return
         try:
-            self.add(**_summary(res, self.hide))
+            self.add(**summary(res, self.hide))
             state = self.extra.get("state")
             if state in STOP_STATES:
                 self.outcome = "stopped"
@@ -593,7 +593,8 @@ class Op:
             pass
 
 
-def _summary(res, hide: bool) -> dict:
+def summary(res, hide: bool = False) -> dict:
+    """결과에서 글(원문·번역문)을 빼고 상태·숫자·개수만. 사람용 로그의 ‘작업 끝’ 줄(app/qt/worker.py)도 이것을 쓴다."""
     get = res.get if isinstance(res, dict) else lambda k: getattr(res, k, None)
     out: dict = {}
     if isinstance(res, (list, tuple, set)):

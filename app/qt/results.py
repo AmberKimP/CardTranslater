@@ -813,7 +813,7 @@ class ResultViewer(QDialog):
     # ---- 문단 글꼴 (‘문단마다’ 영역)
     def _font_list(self) -> list[tuple[str, str]]:
         if self._fonts is None:
-            self._fonts = [(f["file"], service.font_label(f["file"])) for f in service.font_choices()]
+            self._fonts = [(f["file"], f["label"]) for f in service.font_choices()]
         return self._fonts
 
     def _rebuild_paragraphs(self, load: bool = False):

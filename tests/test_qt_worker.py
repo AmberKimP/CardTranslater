@@ -4,6 +4,7 @@ start()의 보관·정리, run_with_dialog의 진행률 창. 실제 Claude·API 
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -134,13 +135,24 @@ def test_state_of_variants():
     assert worker._state_of(None) == "끝" and worker._state_of({"x": 1}) == "끝"
 
 
-def test_brief_and_describe_cut_long_values():
-    """_brief는 길면 …으로 자르고, _describe는 위치·이름 인자를 한 줄로 만든다."""
-    assert worker._brief("a" * 10, 300) == repr("a" * 10)
-    cut = worker._brief("x" * 500, 20)
+def test_brief_and_describe_keep_numbers_and_paths_only():
+    """글은 길이만, 묶음은 개수만. 숫자·경로와 코드가 정한 선택(engine 등)은 그대로, 긴 경로는 …으로 자른다."""
+    cut = worker._brief(Path("x" * 500), 20)
     assert len(cut) == 21 and cut.endswith("…")
-    text = worker._describe((1, "가"), {"k": [1, 2]})
-    assert text == "(1, '가', k=[1, 2])"
+    text = worker._describe((1, None, "가나", Path("p")), {"k": [1, 2], "engine": "api", "files": [Path("a/b"), Path("c")]})
+    assert text == "(1, None, 글 2자, p, k=2개, engine=api, files=[b, c])"
+    assert worker._brief({"원문": "번역"}) == "1개" and worker._brief({"state": "done", "글": "가"}) == "dict(state=done)"
+
+
+def test_card_text_never_reaches_the_log(caplog):
+    """작업의 인자·결과에 든 카드 원문·번역문은 사람이 읽는 로그에 남지 않는다 (‘로그 묶어서 저장’으로 밖에 나간다)."""
+    res = service.RereadResult("done", source="비밀원문", note="비밀메모", spent_usd=0.25)
+    for out in (res, "비밀글", ["비밀칸"], {"비밀키": "비밀값"}, {"state": "done", "source": "비밀원문"}):
+        job = worker.Job(lambda *_a, _out=out, **_k: _out, "비밀인자", ["비밀목록"], text="비밀번역", with_progress=False)
+        with caplog.at_level("DEBUG", logger="cardtranslater"):
+            job.run()
+    assert caplog.text.count("작업 끝") == 5 and "비밀" not in caplog.text
+    assert "RereadResult(spent_usd=0.25, state=done)" in caplog.text
 
 
 def test_secret_args_are_hidden_in_description():
@@ -148,7 +160,7 @@ def test_secret_args_are_hidden_in_description():
     job = worker.Job(lambda *a, **k: None, "AIzaSECRET", token="TOPSECRET", with_progress=False, secret_args=True)
     assert job._describe() == "(인자 2개 가림)"
     assert "SECRET" not in job._describe()
-    open_job = worker.Job(lambda *a, **k: None, "보임", with_progress=False)
+    open_job = worker.Job(lambda *a, **k: None, Path("보임"), with_progress=False)
     assert "보임" in open_job._describe()
 
 

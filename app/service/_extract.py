@@ -277,6 +277,9 @@ def find_icons(project_dir: Path | str, *, engine: str = "claude-code", client=N
     if not icons.token_count(info):
         return IconScanResult("done")
     work = info.game_dir / "work" / "icons"
+    from app.service._cells_icons import drop_icon_review  # _cells_icons가 이 모듈을 부르므로 여기서
+
+    drop_icon_review(project_dir)
     res = icons.scan(info, work)
     out = IconScanResult("done", auto=res.auto)
     if not res.occurrences:

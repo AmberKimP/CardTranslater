@@ -1732,6 +1732,9 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
                                          "note": f"{head} ({first_model}: {a['source']} / "
                                                  f"{check_model}: {b['source']}). {b.get('note', '')}".strip(),
                                          "readings": readings,
+                                         # 원문이 된 글을 읽은 모델 (쪽의 model은 1차). 같게 읽었으면 1차 그대로
+                                         **({"read_by": check_model} if not same
+                                            else {"read_by": a["read_by"]} if a.get("read_by") else {}),
                                          **({"rereads": a["rereads"]} if a.get("rereads") else {})}
                     out.disagreed += 1
             # 다시 읽을 칸 목록에서는 이번에 고친 칸만 뺀다: 건너뛴 칸이 아직 확인 필요이거나 읽는 동안 ‘닮은 한자’로

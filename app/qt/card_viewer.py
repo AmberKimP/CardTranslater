@@ -1553,6 +1553,8 @@ class CardViewer(CardFillMixin, QDialog):
             return
         if self._leave_ok():
             super().done(r)
+            if service.icon_review_due(self.project_dir):  # 고친 아이콘을 검증 엑셀에: 뒤에서 한 번 (조작마다 하면 멈춘다)
+                worker.start(worker.Job(service.flush_icon_review, self.project_dir, with_progress=False, chime=False))
 
     # ------------------------------------------------------------ 알림
     def _flash(self, text: str, kind: str = "info") -> None:

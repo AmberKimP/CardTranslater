@@ -2003,6 +2003,20 @@ def _split_old_groups(res: ScanResult) -> None:
 
 
 MATCH_KNOWN_MIN = 0.6  # 사전 그림으로 찾을 때 이 이상 닮아야 그 자리로 본다 (정규화 상관)
+_shape_cache: dict[str, tuple[tuple[int, int], tuple]] = {}  # 그림 경로 -> ((수정 시각, 크기), 모양)
+
+
+def _picture_shape(p: Path):
+    """사전 그림의 모양 (그림 파일이 바뀌지 않았으면 전에 셈한 것: 아이콘 자리를 저장할 때마다 사전 전체를 다시 셈하면
+    화면이 0.5초씩 멈추고, 사전이 커질수록 길어진다)."""
+    st = p.stat()
+    stamp = (st.st_mtime_ns, st.st_size)
+    got = _shape_cache.get(str(p))
+    if got is None or got[0] != stamp:
+        got = _shape_cache[str(p)] = (stamp, shape_pair(_cells.load_png(p)))
+    return got[1]
+
+
 def _known_shapes(info) -> dict:
     """사전 이름 -> (모양, 그림에 넣은 숫자 | None=예전 항목)."""
     d = load_dictionary(info)
@@ -2010,8 +2024,10 @@ def _known_shapes(info) -> dict:
     for name, e in d["icons"].items():
         p = icons_dir(info) / e.get("file", f"{name}.png")
         if p.exists():
-            out[name] = (shape_pair(_cells.load_png(p)), entry_number(e))
+            out[name] = (_picture_shape(p), entry_number(e))
     return out
+
+
 def variant_name(name: str, entry_num: str, occ_num: str) -> str:
     """사전 이름에서 그림 속 숫자를 빼고 이 자리의 숫자를 앞에 ‘숫자_’로 붙인다.
     2coinup(2) → 5_coinup, coin_crate_2(2) → 5_coin_crate, 숫자 없는 coin_crate("") → 5_coin_crate.
