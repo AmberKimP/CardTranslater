@@ -53,6 +53,28 @@ def set_text(file_dir: Path | str, page: int, region: str, ko, base, paragraph_b
     workspace.write_file_settings(fd, data)
 
 
+def rebase(file_dir: Path | str, changed: dict[str, tuple[str, str]], source_of) -> int:
+    """앱이 저장된 초벌 번역을 바로잡았을 때 {원문: (예전 번역, 새 번역)}, 그 번역을 고친 칸의 base를 새 번역으로 옮긴다
+    (그대로 두면 사람이 고친 번역이 ‘그 뒤에 바뀐 칸’으로 보여 쓰이지 않는다). 옮긴 칸 수.
+    source_of(page, region): 그 칸의 원문 (태그 칸은 라벨 목록)."""
+    n = 0
+    for page, regs in load(file_dir).items():
+        for region, e in regs.items():
+            src, base = source_of(page, region), norm(e.get("base"))
+            if isinstance(src, list):  # 태그 칸: 라벨마다 따로 번역해 줄로 이은 것
+                olds = base.split("\n")
+                if len(olds) != len(src):
+                    continue
+            else:
+                src, olds = [src], [base]
+            new = "\n".join(norm(changed[s][1]) if s in changed and norm(changed[s][0]) == old else old
+                            for s, old in zip(src, olds))
+            if new != base:
+                set_text(file_dir, page, region, e.get("ko"), new, e.get("paragraph_breaks"))
+                n += 1
+    return n
+
+
 def edit_for(edits: dict, page: int, region: str, current) -> dict | None:
     """지금 번역(current)에 쓸 고친 것 (없거나 엑셀이 그 뒤에 바뀌었으면 None)."""
     e = (edits.get(int(page)) or {}).get(region)

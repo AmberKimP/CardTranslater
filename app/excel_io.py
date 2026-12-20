@@ -223,7 +223,11 @@ def read_human_edits(xlsx_path: Path) -> dict:
             if not key:
                 continue
             vals = {h: r[ix[h]] for h in KEEP_COLS if h in ix}
-            edited = ("초벌 번역" in ix and vals.get("번역") != r[ix["초벌 번역"]]) or vals.get("메모") or vals.get("글자 크기")
+            if "초벌 번역" in ix and vals.get("번역") == r[ix["초벌 번역"]]:
+                vals.pop("번역", None)  # 메모·글자 크기만 적은 행: 번역은 사람이 고친 것이 아니므로 새 초벌 번역을 따른다
+                edited = vals.get("메모") or vals.get("글자 크기")
+            else:
+                edited = "초벌 번역" in ix or vals.get("메모") or vals.get("글자 크기")
             if edited:
                 out[prefix + str(key)] = vals
     return out

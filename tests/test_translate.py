@@ -209,6 +209,82 @@ def test_keep_brackets_restores_corner_brackets():
     assert "「」" in SYSTEM_PROMPT and "become Korean" not in SYSTEM_PROMPT
 
 
+def test_brackets_that_are_not_in_the_source_are_dropped():
+    from app.translate import _judge_new, drop_added_brackets
+
+    gl = [{"source": "炎の塔", "ko": "불꽃 탑"}, {"source": "炎", "ko": "불꽃"}, {"source": "札", "ko": "패"},
+          {"source": "裏返す", "ko": "뒤집다"}]
+
+    def drop(src, ko):
+        return drop_added_brackets(src, ko, gl)
+
+    # 원문에 괄호가 없으면 모두 뗀다. 아이콘 [[ ]]은 붙어 있어도 그대로
+    assert drop("札を[[coin]]裏返す", "[패]를[[coin]][뒤집다]") == "패를[[coin]]뒤집다"
+    assert drop("札[[coin]]", "[패 [[coin]]]") == "패 [[coin]]"
+    # 원문에 있는 괄호는 그 말의 번역만 남긴다 (전각 괄호·서식 태그·순서가 달라도)
+    assert drop("［炎］の札を裏返す", "[패]를 [불꽃]으로 [뒤집다]") == "패를 [불꽃]으로 뒤집다"
+    assert drop("【<b>炎</b>】札", "[패] [<b>불꽃</b>]") == "패 [<b>불꽃</b>]"
+    assert drop("［炎］と炎の塔", "[불꽃 탑]과 [불꽃]") == "불꽃 탑과 [불꽃]"
+    assert drop("［大きな炎］の札", "[패]의 [큰 불꽃]") == "패의 [큰 불꽃]"
+    # 수가 맞으면 그대로, 남길 것을 찾지 못하면 건드리지 않는다
+    assert drop("［炎］の札", "[화염]의 패") == "[화염]의 패"
+    assert drop("［水］の札", "[물]의 [패]") == "[물]의 [패]"
+    assert _judge_new("札", "[패]", gl, None)["ko"] == "패"
+    # 아이콘으로 시작하는 괄호, 이름 모르는 아이콘, 전각 괄호
+    assert drop("[[[coin]]炎]", "[불꽃 [[coin]]]") == "[불꽃 [[coin]]]"
+    assert drop("[[?]]札", "[[[?]] 패]") == "[[?]] 패"
+    assert drop("札", "［패］") == "패"
+    # 확정 번역에 본래 괄호가 있으면 떼지 않는다
+    assert drop_added_brackets("札を引く", "[패]를 뽑는다", [{"source": "札を", "ko": "[패]"}]) == "[패]를 뽑는다"
+
+
+def test_saved_translation_loses_added_brackets_without_asking_again(tmp_path, monkeypatch):
+    """저장된 번역은 모델을 부르지 않고 고치고, 결과 보기에서 고친 칸과 검수 엑셀도 새 번역을 따른다."""
+    from openpyxl import load_workbook
+
+    from app import card_edits
+    from app.translate import save_cache
+
+    info, fd = _project(tmp_path, ["金貨を得る", "金貨を失う"], terms=JOSA_GL)
+    save_cache(info.dir, {s: {"ko": ko, "status": [], "by": "local:x", "terms_used": {"金貨": "금화"}}
+                          for s, ko in (("金貨を得る", "[금화]를 얻는다"), ("金貨を失う", "[금화]를 잃는다"))})
+    [x] = service.export_project_excel(info.dir)
+    wb = load_workbook(x)  # 번역은 그대로 두고 메모만 적은 행도 새 번역을 따라야 한다
+    for i in (2, 3):
+        wb["카드"].cell(i, [c.value for c in wb["카드"][1]].index("메모") + 1).value = "확인함"
+    wb.save(x)
+    card_edits.set_text(fd, 1, "이름", "금화를 챙긴다", "[금화]를 얻는다", [1])
+    run = FakeRunner([])
+    with monkeypatch.context() as m:  # 엑셀이 열려 있으면 이번에는 두고 다음 실행에 바로잡는다
+        m.setattr("app.service._translate_erase._can_write", lambda p: False)
+        r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+        assert r.clean_waiting == 2 and "엑셀을 닫고" in r.excel_note
+        assert not r.cleaned and load_cache(info.dir)["金貨を失う"]["ko"] == "[금화]를 잃는다"
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    assert r.state == "done" and run.calls == [] and (r.cached, len(r.cleaned)) == (2, 2)
+    assert load_cache(info.dir)["金貨を失う"]["ko"] == "금화를 잃는다"
+    e = card_edits.edit_for(card_edits.load(fd), 1, "이름", "금화를 얻는다")
+    assert (e["ko"], e["paragraph_breaks"]) == ("금화를 챙긴다", [1])
+    ws = load_workbook(x)["카드"]
+    col = [c.value for c in ws[1]].index("번역") + 1
+    assert [ws.cell(i, col).value for i in (2, 3)] == ["금화를 챙긴다", "금화를 잃는다"]
+
+
+def test_edit_of_a_tag_cell_follows_the_cleaned_labels(tmp_path, monkeypatch):
+    from app import card_edits
+
+    store = {}
+    monkeypatch.setattr(workspace, "file_settings", lambda fd: store)
+    monkeypatch.setattr(workspace, "write_file_settings", lambda fd, data: None)
+    card_edits.set_text(tmp_path, 1, "태그", ["불", "숲"], ["[불꽃]", "나무"])
+    card_edits.set_text(tmp_path, 2, "본문", "다른 글", "[불꽃]")  # 번역은 같지만 원문에 괄호가 있어 바뀌지 않은 칸
+    sources = {1: ["炎", "木"], 2: "［炎］"}
+    assert card_edits.rebase(tmp_path, {"炎": ("[불꽃]", "불꽃")}, lambda p, _r: sources[p]) == 1
+    edits = card_edits.load(tmp_path)
+    assert card_edits.edit_for(edits, 1, "태그", ["불꽃", "나무"])["ko"] == ["불", "숲"]
+    assert card_edits.edit_for(edits, 2, "본문", "[불꽃]")["ko"] == "다른 글"
+
+
 def test_translate_batches_run_concurrently_and_pause_keeps_sent_batches(tmp_path, monkeypatch):
     """묶음 여러 개를 동시에 보내고, 한도에 걸리면 이미 보낸 묶음은 받아 저장한 뒤 멈춘다."""
     import threading

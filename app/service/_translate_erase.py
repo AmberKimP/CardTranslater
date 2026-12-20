@@ -25,6 +25,33 @@ from app.service import _settings
 TRANSLATE_MODELS = {"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5"}
 
 
+def _can_write(path: Path) -> bool:
+    """파일이 없거나 지금 고쳐 쓸 수 있는가 (엑셀에서 열려 있으면 False)."""
+    try:
+        with open(path, "r+b"):
+            return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+def _rebase_edits(file_dirs, cleaned: dict) -> None:
+    """초벌 번역을 바로잡은 칸에서 사람이 고쳐 둔 번역이 계속 쓰이게 한다 (card_edits.rebase)."""
+    from app import card_edits
+    from app.excel_io import source_of
+    from app.extract import load_extracted
+    from app.project import load_project
+
+    for fd in file_dirs:
+        if card_edits.load(fd):
+            try:
+                proj, extracted = load_project(fd), load_extracted(fd)
+            except FileNotFoundError:
+                continue  # 영역이 아직 없는 파일
+            card_edits.rebase(fd, cleaned, lambda p, r, a=proj, b=extracted: source_of(a, b, p, r)[0])
+
+
 def translate_project(project_dir: Path | str, *, model: str = "sonnet", engine: str = "claude-code",
                       client=None, progress: _base.ProgressFn | None = None, cancel: _base.CancelToken | None = None,
                       files: list | None = None):
@@ -63,11 +90,17 @@ def translate_project(project_dir: Path | str, *, model: str = "sonnet", engine:
 
     r = run_translate(info.dir, sources, terms, client, model_id, by=label, game=info.game,
                       work_dir=info.dir / "work" / "translate", progress=progress or _base._noop, cancel=cancel,
-                      icons=load_dictionary(info)["icons"])
+                      icons=load_dictionary(info)["icons"],
+                      clean_saved=_can_write(info.game_dir / "번역_검수.xlsx"))
+    if r.cleaned:  # 결과 보기에서 고친 번역을 바로잡은 초벌 번역에 이어 준다 (검수 엑셀을 다시 만들기 전에)
+        _rebase_edits(workspace.file_dirs(info), r.cleaned)
+    if r.clean_waiting:
+        r.excel_note = (f"원문에 없는 괄호가 든 번역 {r.clean_waiting}칸은 검수 엑셀이 열려 있어 고치지 않았습니다. "
+                        "엑셀을 닫고 다시 번역하면 고칩니다 (AI에 다시 묻지 않습니다)")
     if r.state == "done":
         if not partial or info.status == "translated":
             workspace.set_status(info, "translated")
-    if (r.translated or r.from_glossary) and (info.game_dir / "번역_검수.xlsx").exists():
+    if (r.translated or r.from_glossary or r.cleaned) and (info.game_dir / "번역_검수.xlsx").exists():
         # 검수 엑셀이 이미 있으면 새 번역으로 다시 만든다 (한글 넣기는 엑셀을 먼저 쓰므로, 옛 번역이 남지 않게).
         # 중간에 멈췄거나 일부 칸을 못 했어도 저장한 번역이 있으면 한다 (다음 실행에는 새 번역이 없을 수 있다).
         # 사람이 엑셀에서 고친 번역·메모·글자 크기는 옮겨 담는다.

@@ -50,7 +50,8 @@ Rules:
   (do not change them to “ ” or ‘ ’). Do not add quotation marks or brackets that are not in the source.
 - Keep the same number of lines: the source line breaks (\\n) mark where the card breaks lines.
 - Keep [[icon]] placeholders unchanged (move them only to fit Korean word order).
-  Keep card brackets such as [炎] as [ ] around the translated glossary word, e.g. [불꽃].
+  Only where the source itself prints brackets, such as [炎], keep them as [ ] around the translated word, e.g. [불꽃].
+  Never put [ ] around a glossary word that has no brackets in the source.
   Keep formatting tags <b> </b> <i> </i> <c1> </c1> around the corresponding Korean words.
 - Card names: short and natural. Do not add explanations.
 - Keep numbers, + signs, and HP/POW style abbreviations as they are."""
@@ -157,7 +158,7 @@ def _must_retry(status: list[str]) -> list[str]:
 
 def _judge_new(source: str, ko: str, glossary: list[dict], icons: dict | None) -> dict:
     """새로 받은 번역 하나를 다듬고 검사한 캐시 값 {"ko", "status", "missing_terms", "josa_fixed"}."""
-    ko = keep_brackets(source, ko)
+    ko = drop_added_brackets(source, keep_brackets(source, ko), glossary)
     wrong = [e for e in josa_errors(source, ko, glossary, icons) if josa.is_sure(e)]
     if wrong:
         ko = josa.fix_particles(ko, glossary, icons, look=terms_in(source, glossary), sure_only=True)
@@ -245,6 +246,45 @@ def keep_brackets(source: str, ko: str) -> str:
     return ko
 
 
+# 낱말을 묶은 대괄호 한 쌍. [[아이콘]]은 먼저 _PLACEHOLDER로 가려 괄호로 세지 않는다
+_SQUARE = re.compile(r"[\[［【〔]([^\[\]［］【】〔〕]*)[\]］】〕]")
+_PLACEHOLDER = re.compile(r"\[\[[^\[\]]*\]\]")
+_HIDDEN = chr(0xE000)  # 개인용 문자: 카드 글에 나오지 않는다
+_TAG = re.compile(r"</?[a-z]+\d*>")
+
+
+def _bracketed(text: str) -> list[str]:
+    """[[아이콘]]을 가린 글에서 대괄호 안의 말들 (서식 태그는 빼고)."""
+    return [_TAG.sub("", m[1]).strip() for m in _SQUARE.finditer(text)]
+
+
+def drop_added_brackets(source: str, ko: str, glossary: list[dict]) -> str:
+    """원문에 없는데 번역이 붙인 [ ]를 뗀다 (작은 모델은 용어집 낱말마다 괄호를 붙인다).
+    원문에도 괄호가 있으면 그 말의 번역을 묶은 것만 남긴다. 어느 것인지 다 찾지 못하거나, 원문에 든 용어의
+    확정 번역에 본래 괄호가 있으면 고치지 않는다."""
+    inside = _bracketed(_PLACEHOLDER.sub(_HIDDEN, source))
+    shown = _PLACEHOLDER.sub(_HIDDEN, ko)
+    found = _bracketed(shown)
+    if len(found) <= len(inside) or any(_bracketed(t["ko"] or "") for t in terms_in(source, glossary)):
+        return ko
+    keep: set[int] = set()
+    for word in inside:
+        # 괄호 안 전체가 용어면 그 번역과 같은 것을 먼저, 없으면 안에 든 용어가 모두 쓰인 것을 남긴다
+        exact = next((t["ko"] for t in glossary if t["ko"] and word in (t["source"], *t.get("variants", []))), None)
+        used = [t["ko"] for t in terms_in(word, glossary) or [g for g in glossary if g["source"] in word] if t["ko"]]
+        left = [(i, w) for i, w in enumerate(found) if i not in keep]
+        hit = next((i for i, w in left if w == (exact or word)), None)
+        if hit is None and used:
+            hit = next((i for i, w in left if all(ko_term_used(k, w) for k in used)), None)
+        if hit is None:
+            return ko
+        keep.add(hit)
+    order = iter(range(len(found)))
+    shown = _SQUARE.sub(lambda m: m[0] if next(order) in keep else m[1], shown)
+    icons = iter(_PLACEHOLDER.findall(ko))
+    return re.sub(_HIDDEN, lambda _m: next(icons), shown)
+
+
 def lookup(cache: dict, source) -> dict | None:
     """원문(문자열 또는 태그 목록) -> 캐시 항목."""
     if isinstance(source, list):
@@ -272,6 +312,8 @@ class TranslateResult:
     leftover: list[str] = field(default_factory=list)  # 다시 번역해도 일본어가 남은 원문
     josa_wrong: list[str] = field(default_factory=list)  # 조사를 확인할 원문 (예전 번역: 고치지 않고 표시만)
     josa_fixed: list[str] = field(default_factory=list)  # 이번에 받은 번역에서 조사를 고친 원문
+    cleaned: dict[str, tuple[str, str]] = field(default_factory=dict)  # 괄호를 바로잡은 저장된 번역 {원문: (예전, 새)}
+    clean_waiting: int = 0  # 바로잡을 괄호가 있지만 clean_saved가 꺼져 다음 실행으로 미룬 칸
     reason: str = ""
     retry_after: str | None = None
     equiv_usd: float = 0.0
@@ -306,8 +348,9 @@ def _icon_hint(batch, icons: dict | None) -> str:
     "step": "translate", **eventlog.where(project_dir), "model": model, "engine": getattr(client, "engine", "api")})
 def run_translate(project_dir: Path, sources, glossary: list[dict], client, model: str, *,
                   game: str, work_dir: Path, progress=None, cancel=None,
-                  icons: dict | None = None, by: str | None = None) -> TranslateResult:
+                  icons: dict | None = None, by: str | None = None, clean_saved: bool = True) -> TranslateResult:
     """icons: 게임 아이콘 사전 {이름: {"meaning", ...}}. by: 캐시에 남길 번역한 이 (None이면 모델 이름).
+    clean_saved: 저장된 번역의 괄호도 바로잡는다 (검수 엑셀에 옮길 수 없을 때는 꺼서 다음 실행에 한다).
     묶음 하나의 답이 깨져도(CardError) 나머지 묶음은 계속하고, 못 한 칸이 있으면 끝에 blocked로 알린다."""
     from app.extract import Paused, _iso_after, _pipelined, extract_workers
     from app.extract_cc import CardError, NotAvailable
@@ -326,7 +369,14 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
     for text, region, kind in items:
         if text in cache and not _stale(cache[text], text, glossary):
             if cache[text].get("by") != "glossary":  # 검사 규칙이 바뀌었을 수 있으니 상태만 다시 매긴다 (모델 호출 없음)
-                cache[text]["ko"] = keep_brackets(text, cache[text]["ko"])  # 예전 번역의 “ ”도 「」로
+                # 예전 번역의 “ ”도 「」로, 원문에 없는 [ ]도 뗀다
+                old = cache[text]["ko"]
+                new = drop_added_brackets(text, keep_brackets(text, old), glossary)
+                if new != old and clean_saved:
+                    cache[text]["ko"] = new
+                    res.cleaned[text] = (old, new)
+                elif new != old:
+                    res.clean_waiting += 1
                 st, missing = check(text, cache[text]["ko"], glossary, icons)
                 if cache[text].get("josa_fixed"):
                     st.append(STATUS_JOSA_FIXED)  # 번역할 때 고친 표시는 그대로 둔다
