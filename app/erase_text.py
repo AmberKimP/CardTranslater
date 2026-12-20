@@ -28,6 +28,7 @@ numpy 배열만 다룬다(PDF·화면을 모름).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import re
 import cv2
@@ -177,19 +178,65 @@ class TextMask:
     dividers: list[tuple[int, int, int, int]] = field(default_factory=list)  # 남긴 가로 구분선 (x0,y0,x1,y1)
 
 
-def _outlined(I: np.ndarray, c) -> bool:
+class _Piece(NamedTuple):
+    """배경과 크게 다른 덩어리 하나. 마스크는 덩어리 상자만큼만 둔다: 조각이 수백 개라 영역 크기로 두면 조각마다
+    영역 전체를 훑게 된다 (지우기 시간의 대부분이었다)."""
+    mask: np.ndarray  # h×w bool (덩어리 상자에 꼭 맞음)
+    x: int  # 상자 왼쪽 위 (영역 그림 좌표)
+    y: int
+    color: np.ndarray  # 평균색
+    area: int
+    edge: bool = False  # 위·아래 가장자리에 걸쳤지만 글자로 받아들인 것
+
+    @property
+    def w(self) -> int:
+        return self.mask.shape[1]
+
+    @property
+    def h(self) -> int:
+        return self.mask.shape[0]
+
+    @property
+    def size(self) -> int:
+        return max(self.w, self.h)
+
+    @property
+    def x1(self) -> int:  # 마지막 열 (포함)
+        return self.x + self.w - 1
+
+    @property
+    def y1(self) -> int:  # 마지막 줄 (포함)
+        return self.y + self.h - 1
+
+    @property
+    def window(self) -> tuple[slice, slice]:
+        return np.s_[self.y:self.y + self.h, self.x:self.x + self.w]
+
+
+def _around(c: _Piece, shape: tuple, outer: int, inner: int = 0) -> tuple[tuple[slice, slice], np.ndarray]:
+    """덩어리를 outer px 넓힌 자리 (inner가 있으면 inner px 넓힌 자리를 뺀 고리). (영역 그림에서의 창, 창 크기 bool)"""
+    top, left = min(outer, c.y), min(outer, c.x)
+    win = np.s_[c.y - top:min(shape[0], c.y + c.h + outer), c.x - left:min(shape[1], c.x + c.w + outer)]
+    m = np.zeros((win[0].stop - win[0].start, win[1].stop - win[1].start), np.uint8)
+    m[top:top + c.h, left:left + c.w] = c.mask
+    ring = cv2.dilate(m, _disk(outer)).astype(bool)
+    if inner:
+        ring &= ~cv2.dilate(m, _disk(inner)).astype(bool)
+    return win, ring
+
+
+def _outlined(I: np.ndarray, c: _Piece) -> bool:
     """덩어리 둘레(2~4px 고리)가 고른 한 색이고 덩어리 색과 크게 다르면 테두리 두른 글자 획."""
-    comp = c[0]
-    ring = cv2.dilate(comp.astype(np.uint8), _disk(4)).astype(bool) & ~cv2.dilate(comp.astype(np.uint8), _disk(1)).astype(bool)
+    win, ring = _around(c, I.shape, 4, 1)
     if ring.sum() < 20:
         return False
-    rp = I[ring]
+    rp = I[win][ring]
     med = np.median(rp, axis=0)
     coherent = float((np.abs(rp - med).max(axis=1) < COLOR_TOL).mean())
-    if coherent < 0.6 or float(np.abs(med - c[1]).max()) < 100:
+    if coherent < 0.6 or float(np.abs(med - c.color).max()) < 100:
         return False
     # 글자 테두리는 흰 글자 + 어두운 테두리(또는 그 반대)다. 납선에 둘러싸인 색유리 조각은 빼다
-    col = np.asarray(c[1])
+    col = np.asarray(c.color)
     light_on_dark = col.min() >= 190 and med.max() <= 110
     dark_on_light = col.max() <= 80 and med.min() >= 170
     return bool(light_on_dark or dark_on_light)
@@ -220,12 +267,12 @@ def text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndarr
     busy = texture >= 8.0
 
     # inbox는 가장자리에 걸친 글자만큼 넓어진다
-    cands, edge_glyphs, lines = _glyph_candidates(I, lum, lmed, strong_all, inbox, busy, box, bw, bh)
+    cands, lines = _glyph_candidates(I, lum, lmed, strong_all, inbox, busy, box, bw, bh)
     cands, glyph, dividers = _drop_divider_parts(cands, lines, box)
 
     notes: list[str] = []
     if not busy:
-        keep = _keep_paper_glyphs(I, cands, glyph, near, lum, lmed, texture, sel, strong_all, inbox, edge_glyphs, box)
+        keep = _keep_paper_glyphs(I, cands, glyph, near, lum, lmed, texture, sel, strong_all, inbox, box)
     else:
         keep = _keep_picture_glyphs(I, cands, inbox, box, notes)
     _fill_band_glyphs(keep, bands, I, inbox)
@@ -287,14 +334,12 @@ def _band_backgrounds(I: np.ndarray, med: np.ndarray, D: np.ndarray, bw: int, bh
 
 def _glyph_candidates(I: np.ndarray, lum: np.ndarray, lmed: np.ndarray, strong_all: np.ndarray, inbox: np.ndarray,
                       busy: bool, box: tuple[int, int, int, int], bw: int, bh: int):
-    """배경과 크게 다른 덩어리 중 글자 후보 (cands, edge_glyphs, lines).
-    cands [(덩어리, 평균색, 넓이, 큰 변)], edge_glyphs: 위·아래 가장자리에 걸쳐 글자로 받아들인 덩어리 id,
-    lines: 가로 구분선 [(세로 중심, 두께, 상자)]. 가장자리에 걸친 글자만큼 inbox를 넓힌다."""
+    """배경과 크게 다른 덩어리 중 글자 후보 (cands, lines).
+    cands [_Piece], lines: 가로 구분선 [(세로 중심, 두께, 상자)]. 가장자리에 걸친 글자만큼 inbox를 넓힌다."""
     x0, y0, x1, y1 = box
     H, W = I.shape[:2]
-    cands = []  # (덩어리, 평균색, 넓이, 큰 변)
-    edge_glyphs: set[int] = set()  # 위·아래 가장자리에 걸쳐 글자로 받아들인 덩어리 (id)
-    edge_boxes: list = []  # 그 덩어리들의 상자와 가장자리 (t|b)
+    cands: list[_Piece] = []
+    edge_boxes: list = []  # 위·아래 가장자리에 걸쳐 글자로 받아들인 덩어리들의 상자와 가장자리 (t|b)
     outside_near: list = []  # 상자 바로 밖의 작은 조각 (가장자리 글자 옆이면 글자 획)
     lines = []  # 가로 구분선의 (세로 중심, 두께): 선 사이의 장식(◆)도 남긴다
     for pol in (1, -1):
@@ -309,8 +354,10 @@ def _glyph_candidates(I: np.ndarray, lum: np.ndarray, lmed: np.ndarray, strong_a
                 continue
             if w > 0.6 * bw or h > 0.8 * bh:  # 테두리·큰 그림
                 continue
-            comp = lab == i
-            out_frac = (comp & ~inbox).sum() / a
+            win = np.s_[y:y + h, x:x + w]
+            comp = lab[win] == i
+            piece = _Piece(comp, x, y, I[win][comp].mean(axis=0), a)
+            out_frac = (comp & ~inbox[win]).sum() / a
             if out_frac > 0.03:  # 상자 밖으로 이어지는 그림·선
                 # 영역을 글자에 조금 빠듯하게 그려 위·아래 가장자리에 걸친 글자 조각: 대부분 안에 있고 글자 크기이면
                 # 글자로 보고 상자를 그만큼 넓힌다 (좌우로 걸친 것·큰 것은 그림·테두리로 두고 그대로 뺀다)
@@ -320,22 +367,22 @@ def _glyph_candidates(I: np.ndarray, lum: np.ndarray, lmed: np.ndarray, strong_a
                     near_top = y + h <= y0 and y0 - (y + h) <= EDGE_NEAR
                     near_bot = y >= y1 and y - y1 <= EDGE_NEAR
                     if (near_top or near_bot) and x >= x0 and x + w <= x1 and h <= 0.1 * bh and w <= 0.1 * bw:
-                        outside_near.append((comp, (x, y, x + w, y + h), "t" if near_top else "b", a))
+                        outside_near.append((piece, "t" if near_top else "b"))
                     continue
                 inbox[max(0, y - 2):min(H, y + h + 2), max(0, x - 2):min(W, x + w + 2)] = True
-                edge_glyphs.add(id(comp))
+                piece = piece._replace(edge=True)
                 edge_boxes.append(((x, y, x + w, y + h), "t" if y < y0 <= y + h else "b"))
-            cands.append((comp, I[comp].mean(axis=0), a, max(w, h)))
+            cands.append(piece)
     # 영역을 글자 위 끝에 빠듯하게 그려 획 하나(‘こ’·‘に’의 윗 획)가 통째로 상자 밖에 떨어진 것: 같은 가장자리에 걸친
     # 글자 바로 옆이면 그 글자의 획으로 보고 지운다 (4쪽 작은 제목에 짧은 가로줄 자국이 남던 것)
-    for comp, (cx0, cy0, cx1, cy1), side, a in outside_near:
+    for piece, side in outside_near:
+        cx0, cy0, cx1, cy1 = piece.x, piece.y, piece.x + piece.w, piece.y + piece.h
         ref = [b for b, s in edge_boxes if s == side and b[0] - (b[3] - b[1]) <= cx1 and cx0 <= b[2] + (b[3] - b[1])]
         if not ref:
             continue
         inbox[max(0, cy0 - 2):min(H, cy1 + 2), max(0, cx0 - 2):min(W, cx1 + 2)] = True
-        edge_glyphs.add(id(comp))
-        cands.append((comp, I[comp].mean(axis=0), a, max(cx1 - cx0, cy1 - cy0)))
-    return cands, edge_glyphs, lines
+        cands.append(piece._replace(edge=True))
+    return cands, lines
 
 
 def _drop_divider_parts(cands: list, lines: list, box: tuple[int, int, int, int]):
@@ -344,7 +391,7 @@ def _drop_divider_parts(cands: list, lines: list, box: tuple[int, int, int, int]
     dividers = []
     # 가로로 긴 덩어리 중 글자보다 두꺼운 것은 구분선이 아니라 색 라벨(예: 빨간 ‘プレイ時効果’ 띠): 라벨은 남기고
     # 안의 글자는 글자로 본다. 진짜 구분선은 글자 획 굵기쯤으로 가늘다
-    sizes0 = [c[3] for c in cands if c[2] >= 30]
+    sizes0 = [c.size for c in cands if c.area >= 30]
     glyph0 = float(np.percentile(sizes0, 75)) if sizes0 else 0.0
     lines = [ln for ln in lines if not glyph0 or ln[1] <= max(4.0, 0.35 * glyph0)]
     for _cy, _h, (lx0, ly0, lx1, ly1) in lines:
@@ -352,73 +399,64 @@ def _drop_divider_parts(cands: list, lines: list, box: tuple[int, int, int, int]
             dividers.append((lx0, ly0, lx1, ly1))
 
     def on_line(c):
-        ys, xs = np.nonzero(c[0])
-        cy, ch = (ys.min() + ys.max()) / 2, ys.max() - ys.min() + 1
-        return any(abs(cy - ly) <= max(3.0, lh) and ch <= 4 * lh + 6 for ly, lh, _b in lines)
+        cy = (c.y + c.y1) / 2
+        return any(abs(cy - ly) <= max(3.0, lh) and c.h <= 4 * lh + 6 for ly, lh, _b in lines)
 
     cands = [c for c in cands if not on_line(c)]  # 구분선 위의 작은 장식
-    sizes = [c[3] for c in cands if c[2] >= 30]
+    sizes = [c.size for c in cands if c.area >= 30]
     glyph = float(np.percentile(sizes, 75)) if sizes else 0.0
     if glyph:
-        cands = [c for c in cands if c[3] <= 3.0 * glyph]  # 테두리 곡선·큰 그림
+        cands = [c for c in cands if c.size <= 3.0 * glyph]  # 테두리 곡선·큰 그림
     return cands, glyph, dividers
 
 
-def _on_label(c, I: np.ndarray, paper0) -> bool:
+def _on_label(c: _Piece, I: np.ndarray, paper0) -> bool:
     """색 라벨 위 글자: 둘레가 한 색으로 고르고(종이색 아님) 글자와 대비가 크다."""
     H, W = I.shape[:2]
-    ring = cv2.dilate(c[0].astype(np.uint8), _disk(5)).astype(bool) & ~cv2.dilate(
-        c[0].astype(np.uint8), _disk(1)).astype(bool)
+    win, ring = _around(c, I.shape, 5, 1)
     if ring.sum() < 15:
         return False
-    rp = I[ring]
+    rp = I[win][ring]
     med = np.median(rp, axis=0)
     if paper0 is not None and float(np.abs(med - paper0).max()) < 40:
         return False  # 둘레가 종이색이면 라벨이 아니다 (종이 위 글자는 원래 규칙대로)
     if not (float((np.abs(rp - med).max(axis=1) < 30).mean()) >= 0.75
-            and float(np.abs(med - c[1]).max()) >= 90):
+            and float(np.abs(med - c.color).max()) >= 90):
         return False
     # 라벨은 가로 띠다: 글자 바로 위·아래 줄을 글자 폭의 다섯 배쯤 넓게 보면 대부분 띠 색이다.
     # 동전·배지 위 숫자 ‘5’처럼 작은 둥근 그림 위의 것은 곧 다른 색이 나와 글자가 아니다
-    ys, xs = np.nonzero(c[0])
-    d = int(max(xs.max() - xs.min(), ys.max() - ys.min()) + 1)
-    a_, b_ = max(0, int(xs.min()) - 2 * d), min(W, int(xs.max()) + 1 + 2 * d)
-    strips = [I[max(0, ys.min() - 4):max(0, ys.min() - 1), a_:b_], I[ys.max() + 2:min(H, ys.max() + 5), a_:b_]]
+    a_, b_ = max(0, c.x - 2 * c.size), min(W, c.x1 + 1 + 2 * c.size)
+    strips = [I[max(0, c.y - 4):max(0, c.y - 1), a_:b_], I[c.y1 + 2:min(H, c.y1 + 5), a_:b_]]
     px = np.concatenate([st_.reshape(-1, 3) for st_ in strips])
     return len(px) > 0 and float((np.abs(px - med).max(axis=1) < 30).mean()) >= 0.6
 
 
-def _thin_edge(c, _t, glyph: float, pieces: list) -> bool:
+def _thin_edge(c: _Piece, _t, glyph: float, pieces: list) -> bool:
     """글자보다 길고 속이 빈 가는 곡선(패널 테두리 조각)인가 (글자가 아니다)."""
-    ys, xs = np.nonzero(c[0])
-    w, h = xs.max() - xs.min() + 1, ys.max() - ys.min() + 1
-    if not (bool(glyph) and max(w, h) > 1.5 * glyph and c[2] < 0.25 * w * h):
+    if not (bool(glyph) and c.size > 1.5 * glyph and c.area < 0.25 * c.w * c.h):
         return False
     # 큰 글자의 가는 획(‘魔’의 广)은 같은 색 글자 조각을 품고, 가는 글자(‘ド’의 ト)는 같은 줄에 비슷한 높이의
     # 같은 색 글자가 바로 옆에 있다: 테두리 조각이 아니다 (윗첨자(루비)가 있으면 글자 크기가 작게 잡혀 이렇게 걸린다)
-    bx0, by0, bx1, by1 = xs.min(), ys.min(), xs.max(), ys.max()
     inner = 0
     beside = False
     for d in pieces:
-        if d is c or np.abs(d[1] - c[1]).max() >= 35:
+        if d is c or np.abs(d.color - c.color).max() >= 35:
             continue
-        dy, dx = np.nonzero(d[0])
-        cx_, cy_ = (dx.min() + dx.max()) / 2, (dy.min() + dy.max()) / 2
-        if bx0 <= cx_ <= bx1 and by0 <= cy_ <= by1 and d[2] >= 0.2 * c[2]:
-            inner += d[2]
-        dh = dy.max() - dy.min() + 1
-        ov = min(by1, dy.max()) - max(by0, dy.min()) + 1
-        gap = max(dx.min() - bx1, bx0 - dx.max())
-        if dh >= 0.7 * h and ov >= 0.6 * min(h, dh) and gap <= max(w, h):
+        cx_, cy_ = (d.x + d.x1) / 2, (d.y + d.y1) / 2
+        if c.x <= cx_ <= c.x1 and c.y <= cy_ <= c.y1 and d.area >= 0.2 * c.area:
+            inner += d.area
+        ov = min(c.y1, d.y1) - max(c.y, d.y) + 1
+        gap = max(d.x - c.x1, c.x - d.x1)
+        if d.h >= 0.7 * c.h and ov >= 0.6 * min(c.h, d.h) and gap <= c.size:
             beside = True
-    if not _t and beside and max(w, h) <= 2.5 * glyph:
+    if not _t and beside and c.size <= 2.5 * glyph:
         return False
-    return inner < 0.3 * c[2]
+    return inner < 0.3 * c.area
 
 
 def _keep_paper_glyphs(I: np.ndarray, cands: list, glyph: float, near: np.ndarray, lum: np.ndarray,
                        lmed: np.ndarray, texture: float, sel: np.ndarray, strong_all: np.ndarray, inbox: np.ndarray,
-                       edge_glyphs: set, box: tuple[int, int, int, int]) -> np.ndarray:
+                       box: tuple[int, int, int, int]) -> np.ndarray:
     """상자 배경이 고를 때(종이·무늬): 주변이 바쁜 덩어리(상자에 걸친 그림 조각)를 빼되 주요 글자색은 되살린 글자 픽셀."""
     x0, y0, x1, y1 = box
     H, W = I.shape[:2]
@@ -433,12 +471,11 @@ def _keep_paper_glyphs(I: np.ndarray, cands: list, glyph: float, near: np.ndarra
         if _on_label(c, I, paper0):
             kept.append((c, False))
             continue
-        ys, xs = np.nonzero(c[0])
         # 위·아래 가장자리에 걸친 글자로 이미 받아들인 것은 그쪽 가장자리에 닿아도 그림 조각으로 보지 않는다
         # 위·아래에만 닿은 글자 크기 덩어리는 "tb": 영역을 빠듯하게 그려 글자 밑동이 닿은 것일 수 있다
-        touch = "lr" if (xs.min() <= x0 + 2 or xs.max() >= x1 - 3) else (
-            "tb" if id(c[0]) not in edge_glyphs and (ys.min() <= y0 + 2 or ys.max() >= y1 - 3) else "")
-        ov = (c[0] & busy_map).sum() / c[2]
+        touch = "lr" if (c.x <= x0 + 2 or c.x1 >= x1 - 3) else (
+            "tb" if not c.edge and (c.y <= y0 + 2 or c.y1 >= y1 - 3) else "")
+        ov = (c.mask & busy_map[c.window]).sum() / c.area
         (dropped if ov > 0.3 or (touch and ov > 0.05) else kept).append((c, touch))
     # 글자보다 길고 속이 빈 가는 곡선(패널 테두리 조각)은 글자가 아니다
     pieces = [c for c, _t in kept] + [c for c, _t in dropped]
@@ -451,28 +488,29 @@ def _keep_paper_glyphs(I: np.ndarray, cands: list, glyph: float, near: np.ndarra
     def on_paper(c) -> bool:
         if paper is None:
             return True
-        ring = cv2.dilate(c[0].astype(np.uint8), _disk(6)).astype(bool) & free
+        win, ring = _around(c, I.shape, 6)
+        ring &= free[win]
         if ring.sum() < 15:
             return True
-        if float((np.abs(I[ring] - paper).max(axis=1) < 45).mean()) >= 0.5:
+        if float((np.abs(I[win][ring] - paper).max(axis=1) < 45).mean()) >= 0.5:
             return True
         return _on_label(c, I, paper0)  # 색 라벨 위 글자 (유리 조각은 둘레가 여러 색이라 빠진다)
 
     kept = [c for c in kept if on_paper(c)]
     dropped = [(c, t) for c, t in dropped if on_paper(c)]
     if kept:  # 획이 빽빽한 글자는 주변이 바빠 보인다: 주요 글자색이고 가장자리에 닿지 않으면 되살린다
-        tot = sum(c[2] for c in kept)
+        tot = sum(c.area for c in kept)
         main = []
-        for c in sorted(kept, key=lambda c: -c[2]):
-            if any(np.abs(m - c[1]).max() < COLOR_TOL for m in main):
+        for c in sorted(kept, key=lambda c: -c.area):
+            if any(np.abs(m - c.color).max() < COLOR_TOL for m in main):
                 continue
-            if sum(d[2] for d in kept if np.abs(d[1] - c[1]).max() < COLOR_TOL) / tot >= 0.2:
-                main.append(c[1])
+            if sum(d.area for d in kept if np.abs(d.color - c.color).max() < COLOR_TOL) / tot >= 0.2:
+                main.append(c.color)
         # 위·아래에만 닿은 것도 글자 크기면 되살린다 (빽빽한 글자 ‘殻城’의 밑동이 빠듯한 영역 끝에 닿은 경우)
-        kept += [c for c, t in dropped if (not t or (t == "tb" and glyph and c[3] <= 2.0 * glyph))
-                 and any(np.abs(m - c[1]).max() < 35 for m in main)]
+        kept += [c for c, t in dropped if (not t or (t == "tb" and glyph and c.size <= 2.0 * glyph))
+                 and any(np.abs(m - c.color).max() < 35 for m in main)]
     for c in kept:
-        keep |= c[0]
+        keep[c.window] |= c.mask
     return keep
 
 
@@ -485,18 +523,18 @@ def _keep_picture_glyphs(I: np.ndarray, cands: list, inbox: np.ndarray, box: tup
     ring_out = cv2.dilate(inbox.astype(np.uint8), _disk(14)).astype(bool) & ~inbox
     out_cols = I[ring_out]
     groups: list[dict] = []
-    for c in sorted(cands, key=lambda c: -c[2]):
+    for c in sorted(cands, key=lambda c: -c.area):
         for g in groups:
-            if np.abs(g["color"] - c[1]).max() < COLOR_TOL:
+            if np.abs(g["color"] - c.color).max() < COLOR_TOL:
                 g["items"].append(c)
-                g["area"] += c[2]
+                g["area"] += c.area
                 break
         else:
-            groups.append({"color": c[1], "items": [c], "area": c[2]})
+            groups.append({"color": c.color, "items": [c], "area": c.area})
     best, best_score = None, 0.0
     for g in groups:
         g["rare"] = float((np.abs(out_cols - g["color"]).max(axis=1) < COLOR_TOL).mean()) if len(out_cols) else 0.0
-        g["outlined"] = sum(c[2] for c in g["items"] if _outlined(I, c)) / max(1, g["area"])
+        g["outlined"] = sum(c.area for c in g["items"] if _outlined(I, c)) / max(1, g["area"])
         score = g["area"] * max(0.0, 1 - g["rare"] * 8)
         if score > best_score:
             best, best_score = g, score
@@ -515,7 +553,7 @@ def _keep_picture_glyphs(I: np.ndarray, cands: list, inbox: np.ndarray, box: tup
     for g in groups:
         if g is best or g["rare"] < 0.005:
             for c in g["items"]:
-                keep |= c[0]
+                keep[c.window] |= c.mask
     if best is None:
         notes.append("그림 배경에서 글자색을 찾지 못함")
     return keep
@@ -642,7 +680,8 @@ def _grow_text_mask(keep: np.ndarray, D: np.ndarray, inbox: np.ndarray, busy: bo
         if x == 0 or y == 0 or x + w >= W or y + h >= H:
             continue
         if a <= lim and w < 0.3 * bw:
-            grown |= lab == i
+            win = np.s_[y:y + h, x:x + w]
+            grown[win] |= lab[win] == i
     # 번짐: 종이 1px, 그림 배경은 흰 채움·테두리 잔상이 남지 않게 3px
     grown = cv2.dilate(grown.astype(np.uint8), _disk(3 if busy else 1)).astype(bool) & inbox
     if protect is not None:
@@ -657,13 +696,10 @@ def _text_row_group(groups: list[dict], box: tuple[int, int, int, int]) -> dict 
     빠듯하게 그리면 글자가 걸칠 수 있어 본다)."""
     x0, y0, x1, y1 = box
     for g in sorted(groups, key=lambda g: -g["area"]):
-        items = [c for c in g["items"] if c[2] >= 20]
+        items = [c for c in g["items"] if c.area >= 20]
         if len(items) < 3:
             continue
-        boxes = []
-        for c in items:
-            ys, xs = np.nonzero(c[0])
-            boxes.append((xs.min(), ys.min(), xs.max(), ys.max()))
+        boxes = [(c.x, c.y, c.x1, c.y1) for c in items]
         if any(b[0] <= x0 + 2 or b[2] >= x1 - 3 for b in boxes):
             continue
         hs = sorted(b[3] - b[1] + 1 for b in boxes)

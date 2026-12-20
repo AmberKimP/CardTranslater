@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import pytest
 
 from app import erase_text
 
@@ -181,9 +182,7 @@ def test_tight_lines_are_split_and_thin_bits_join_their_line():
 def test_text_row_group_found_when_frame_shares_text_color():
     """상자 바로 밖(띠 테두리·카드 검은 테두리)에 글자색이 많아도, 한 줄로 늘어선 색 묶음은 글자다 (엘프 A 제목)."""
     def comp(x, y, w, h):
-        m = np.zeros((120, 520), bool)
-        m[y:y + h, x:x + w] = True
-        return (m, np.array([30.0, 25, 20]), int(m.sum()), max(w, h))
+        return erase_text._Piece(np.ones((h, w), bool), x, y, np.array([30.0, 25, 20]), w * h)
 
     text = {"color": np.array([30.0, 25, 20]), "items": [comp(150 + 50 * i, 45, 40, 42) for i in range(5)],
             "area": 5 * 40 * 42}
@@ -403,3 +402,21 @@ def test_label_line_fill_takes_every_text_pixel_on_band_but_keeps_diamonds():
     assert tm.mask[text_px].mean() > 0.99
     assert not tm.mask[84:97, bx0 + 6:bx0 + 19].any()  # ◆는 남는다
     assert not tm.mask[:by0 - 15].any()  # 띠 밖 종이는 그대로
+
+
+@pytest.mark.parametrize("at", [(40, 50), (0, 0), (2, 3), (88, 107), (0, 60), (45, 107)])
+@pytest.mark.parametrize("outer, inner", [(4, 1), (5, 1), (6, 0)])
+def test_ring_around_piece_matches_whole_image_ring(at, outer, inner):
+    """조각 둘레를 조각 주변만 잘라 계산해도 영역 전체로 계산한 것과 같다 (그림 가장자리에 닿은 조각 포함)."""
+    y, x = at
+    comp = np.random.default_rng(y * 1000 + x).random((12, 13)) > 0.5
+    full = np.zeros((100, 120), np.uint8)
+    full[y:y + 12, x:x + 13] = comp
+    want = cv2.dilate(full, erase_text._disk(outer)).astype(bool)
+    if inner:
+        want &= ~cv2.dilate(full, erase_text._disk(inner)).astype(bool)
+    piece = erase_text._Piece(comp, x, y, np.zeros(3), int(comp.sum()))
+    win, ring = erase_text._around(piece, full.shape, outer, inner)
+    got = np.zeros_like(want)
+    got[win] = ring
+    assert (got == want).all()
