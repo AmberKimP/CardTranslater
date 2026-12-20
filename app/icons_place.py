@@ -391,7 +391,7 @@ def recheck_boxed_numbers(info, work: Path) -> int:
         hit = _ic.number_near(text, t.start(), t.end()) if t is not None else None
         if hit is None:
             continue
-        sep = text[hit[2]:t.start()] if hit[0] == "before" else text[t.end():hit[1]]
+        sep = _ic.num_sep(text[hit[2]:t.start()] if hit[0] == "before" else text[t.end():hit[1]])
         new_src = _ic.strip_spans(text, [(hit[1], hit[2])])
         entry = {"index": o.ti, "name": o.named, "text": text[hit[1]:hit[2]], "side": hit[0], "sep": sep}
         for f in _ic.extract_files(fd, o.page):

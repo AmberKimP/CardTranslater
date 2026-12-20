@@ -33,6 +33,7 @@ LEFT_W, RIGHT_W, RIGHT_MIN_W = 240, 400, 380  # 왼쪽(이동) 칸 폭, 오른�
 ICON_CARD_W, ICON_ROW_H = 250, 92  # 아이콘 띠의 아이콘 한 칸 폭·높이 (px). 이름 · 상태(몇 번 줄) · 그 줄 모양 세 줄
 ICON_MIN_W = 190  # 띠가 좁으면 칸을 이만큼까지 좁혀 한 줄에 2칸씩 (1.41)
 ICON_STRIP_CARDS = 4  # 아이콘 띠는 아이콘 4칸이 보이는 높이 (더 많으면 띠 안에서 스크롤, 적으면 빈칸)
+EDIT_MIN_LINES, EDIT_MIN_H = 2, 80  # 원문 편집 칸의 가장 적은 줄 수, 창이 낮을 때 줄어드는 높이 (px)
 NAV_HINT = "Alt+←/→ 영역 · Alt+Shift+←/→ 문제 카드"
 SENTENCE_TEXT, SENTENCE_UNDO_TEXT ="이 문장만 원본 그대로", "이 문장 원본 그대로 · 되돌리기"  # 카드 보기·아이콘 자리 잡기와 같은 말
 
@@ -161,7 +162,7 @@ class ReadingsTable(QWidget):
         for i, ((name, _t), body) in enumerate(zip(texts, htmls)):
             edge = "border: 1px solid #D1D1D6;" + ("" if i == last else " border-bottom: none;")
             h = QLabel(name)
-            h.setStyleSheet(f"background: #F2F2F7; color: #3A3A3C; font-weight: bold; padding: 5px 10px; {edge}"
+            h.setStyleSheet(f"background: #F2F2F7; color: #3A3A3C; font-weight: bold; padding: 5px 6px; {edge}"
                             " border-right: none;")
             h.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             v = QLabel(body or '<span style="color:#888">(빈 칸)</span>')
@@ -378,7 +379,7 @@ class CardFillMixin:
         filled = [(reader_name(rd["model"]), fill_icon_names(as_text(rd["source"]), src, known, removed))
                   for rd in c["readings"]]
         # 읽은 결과 표: 아이콘 그림에 든 옆 숫자(‘5 [[?]]’의 5)는 이름을 정하기 전에도 뺀다 (보이기만).
-        # ‘이것 쓰기’는 편집 칸(저장되는 글)에 들어가므로 이름 정한 자리의 숫자만 뺀다 (확정 때 빼는 숫자와 같게)
+        # ‘사용’은 편집 칸(저장되는 글)에 들어가므로 이름 정한 자리의 숫자만 뺀다 (확정 때 빼는 숫자와 같게)
         texts = [(n, service.strip_icon_numbers(t, c)) for n, t in filled]
         picks = [(n, service.strip_icon_numbers(t, c, named_only=True)) for n, t in filled]
         pi = precise_index(c["readings"])
@@ -388,15 +389,15 @@ class CardFillMixin:
         bits.append(_html.escape(reason))
         if memo:
             bits.append(f'<span style="color:#555">읽은 모델의 메모: {_html.escape(memo)}</span>')
-        if c.get("paragraph_mode") and c["source"] is not None:
-            bits.append('<span style="color:#555">편집 칸의 <b>[====]</b> 줄은 문단 나눔입니다 (문단마다 다른 글꼴).</span>')
         kind = "todo" if reg["status"] in ("fix", "check") else "info"
         set_hint(self.info, "<br>".join(bits), kind)
         self.readings.fill(texts, pi)
         self._fill_picks(picks)
         base = source_text.for_edit(c, service.preview_source(c))
         self._orig_text = base
+        self._read_lines = max((t.count("\n") + 1 for _n, t in texts), default=0)
         self.edit.setPlainText(base if prefill is None else prefill)
+        self._fit_edit()
         keep = bool(c.get("keep_original") or c.get("keep_mode"))
         self.keep_btn.setChecked(keep)
         self.keep_btn.setText(KEEP_UNDO_LABEL if keep else KEEP_LABEL)
@@ -440,17 +441,17 @@ class CardFillMixin:
         for row, (name, t) in enumerate(texts):
             if t not in [x for _r, _n, x in uniq]:
                 uniq.append((row, name, t))
-        self.pick_label.setVisible(len(uniq) >= 2)
         if len(uniq) < 2:
             return
         for row, name, t in uniq:
-            b = QPushButton(f"{name} 결과")
+            b = QPushButton("사용")  # 짧게: 오른쪽 결과 글이 넓게 보이도록. 어느 결과인지는 바로 위 이름이 말한다
+            b.setAccessibleName(f"{name} 결과 사용")
             b.setProperty(ui_codes.LATE, True)  # 버튼 코드는 고정 버튼 뒤에 (있다 없다 해도 다른 버튼 번호가 밀리지 않게)
             b.setAutoDefault(False)
-            b.setToolTip(t)
+            b.setToolTip(f"{name} 결과를 아래 편집 칸에 넣습니다:\n{t}")
             b.clicked.connect(lambda _c=False, tt=t: self._use_reading(tt))
             # 그 줄의 왼쪽 칸(‘보통 읽기’ 이름 아래)에 놓는다: 오른쪽에 열을 더 두면 좁은 오른쪽 칸에서 표가 잘렸다
-            b.setStyleSheet("margin: 0 6px 6px 6px;")
+            b.setStyleSheet("margin: 0 4px 4px 4px; padding: 2px 8px;")
             h = self.readings._rows[row][0]
             h.setMinimumHeight(h.sizeHint().height() + b.sizeHint().height() + 4)
             self.readings.grid.addWidget(b, row, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignHCenter)
@@ -466,6 +467,26 @@ class CardFillMixin:
         cur.insertText(service.PARAGRAPH_MARK + "\n")
         self.edit.setTextCursor(cur)
         self.edit.setFocus()
+
+    def _fit_edit(self) -> None:
+        """편집 칸 높이: 보통 읽기·정밀 읽기 중 줄이 많은 쪽만큼. 지금 글이 더 길면(좁아서 접힌 줄·[====]·적어 넣은 줄) 그만큼.
+        창이 낮으면 EDIT_MIN_H까지 줄어들고 칸 안에서 스크롤한다. [====] 설명은 그 줄이 있을 때만 칸 아래에 보인다."""
+        self.para_note.setVisible(any(ln.strip() == service.PARAGRAPH_MARK for ln in self.edit.toPlainText().split("\n")))
+        doc = self.edit.document()
+        # 접힌 줄까지 세려면 문단마다 지금 폭으로 놓아 본다 (문서 크기는 화면에 그려진 문단만 접어 센다)
+        text_h, row, b = 0.0, 0.0, doc.firstBlock()
+        while b.isValid():
+            text_h += self.edit.blockBoundingRect(b).height()
+            if b.layout().lineCount():  # 줄 높이는 실제로 놓인 줄에서 잰다 (일본어 대체 글꼴은 글꼴 정보와 다르다)
+                row = max(row, b.layout().lineAt(0).height())
+            b = b.next()
+        row = row or float(self.edit.fontMetrics().lineSpacing())
+        m = self.edit.contentsMargins()
+        edge = max(m.top() + m.bottom(), self.edit.height() - self.edit.viewport().height())  # 테두리·테마의 안쪽 여백
+        h = int(max(text_h, row * max(self._read_lines, EDIT_MIN_LINES)) + 2 * doc.documentMargin() + edge + 4)
+        if h != self.edit.maximumHeight():
+            self.edit.setMinimumHeight(min(h, EDIT_MIN_H))
+            self.edit.setMaximumHeight(h)
 
     def _use_reading(self, text: str) -> None:
         reg = self._region() or {}

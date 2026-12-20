@@ -107,7 +107,7 @@ class CardViewer(CardFillMixin, QDialog):
     #   머리: 쪽 제목 · 이 카드 진행 · (이 카드 영역 고치기 · 목록으로)
     #   왼쪽(이동): 카드 전체 · 영역 목록 · 이전/다음 영역 · 다음 카드
     #   가운데(그림): 영역 머리 · 영역 그림(가장 크게, 오른쪽 위 확대·축소, 오른쪽에 고른 아이콘 확대) · 색 설명 · 아이콘 띠 · 고른 아이콘 조작 한 줄
-    #   오른쪽(글·확정): 원문(읽은 결과·이것 쓰기·편집 칸·도구) · 확정 단추
+    #   오른쪽(글·확정): 원문(읽은 결과·사용·편집 칸·도구) · 확정 단추
     # 버튼 코드(ui_codes)는 창 안 위젯 나무의 순서다: 위치가 바뀌어도 예전 번호가 그대로이게 부모를 정해 둔 순서로 붙인다
     # (_adopt). 새 버튼은 맨 뒤에 붙인다.
     def _build(self) -> None:
@@ -341,22 +341,23 @@ class CardViewer(CardFillMixin, QDialog):
         self.icon_panel = _panel("이 영역의 아이콘", icons_body)
 
     def _build_source_panel(self) -> None:
-        """‘원문’ 칸 (self.source_panel): 안내 · 읽은 결과(줄마다 ‘이것 쓰기’) · 편집 칸 · 도구."""
+        """‘원문’ 칸 (self.source_panel): 안내 · 읽은 결과(줄마다 ‘사용’) · 편집 칸 · 도구."""
         self.info = hint_bar("", "info")
         self.info.setTextFormat(Qt.TextFormat.RichText)
         self.readings = ReadingsTable()
-        # ‘이것 쓰기’ 단추는 읽은 결과 표의 각 줄 왼쪽 칸(읽은 방식 이름 아래)에 붙는다 (_fill_picks). 이 줄은 그 안내
-        self.pick_row = QHBoxLayout()
-        self.pick_label = QLabel("이것 쓰기:")
-        self.pick_label.setStyleSheet("color: #6E6E73;")
-        self.pick_row.addWidget(self.pick_label)
-        self.pick_row.addStretch(1)
+        # ‘사용’ 단추는 읽은 결과 표의 각 줄 왼쪽 칸(읽은 방식 이름 아래)에 붙는다 (_fill_picks)
         self.pick_buttons: list[QPushButton] = []
         self.edit = QPlainTextEdit()
-        self.edit.setMinimumHeight(80)
+        self._read_lines = 0  # 읽은 결과 중 가장 긴 것의 줄 수 (편집 칸 높이: _fit_edit)
         self.edit.setFont(source_font(self.edit.font(), 3))
         self.edit.setPlaceholderText("원문 (줄바꿈 그대로. 태그 칸은 한 줄에 하나. 아이콘은 [[이름]]). "
                                      "맞으면 고치지 않고 확정해도 ‘사람이 확인’이 됩니다")
+        self.para_note = QLabel("<b>[====]</b>: 문단 나눔 (문단마다 다른 글꼴)")
+        self.para_note.setStyleSheet("color: #6E6E73;")
+        self.para_note.hide()
+        # 글이나 칸 폭이 바뀌어 줄 수(접힌 줄 포함)가 달라지면 높이를 다시 맞춘다
+        self.edit.textChanged.connect(self._fit_edit)
+        self.edit.installEventFilter(self)
         self.reread_btn = QPushButton("이 영역 다시 읽기")
         self.reread_btn.clicked.connect(self._reread)
         self.reread_model = QComboBox()
@@ -383,16 +384,17 @@ class CardViewer(CardFillMixin, QDialog):
         tools.setColumnStretch(1, 1)
         src_body = QWidget()
         # 버튼 코드 순서 (10~12): 다시 읽기 · 문단 나눔 · 원본 그대로
-        _adopt(src_body, (self.info, self.readings, self.pick_label, self.edit, self.reread_btn, self.reread_model,
+        _adopt(src_body, (self.info, self.readings, self.edit, self.para_note, self.reread_btn, self.reread_model,
                           self.para_btn, self.keep_btn))
         sl = QVBoxLayout(src_body)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(6)
         sl.addWidget(self.info)
-        sl.addLayout(self.pick_row)
         sl.addWidget(self.readings)
-        sl.addWidget(self.edit, 1)
+        sl.addWidget(self.edit, 1000)  # 빈 곳(아래 stretch)보다 먼저 자란다, _fit_edit가 정한 높이까지 (0이면 192px에서 멈췄다)
+        sl.addWidget(self.para_note)
         sl.addLayout(tools)
+        sl.addStretch(1)
         src_scroll = QScrollArea()
         src_scroll.setWidgetResizable(True)
         src_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -432,9 +434,10 @@ class CardViewer(CardFillMixin, QDialog):
         self.source_panel.setMinimumWidth(RIGHT_MIN_W)
         self.source_panel.setMaximumWidth(RIGHT_W)
         make_big_primary(self.confirm_btn)
-        hint = QLabel("Ctrl+Enter 확정 · Ctrl+S 이 자리로 저장 · " + NAV_HINT)
+        # 영역·문제 카드 이동 키는 왼쪽 칸 아래에 있으므로 여기서는 이 칸의 키만
+        hint = QLabel("Ctrl+Enter 확정 · Ctrl+S 자리 저장")
         hint.setStyleSheet("color: #8E8E93")
-        hint.setToolTip(hint.text())
+        hint.setToolTip("Ctrl+Enter 확정 · Ctrl+S 이 자리로 저장 · " + NAV_HINT)
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setWordWrap(True)
         # 글이 길어져도 창 최소 폭을 늘리지 않는다 (좁으면 잘려 보이고, 마우스를 올리면 다 보인다)
@@ -605,6 +608,9 @@ class CardViewer(CardFillMixin, QDialog):
             return True
         if obj is getattr(self, "icon_list", None) and ev.type() == QEvent.Type.Resize                 and ev.size().width() != ev.oldSize().width():
             QTimer.singleShot(0, self, self._fit_icon_strip)  # 크기를 바꾸는 신호 안에서 다시 크기를 바꾸지 않게
+        if obj is getattr(self, "edit", None) and ev.type() == QEvent.Type.Resize \
+                and ev.size().width() != ev.oldSize().width():
+            QTimer.singleShot(0, self, self._fit_edit)  # 폭이 바뀌면 접히는 줄 수가 달라진다
         return super().eventFilter(obj, ev)
 
     def _icon_card_w(self) -> int:
@@ -909,7 +915,7 @@ class CardViewer(CardFillMixin, QDialog):
 
     def _advance_icons(self, from_occ: str) -> None:
         """다음 문제(이름 없음·위치 못 찾음) 아이콘으로: 목록에서 from_occ 뒤의 것 → 없으면 첫 문제 아이콘.
-        문제가 하나도 없으면 새 아이콘 자리로 정밀 읽기를 다시 해 ‘이것 쓰기’·원문 칸을 고친다."""
+        문제가 하나도 없으면 새 아이콘 자리로 정밀 읽기를 다시 해 읽은 결과 표·원문 칸을 고친다."""
         probs = [e for e in self._entries if e.get("blocking")]
         if probs:
             order = [e["occ"] for e in self._entries]
@@ -1388,7 +1394,7 @@ class CardViewer(CardFillMixin, QDialog):
                 return
             ref, removed = self._icon_ref(reg)
             text = fill_icon_names(as_text(r.source), ref, self._names_for(reg), removed)
-            # 아이콘 그림에 든 옆 숫자는 ‘이것 쓰기’와 같은 규칙(자리 번호로)으로 먼저 뺀다. 이름으로만 찾으면
+            # 아이콘 그림에 든 옆 숫자는 ‘사용’과 같은 규칙(자리 번호로)으로 먼저 뺀다. 이름으로만 찾으면
             # 이름이 붙지 않은 [[?]]나 확정한 아이콘 옆 숫자가 원문 칸에 남았다 (읽은 결과 표에서는 빠지는데: 10쪽)
             text = service.strip_icon_numbers(text, reg, named_only=True)
             current = service.preview_source(reg)
@@ -1401,7 +1407,7 @@ class CardViewer(CardFillMixin, QDialog):
                 n_r, n_c = text.count("[["), current.count("[[")
                 self._flash("다시 읽은 글이 지금 원문과 같습니다. 아이콘 자리·합친 아이콘은 카드 보기에서 정한 대로 둡니다"
                             + (f" (다시 읽은 아이콘 {n_r}개 · 원문 {n_c}개)" if n_r != n_c else "")
-                            + ". 다르게 쓰려면 위 ‘이것 쓰기’"
+                            + ". 다르게 쓰려면 위 표의 ‘사용’"
                             + (" (다시 읽은 결과도 확실하지 않다고 했습니다)" if r.uncertain else ""), "info")
                 return
             text = self._strip_boxed(text, reg)

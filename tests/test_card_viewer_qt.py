@@ -1284,3 +1284,42 @@ def test_left_nav_buttons_are_one_compact_row_with_stable_codes(qapp, tmp_path):
     QTest.keyClick(v, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
     assert v.key != start or len(v.flat) == 1
     v.close()
+
+
+# ---------------------------------------------------------------- 원문 칸: 편집 칸 높이 · [====] 설명 · ‘사용’ 단추
+def test_edit_box_follows_longer_reading_and_explains_paragraph_mark_only_when_used(qapp, tmp_path):
+    v = _viewer_of(qapp, tmp_path, "edith")
+    v.show()
+    QTest.qWaitForWindowExposed(v)
+    line = v.edit.fontMetrics().lineSpacing()
+    reg = dict(v._region())
+    reg["readings"] = [{"model": "claude-sonnet-5-5", "source": "\n".join("ABCDEF")},
+                       {"model": "claude-opus-5-5", "source": "A\nB"}]
+    reg["source"] = "A\nB"
+    v._fill_source(reg, None)
+    QTest.qWait(30)
+    assert 6 * line <= v.edit.height() <= 7.5 * line  # 두 읽기 중 긴 쪽(6줄)
+    assert v.edit.verticalScrollBar().maximum() == 0
+    assert v.para_note.isHidden()
+    assert [b.text() for b in v.pick_buttons] == ["사용", "사용"]
+    assert v.pick_buttons[0].accessibleName() != v.pick_buttons[1].accessibleName()
+    v.edit.setPlainText("A\n" + service.PARAGRAPH_MARK + "\nB")
+    QTest.qWait(30)
+    assert not v.para_note.isHidden() and "문단 나눔" in v.para_note.text()
+    v.edit.setPlainText("\n".join("ABCDEFGH"))  # 적어 넣어 길어지면 따라 커진다
+    QTest.qWait(30)
+    assert v.para_note.isHidden() and v.edit.height() >= 8 * line and v.edit.verticalScrollBar().maximum() == 0
+    v.edit.setPlainText("[[long_icon_name]] " * 6 + "\nB")  # 한 줄이 접혀도 모두 보인다 (창 폭이 바뀌어도)
+    for w in (1400, 1100):
+        v.resize(w, 880)
+        QTest.qWait(50)
+        assert v.edit.verticalScrollBar().maximum() == 0, w
+    v.resize(1400, 1130)
+    v.edit.setPlainText("\n".join("ABCDEFGHIJKLMN"))  # 긴 원문(14줄)도 자리가 있으면 다 보인다 (192px에서 멈추지 않게)
+    QTest.qWait(50)
+    assert v.edit.verticalScrollBar().maximum() == 0
+    reg["readings"] = []
+    v._fill_source(reg, None)
+    QTest.qWait(30)
+    assert v.edit.height() <= 3.5 * line  # 짧은 원문은 짧게
+    v.close()

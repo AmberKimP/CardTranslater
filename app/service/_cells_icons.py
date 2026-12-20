@@ -512,7 +512,7 @@ def _reading_with_icons(cell: dict, reading: str, sets: bool = False) -> str | N
     """정밀 읽기 결과(reading, 아이콘은 [[?]])에 지금 원문의 아이콘 토큰([[이름]])을 순서대로 옮기고, ②가 아이콘
     그림에 넣어 원문에서 뺀 옆 숫자(icon_numbers)도 같은 자리에서 뺀다. 아이콘 수가 원문과 다르면 None (옮길 수 없다).
     sets: ②에서 세트로 합친 칸 — 붙어 있는 [[?]] 여럿을 원문의 토큰 하나로 본다."""
-    from app.icons import TOKEN_RE, number_near
+    from app.icons import FORMAT_TAG_RE, TOKEN_RE, drop_empty_tags, number_near
 
     src = cell.get("source")
     src = "\n".join(src) if isinstance(src, list) else (src or "")
@@ -537,11 +537,16 @@ def _reading_with_icons(cell: dict, reading: str, sets: bool = False) -> str | N
             elif hit[0] == "after":
                 cut_after = hit[2]
         # 숫자와 아이콘 사이 빈칸은 숫자와 함께 빠진다 (그 사이 글을 넣지 않으므로)
+        # 서식 태그(‘<b>3</b>[[?]]’의 </b>)는 짝이 맞게 남기고, 빈 짝은 끝에서 없앤다
         out.append(text[last:cut_before if cut_before is not None else start])
+        if cut_before is not None:
+            out += FORMAT_TAG_RE.findall(text[hit[2]:start])
         out.append(names[ti])
+        if cut_after is not None:
+            out += FORMAT_TAG_RE.findall(text[end:hit[1]])
         last = cut_after if cut_after is not None else end
     out.append(text[last:])
-    return "".join(out)
+    return drop_empty_tags("".join(out)) if strip else "".join(out)
 
 
 def _adopt_precise(cell: dict, b: dict) -> bool:

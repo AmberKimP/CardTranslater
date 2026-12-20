@@ -25,6 +25,7 @@ def strip_boxed(text: str, cell: dict) -> str:
         if not st or not name or not st.get("text"):
             continue
         num, tok = re.escape(str(st["text"])), re.escape(f"[[{name}]]")
+        num = rf"(?:<(b|i|c\d+)>{num}</\1>|{num})"  # 굵게 읽은 숫자 ‘<b>3</b>’은 태그째
         pat = rf"{num}[ 　]*(?={tok})" if st.get("side", "before") == "before" else rf"(?<={tok})[ 　]*{num}"
         text = re.sub(pat, "", text, count=1)
     return text

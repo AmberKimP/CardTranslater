@@ -318,7 +318,7 @@ def _set_members(info, res) -> dict[tuple, list[dict]]:
 def strip_icon_numbers(text: str, row: dict, named_only: bool = False) -> str:
     """읽은 결과에서 아이콘 그림에 든 옆 숫자를 뺀다 (모든 자리를 한 번에 찾아 뺀다). 이름을 정한 자리는 확정할 때 빼는
     숫자(줄의 strip), 이름이 아직 없는 자리는 그림에 든 숫자(num_image).
-    이름 없는 자리의 숫자는 보이기만 뺀다: 저장될 글(편집 칸·‘이것 쓰기’)에는 named_only=True로 이름 정한 자리만
+    이름 없는 자리의 숫자는 보이기만 뺀다: 저장될 글(편집 칸·‘사용’)에는 named_only=True로 이름 정한 자리만
     (확정 때 confirm_icons가 같은 숫자를 빼고 icon_numbers에 남긴다).
     자리는 그 칸의 몇째 [[…]]인가(ti)로 찾으므로 아이콘 수가 원문과 다른 글은 그대로 둔다."""
     from app import icons

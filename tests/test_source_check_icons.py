@@ -39,7 +39,7 @@ def test_unnamed_icon_number_in_picture_is_not_shown_as_text():
     row = _row("効果\n5 [[?]] [[?]]", [_icon("unnamed", 0, num_image={"text": "5", "side": "before"}),
                                      _icon("named", 1, name="card_2", pending=True)])
     assert service.strip_icon_numbers("効果\n5 [[?]] [[?]]", row) == "効果\n[[?]] [[?]]"  # 읽은 결과 표 (보이기만)
-    # 저장되는 글(편집 칸·‘이것 쓰기’)에는 이름 없는 자리의 숫자를 남긴다: 고쳐서 확정해도 숫자가 사라지지 않게
+    # 저장되는 글(편집 칸·‘사용’)에는 이름 없는 자리의 숫자를 남긴다: 고쳐서 확정해도 숫자가 사라지지 않게
     assert service.preview_source(row) == "効果\n5 [[?]] [[card_2]]"
     assert service.strip_icon_numbers("効果\n5 [[?]] [[?]]", row, named_only=True) == "効果\n5 [[?]] [[?]]"
     # 전각 숫자로 읽은 결과도
@@ -50,7 +50,7 @@ def test_named_icon_strips_its_number_in_readings_but_not_when_dictionary_number
     named = _row("5 [[?]]", [_icon("named", 0, name="coin_crate_5", strip={"text": "5", "side": "before"},
                                    num_image={"text": "5", "side": "before"}, pending=True)])
     assert service.strip_icon_numbers("5 [[coin_crate_5]]", named) == "[[coin_crate_5]]"
-    # 이름 정한 자리는 ‘이것 쓰기’에서도 뺀다 (확정 때 confirm_icons가 같은 숫자를 빼고 icon_numbers에 남긴다)
+    # 이름 정한 자리는 ‘사용’에서도 뺀다 (확정 때 confirm_icons가 같은 숫자를 빼고 icon_numbers에 남긴다)
     assert service.strip_icon_numbers("5 [[coin_crate_5]]", named, named_only=True) == "[[coin_crate_5]]"
     assert service.preview_source(named) == "[[coin_crate_5]]"
     # 사전 그림의 숫자가 다른 이름(2coinup = 2+상자)을 골랐으면 strip이 없다: 원문의 5는 남는다 (확정과 같게)
@@ -393,3 +393,56 @@ def test_reread_of_confirmed_icon_matches_source_after_strip():
     # 원문에 다른 숫자가 있으면 그림의 숫자와 달라 지키지 않는다
     other = _row("구조물당 3[[1_coin]] 감소", [_icon("ok", 0, index=-1, name="1_coin", num_image=num)])
     assert service.strip_icon_numbers("구조물당 3[[1_coin]] 감소", other) == "구조물당 3[[1_coin]] 감소"
+
+
+# ---------------------------------------------------------------- 숫자에 서식 태그가 붙은 읽기 (18쪽 ‘<b>3</b>[[?]]’)
+@pytest.mark.parametrize("text, want", [
+    ("場合 <b>3</b>[[?]] を得る", "場合 [[?]] を得る"),
+    ("場合 <c1><b>3</b></c1> [[?]]を得る", "場合 [[?]]を得る"),
+    ("<b>場合 3</b>[[?]]を得る", "<b>場合</b>[[?]]を得る"),
+    ("<b>3[[?]]</b>を得る", "<b>[[?]]</b>を得る"),
+])
+def test_number_in_picture_is_found_through_format_tags(text, want):
+    row = _row("場合 3[[?]]を得る", [_icon("unnamed", 0, num_image={"text": "3", "side": "before"})])
+    got = service.strip_icon_numbers(text, row)
+    assert got.replace("場合 </b>", "場合</b>") == want
+
+
+def test_number_after_icon_through_tags_still_skips_unit_words():
+    from app.icons import TOKEN_RE, number_near
+
+    def near(s):
+        t = TOKEN_RE.search(s)
+        hit = number_near(s, t.start(), t.end())
+        return hit and (hit[0], s[hit[1]:hit[2]])
+    assert near("[[?]] <b>+2</b>") == ("after", "+2")
+    assert near("[[?]]<b>12</b>枚") is None and near("[[?]] <b>3</b> [[?]]") is None
+    assert near("[[?]]<b>1</b>2") is None
+
+
+def test_precise_reading_drops_tagged_number_already_in_icon():
+    from app.service._cells_icons import _reading_with_icons
+
+    cell = {"source": "場合 [[sword_3]]を得る", "icon_numbers": [{"index": 0, "text": "3", "side": "before", "sep": ""}]}
+    assert _reading_with_icons(cell, "場合 <b>3</b>[[?]]を得る") == "場合 [[sword_3]]を得る"
+    assert _reading_with_icons(cell, "<b>場合 3</b>[[?]]を得る") == "<b>場合 </b>[[sword_3]]を得る"
+    cell["icon_numbers"][0]["side"] = "after"
+    assert _reading_with_icons(cell, "場合 [[?]] <b>3</b>") == "場合 [[sword_3]]"
+
+
+def test_strip_boxed_removes_tagged_number():
+    from app.qt.card_icons import strip_boxed
+
+    def cell(side):
+        return {"icons": [{"name": "sword_3", "strip": {"text": "3", "side": side}}]}
+    assert strip_boxed("場合 <b>3</b>[[sword_3]]を", cell("before")) == "場合 [[sword_3]]を"
+    assert strip_boxed("場合 3 [[sword_3]]を", cell("before")) == "場合 [[sword_3]]を"
+    assert strip_boxed("場合 [[sword_3]] <b>3</b>", cell("after")) == "場合 [[sword_3]]"
+
+
+def test_confirm_strips_tagged_number_and_records_plain_separator():
+    from app.icons import apply_icons
+
+    out, nums, n = apply_icons("場合 <b>3</b> [[?]]を得る", {0: "sword_3"}, {0: {"text": "3", "side": "before"}})
+    assert out == "場合 [[sword_3]]を得る" and n == 1
+    assert nums == [{"index": 0, "name": "sword_3", "text": "3", "side": "before", "sep": " "}]

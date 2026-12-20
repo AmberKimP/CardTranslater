@@ -88,9 +88,12 @@ Rules:
   A line inside the region made only of icons, signs and numbers (e.g. a coin icon followed by +2, written
   [[?]] +2) IS text: keep it as its own line. Skip only decorative art, big stat numbers printed outside the
   region's text (card corners, badges), and small icons above a title.
-  Pictures much bigger than the letters (taller than two text lines) standing on their own line above the
-  region's text are card art, not text, even when they show game pieces: skip them. A small icon beside the
-  text, even one as tall as two lines, is still [[?]] at the start of the line it begins on.
+  Size does not matter: a row made only of icons is kept as its own line even when the icons are much bigger
+  than the letters (e.g. a row of a crate with 4 beside it and a potion, above the text: 4 [[?]] [[?]]).
+  Icons on different printed rows are separate icons: write one [[?]] for each, on the line of its own row.
+  Never join an icon with the one above or below it into a single [[?]]. An icon beside the text, even one as
+  tall as two lines, is [[?]] at the start of the line it begins on. Decorative art to skip means the card's
+  illustration or background drawing, not game icons.
 - An arrow or triangle printed between phrases (▶ ▸ ➤ →) is copied as that character, never as the ASCII >.
 - Formatting: wrap text that looks different from the region's ordinary text:
   <b>..</b> bolder, <i>..</i> slanted, <c1>..</c1> a different color (<c2> for a second different color, in
@@ -101,6 +104,7 @@ Rules:
   Do not tag when the whole region looks the same. If nothing differs, use no tags.
 - If the region has no text, return an empty string.
 - Set uncertain=true when any character is hard to read or you are guessing, and say which in note.
+  Write note in Korean (한국어), one short sentence; quote the printed characters as they are.
   Otherwise uncertain=false and note is an empty string."""
 
 
@@ -1301,7 +1305,7 @@ LINE_SAME = 0.6  # 두 읽기의 글 줄이 이만큼 닮으면 같은 줄로 �
 
 def keep_icon_lines(base, other):
     """base(정밀 읽기)가 통째로 건너뛴 아이콘 줄을 other(보통 읽기 또는 지금 원문)에서 되살린다. 되살릴 것이 없으면 base 그대로.
-    정밀 읽기는 글자보다 큰 아이콘 줄(‘4 [[?]] [[?]]’)을 카드 그림으로 보고 빼는 일이 있는데, 그러면 원문에 [[?]]가 없어
+    아이콘만 있는 줄은 글자보다 커도 원문이다 (지시문에도 있다). 그래도 정밀 읽기가 ‘4 [[?]] [[?]]’ 줄을 빼면 원문에 [[?]]가 없어
     그 영역의 아이콘이 하나도 보이지 않았다. 글 줄이 하나씩 짝이 맞을 때만, base의 그 자리에 아이콘 줄이 없을 때만 넣는다.
     넣는 줄의 아이콘은 이름 없이 [[?]]로 (읽은 결과와 같은 모양)."""
     from app.erase_text import is_icon_line

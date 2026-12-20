@@ -144,7 +144,9 @@ def test_insert_at_allows_digit_and_punctuation_edges():
     assert 0 < at < len("それをした場合")
 
 
-def test_prompt_skips_big_picture_rows_and_keeps_arrow_glyphs():
-    assert "taller than two text lines" in SYSTEM_PROMPT and "card art, not text" in SYSTEM_PROMPT
+def test_prompt_keeps_big_icon_rows_separate_and_keeps_arrow_glyphs():
+    """아이콘만 있는 줄은 커도 읽는다. 위아래 줄의 아이콘은 하나로 합치지 않는다 (사용자 규칙)."""
+    assert "card art, not text" not in SYSTEM_PROMPT and "Size does not matter" in SYSTEM_PROMPT
+    assert "Never join an icon with the one above or below it" in SYSTEM_PROMPT
     assert "never as the ASCII >" in SYSTEM_PROMPT
     assert "IS text: keep it as its own line" in SYSTEM_PROMPT  # 아이콘 크기의 아이콘 줄([[?]] +2)은 그대로 글

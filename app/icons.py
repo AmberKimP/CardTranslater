@@ -873,8 +873,13 @@ def estimate(img: np.ndarray, text: str, index: int) -> tuple[int, int, int, int
 
 
 # ---------------------------------------------------------------- 아이콘에 붙은 숫자 (예: 2[[coin]] -> 숫자까지 아이콘)
-_NUM_BEFORE = re.compile(r"(?<![0-9０-９])([+\-＋－]?[0-9０-９]+)[ 　]?$")
-_NUM_AFTER = re.compile(r"^[ 　]?([+\-＋－]?[0-9０-９]+)(?![0-9０-９ぁ-んァ-ヶ一-龯々A-Za-zＡ-Ｚａ-ｚ]|[ 　]?\[\[)")
+# 숫자와 아이콘 사이에 서식 태그가 끼어도 붙은 숫자다: 정밀 읽기는 굵은 숫자를 ‘<b>3</b>[[?]]’로 적는다 (18쪽)
+_TAGS = r"(?:</?(?:b|i|c\d+)>)*"
+_NUM_BEFORE = re.compile(rf"(?<![0-9０-９])([+\-＋－]?[0-9０-９]+){_TAGS}[ 　]?{_TAGS}$")
+_NUM_AFTER = re.compile(rf"^{_TAGS}[ 　]?{_TAGS}([+\-＋－]?[0-9０-９]+)"
+                        rf"(?!{_TAGS}[0-9０-９ぁ-んァ-ヶ一-龯々A-Za-zＡ-Ｚａ-ｚ]|{_TAGS}[ 　]?{_TAGS}\[\[)")
+FORMAT_TAG_RE = re.compile(r"</?(?:b|i|c\d+)>")
+_EMPTY_TAG_RE = re.compile(r"<(b|i|c\d+)>([ 　]*)</\1>")
 
 
 def number_near(text: str, start: int, end: int) -> tuple[str, int, int] | None:
@@ -892,6 +897,20 @@ def number_near(text: str, start: int, end: int) -> tuple[str, int, int] | None:
     if m:
         return "after", end + m.start(1), end + m.end(1)
     return None
+
+
+def num_sep(between: str) -> str:
+    """숫자와 아이콘 사이의 글에서 서식 태그를 뺀 것 (icon_numbers의 sep: 되살릴 때 짝 없는 태그가 남지 않게)."""
+    return FORMAT_TAG_RE.sub("", between)
+
+
+def drop_empty_tags(text: str) -> str:
+    """숫자를 빼고 남은 빈 서식 태그 짝(‘<b></b>’)을 없앤다 (겹친 태그도)."""
+    while True:
+        new = _EMPTY_TAG_RE.sub(r"\2", text)
+        if new == text:
+            return text
+        text = new
 
 
 def absorb_number(img: np.ndarray, box: tuple[int, int, int, int], side: str, n_chars: int, parts: list | None = None,
@@ -991,6 +1010,7 @@ def strip_spans(text: str, spans: list[tuple[int, int]]) -> str:
     """text에서 (시작, 끝) 구간들을 뺀다 (아이콘에 넣은 숫자). 남는 겹 공백은 하나로."""
     for s, e in sorted(spans, reverse=True):
         text = text[:s] + text[e:]
+    text = drop_empty_tags(text)
     text = re.sub(r"(?<=\S)[ 　]{2,}(?=\S)", " ", text)
     return "\n".join(ln.strip(" 　") for ln in text.split("\n"))
 
@@ -1365,7 +1385,7 @@ def apply_icons(text: str, mapping: dict[int, str], strip: dict[int, dict] | Non
         hit = number_near(text, t.start(), t.end())
         if hit is None or hit[0] != want.get("side", hit[0]) or num_key(text[hit[1]:hit[2]]) != num_key(want.get("text")):
             continue
-        sep = text[hit[2]:t.start()] if hit[0] == "before" else text[t.end():hit[1]]
+        sep = num_sep(text[hit[2]:t.start()] if hit[0] == "before" else text[t.end():hit[1]])
         spans.append((hit[1], hit[2]))
         found[ph[j]] = {"name": name, "text": text[hit[1]:hit[2]], "side": hit[0], "sep": sep}
     # [[…]] 번호: ‘아이콘 아님’으로 빠지거나 글자가 된 [[?]] 뒤는 당겨진다
