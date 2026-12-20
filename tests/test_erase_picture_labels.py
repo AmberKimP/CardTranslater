@@ -287,6 +287,37 @@ def test_label_frame_of_another_colour_is_left_out(monkeypatch):
     assert run("キマイラ") is None
 
 
+def test_tall_letters_in_a_tight_one_line_region_are_kept():
+    """영역을 한 줄 제목에 빠듯하게 그려 글자가 영역 높이의 0.6을 넘어도 글자로 본다 (T2 1쪽 ‘에’·‘서’의 세로획).
+    색이 다른 키 큰 그림과 줄 밖으로 나간 그림은 지우지 않는다."""
+    def picture(extra):
+        rng = np.random.default_rng(3)
+        img = np.clip(30 + rng.normal(0, 3, (90, 400, 3)), 0, 255).astype(np.uint8)
+        low, tall, art = (np.zeros((90, 400), np.uint8) for _ in range(3))
+        for x in (60, 84, 108, 180):  # 낮은 글자 (21px)
+            cv2.rectangle(low, (x, 30), (x + 16, 49), 1, 2)
+        for x in (134, 164, 206):  # 키 큰 세로획 (27px, 영역 높이 40의 0.6보다 크다). 206은 되살린 획을 거쳐야 이웃이 둘
+            cv2.line(tall, (x, 27), (x, 52), 1, 2)
+        cv2.line(art, *extra, 1, 2)
+        img[(low | tall).astype(bool)] = (230, 230, 215)
+        return img, (low | tall).astype(bool), art.astype(bool)
+
+    for ends, colour in ((((232, 27), (232, 52)), (230, 120, 60)), (((232, 10), (232, 80)), (230, 230, 215))):
+        img, letters, art = picture(ends)
+        img[art] = colour
+        pic = erase_picture.picture_text_mask(img, (20, 24, 380, 64), expected_rows=1)
+        assert pic is not None and len(pic.rows) == 1
+        assert (pic.core & letters).sum() >= 0.97 * letters.sum()
+        assert not (pic.mask & art).any()
+        assert pic.rows[0]["box"][3] >= 53
+    img, _letters, _art = picture(((216, 27), (216, 27)))
+    joined = np.zeros((90, 400), np.uint8)
+    cv2.rectangle(joined, (216, 27), (266, 52), 1, 2)  # 붙은 두 글자 (8쪽 ‘화국’): 폭이 낮은 글자의 2.2배를 넘는다
+    img[joined.astype(bool)] = (230, 230, 215)
+    pic = erase_picture.picture_text_mask(img, (20, 24, 380, 64), expected_rows=1)
+    assert (pic.core & joined.astype(bool)).sum() >= 0.9 * joined.sum()
+
+
 def test_bright_art_is_not_taken_for_dark_letters():
     """색으로 고른 것이 글자와 명암이 반대이거나 색이 제각각이면 배경 그림이다."""
     from types import SimpleNamespace

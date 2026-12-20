@@ -403,6 +403,26 @@ def _detect_level(img, T, box, level: float, p: PictureParams) -> dict | None:
                 taken.add(m["id"])
                 body &= ~cv2.dilate((lab == m["id"]).astype(np.uint8), _disk(2)).astype(bool)
                 break
+    # 키 큰 글자 되살리기: 영역을 한 줄 제목에 빠듯하게 그리면 글자가 영역 높이의 0.6을 넘어 큰 그림으로 빠진다
+    # (T2 1쪽 ‘고철에서’의 ‘에’와 ‘서’의 세로획, 8쪽은 붙은 두 글자). 줄 높이 안에 들고 옆 글자들과 같은 색이면 글자다
+    if len(rows) == 1:
+        r = rows[0]
+        _x0, ry0, _x1, ry1 = r["box"]
+        tall = [m for m in items_all if m["s"] > 0.6 * bh and m["s"] <= p.big_ratio * hg and m["w"] <= p.big_ratio * m["s"]
+                and m["id"] not in taken and hit[m["id"]] < 0.4 * m["a"]
+                and ry0 - 0.2 * hg <= m["y0"] and m["y1"] <= ry1 + 0.2 * hg]
+        letters = [o for o in r["members"] if o["s"] >= 0.5 * hg]
+
+        def beside(m: dict) -> bool:
+            near = [o for o in letters if max(o["x0"] - m["x1"], m["x0"] - o["x1"]) <= 2 * hg]
+            return sum(float(np.abs(color(o) - color(m)).max()) < 45 for o in near) >= 2
+
+        while (m := next((m for m in tall if m["id"] not in taken and beside(m)), None)) is not None:
+            r["members"].append(m)
+            letters.append(m)  # 되살린 글자도 다음 글자의 이웃이다
+            taken.add(m["id"])
+            b = r["box"]
+            r["box"] = (min(b[0], m["x0"]), min(b[1], m["y0"]), max(b[2], m["x1"]), max(b[3], m["y1"]))
     ids = [m["id"] for r in rows for m in r["members"]] + [m["id"] for v in shadows.values() for m in v]
     core = np.isin(lab, ids)
     guard = (strong & ~core) | body
