@@ -921,7 +921,9 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
                 tags_of[pno] = color_tags
                 params = build_params(project, pno, src_doc, model, to_read)
             # 거절되면 서버가 대체 모델로 다시 읽는다 (SERVER_FALLBACK_MODELS)
-            return tm.timed("Claude 요청", lambda: send_message(client, params, model in SERVER_FALLBACK_MODELS))
+            return tm.timed("Claude 요청", eventlog.labelled(
+                lambda: send_message(client, params, model in SERVER_FALLBACK_MODELS),
+                purpose="extract", page=pno, cells=len(to_read)))
 
         def finish(pno, msg, exc):  # 주 스레드: 결과 저장·상태
             color_tags = tags_of.pop(pno, {})
@@ -980,7 +982,7 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
 
     if st.batch:
         try:
-            with eventlog.op("ai", engine="api", model=model, call="batch.retrieve"):
+            with eventlog.op("ai", engine="api", model=model, call="batch.retrieve", purpose="extract"):
                 b = client.messages.batches.retrieve(st.batch["id"])
         except Exception as e:  # noqa: BLE001
             if getattr(e, "status_code", None) == 404:  # 다른 키로 보냈거나 오래되어 지워짐: 붙들고 있으면 늘 여기서 멈춘다
@@ -992,24 +994,29 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
             st.reason = f"일괄 작업 {st.batch['id']} 처리 중 (보통 1시간 안, 최대 24시간). 나중에 다시 실행하면 결과를 받아 온다"
             return result("waiting_batch")
         spent0 = st.spent_usd
-        for r in client.messages.batches.results(st.batch["id"]):
-            pno = int(r.custom_id.split("-")[1])
-            kind = r.result.type
-            if kind == "succeeded":
-                try:
-                    regions = parse_response(r.result.message, kinds, no_icon_names(project, pno))
-                    ct = base / "color_tags" / f"page-{pno:03d}.json"
-                    if ct.exists():
-                        regions.update(json.loads(ct.read_text(encoding="utf-8")))
-                except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:
-                    st.failed[pno] = f"응답 오류: {e}"
-                    st.spent_usd += message_cost(r.result.message, model, batch=True)
-                    continue
-                st.spent_usd += _write_page(base, pno, regions, r.result.message, batch=True)
-                done.add(pno)
-            elif kind == "errored" and getattr(r.result.error, "type", "") == "invalid_request":
-                st.failed[pno] = "요청 오류(일괄)"
-            # 그 밖(서버 오류·취소·만료)은 남은 카드로 두어 다시 보낸다
+        used: dict[str, int] = {}  # 이벤트 로그: 모든 카드의 토큰 합
+        with eventlog.op("ai", engine="api", model=model, call="batch.results", purpose="extract") as op:
+            for r in client.messages.batches.results(st.batch["id"]):
+                pno = int(r.custom_id.split("-")[1])
+                kind = r.result.type
+                if kind == "succeeded":
+                    for k, n in eventlog.token_counts(getattr(r.result.message, "usage", None)).items():
+                        used[k] = used.get(k, 0) + (n or 0)
+                    try:
+                        regions = parse_response(r.result.message, kinds, no_icon_names(project, pno))
+                        ct = base / "color_tags" / f"page-{pno:03d}.json"
+                        if ct.exists():
+                            regions.update(json.loads(ct.read_text(encoding="utf-8")))
+                    except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:
+                        st.failed[pno] = f"응답 오류: {e}"
+                        st.spent_usd += message_cost(r.result.message, model, batch=True)
+                        continue
+                    st.spent_usd += _write_page(base, pno, regions, r.result.message, batch=True)
+                    done.add(pno)
+                elif kind == "errored" and getattr(r.result.error, "type", "") == "invalid_request":
+                    st.failed[pno] = "요청 오류(일괄)"
+                # 그 밖(서버 오류·취소·만료)은 남은 카드로 두어 다시 보낸다
+            op.add(cards=len(st.batch["pages"]), cost_usd=round(st.spent_usd - spent0, 6), **used)
         st.batch = None
         st.save(spath)
         costs.add(client, st.spent_usd - spent0)
@@ -1041,7 +1048,7 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
         to_read = [r for r in project.template.regions_for(pno) if r.name not in color_tags]
         reqs.append({"custom_id": f"page-{pno}", "params": build_params(project, pno, src_doc, model, to_read)})
     try:
-        with eventlog.op("ai", engine="api", model=model, call="batch.create", cards=len(reqs)):
+        with eventlog.op("ai", engine="api", model=model, call="batch.create", purpose="extract", cards=len(reqs)):
             b = client.messages.batches.create(requests=reqs)
     except Exception as e:  # noqa: BLE001
         p = classify_error(e)
@@ -1085,7 +1092,8 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
         if can_split:
             with tm.part("영역 이미지 만들기"):
                 prepared = client.prepare_card(*args)
-            return tm.timed("Claude Code 요청", lambda: client.run_card(prepared))
+            return tm.timed("Claude Code 요청", eventlog.labelled(
+                lambda: client.run_card(prepared), purpose="extract", page=pno, cells=len(to_read)))
         try:  # 나눠 부를 수 없는 클라이언트: 여기(주 스레드)서 읽는다
             with tm.part("Claude Code 요청"):
                 reply = client.read_card(*args)
@@ -1662,7 +1670,7 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
         try:
             with tm.part("원본 자르기·요청 준비"):  # 나눠 부를 수 없는 클라이언트는 여기서 읽기까지 한다
                 job = _prepare_read(client, project, pno, src_doc, check_model, base, regs)
-            return tm.timed("Claude 요청", job)
+            return tm.timed("Claude 요청", eventlog.labelled(job, purpose="recheck", page=pno, cells=len(regs)))
         except CardError as e:
             def fail(e=e):
                 raise e

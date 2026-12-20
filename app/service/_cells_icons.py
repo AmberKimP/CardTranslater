@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app import costs
+from app import eventlog
 from app import formats
 from app import workspace
 from app.project import load_project
@@ -196,7 +197,26 @@ def save_source(file_dir: Path | str, page: int, region: str, source, paragraph_
         formats.write_page(f, {"page": page, "model": "사람", "regions": {}, formats.KEY: formats.PAGE})
         files = [f]
     with workspace.EXTRACT_LOCK:
+        eventlog.emit_from("edit.saved", lambda: {**eventlog.where(fd), "page": page, "region": region,
+                                                  **_source_edit(formats.read_page(files[0]), region, source)})
         _save_source_files(files, region, source, paragraph_breaks)
+
+
+def _source_edit(rec: dict, region: str, source) -> dict:
+    """이벤트 로그: 저장하기 직전의 칸(rec)과 사람이 저장하는 원문을 견준 것 (글은 빼고 개수만)."""
+    from app.card_edits import norm
+    from app.extract import cell_rereads, model_readings
+
+    r = (rec.get("regions") or {}).get(region) or {}
+    old, new = norm(r.get("source")), norm(source)
+    reads = [*model_readings(r), *cell_rereads(r)]
+    return {"what": "source", "changed": old != new, "chars": len(old), "chars_changed": eventlog.chars_changed(old, new),
+            "first": not (r.get("edited_by") or r.get("checked_by")),  # 사람이 이 칸을 처음 저장함
+            "flagged": bool(r.get("uncertain")),  # ‘확인 필요’였다
+            "made_by": r.get("read_by") or (rec.get("model") if r.get("source") is not None else None),
+            "readings": [x.get("model") for x in reads] or None,
+            # 저장한 글과 같게 읽은 모델 (아이콘 이름·공백·전각/반각은 보지 않음): 두 번째 확인이 맞았는지
+            "same_as": [x.get("model") for x in reads if _icon_core(x.get("source")) == _icon_core(source)] or None}
 
 
 def _save_source_files(files, region: str, source, paragraph_breaks) -> None:
@@ -398,7 +418,8 @@ def _read_cell(client, proj, page: int, reg, model_id: str, base: Path):
     try:
         # 잘라 낸 그림은 extract/reread/에 둔다 (extract/crops/의 그 쪽 첫 칸 그림을 덮어쓰지 않게)
         with pymupdf.open(proj.source_pdf) as src_doc:
-            got, spent, equiv = _read_regions_once(client, proj, page, src_doc, model_id, base / "reread", [reg])
+            got, spent, equiv = eventlog.labelled(_read_regions_once, purpose="reread", page=page, cells=1)(
+                client, proj, page, src_doc, model_id, base / "reread", [reg])
     except Paused as p:
         log.warning("칸 다시 읽기 일시 정지 (%d쪽 %s): %s", page, reg.name, p.reason)
         return RereadResult("paused", reason=p.reason, retry_after=_iso_after(p.retry_after_s))

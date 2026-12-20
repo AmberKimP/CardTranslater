@@ -9,7 +9,7 @@
   (예: ``9A-E01``). 종류는 E = 글자·숫자 입력칸, C = 고르기 상자(콤보), L = 목록·표·나무. 순번은 종류마다 따로 센다
   (버튼 번호와 섞이지 않게). 딱지를 누르면 코드를 복사한다.
 
-- 버튼 클릭 기록: 같은 필터가 누른 버튼을 로그에 ``[UI]`` 한 줄로 남긴다 (ui_log).
+- 버튼 클릭 기록: 같은 필터가 누른 버튼을 로그에 ``[UI]`` 한 줄로, 창을 열고 닫은 것과 함께 이벤트 로그에 남긴다 (ui_log).
 
 각 창은 고치지 않는다: 앱 전체 이벤트 필터 하나가 창이 뜰 때 제목을 붙이고 버튼을 바꾼다.
 """
@@ -279,6 +279,8 @@ class UiCodes(QObject):
             self.clicks.on_event(obj, ev, t)  # 디버깅 모드에서는 눌러도 동작하지 않으므로 적지 않는다
         if not isinstance(obj, QWidget):
             return False
+        if t in (QEvent.Type.Show, QEvent.Type.Hide) and not ev.spontaneous():  # spontaneous: 최소화·되돌리기
+            self.clicks.on_window(obj, t == QEvent.Type.Show)
         if t in (QEvent.Type.Show, QEvent.Type.WindowTitleChange):
             if t == QEvent.Type.Show or obj.isVisible():  # 아직 안 뜬 창은 뜰 때 붙인다 (만들며 제목을 읽는 코드에 영향 없게)
                 self._title(obj)

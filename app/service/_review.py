@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from app import eventlog
 from app import formats
 from app.project import load_project
 from app.service import _base
@@ -341,6 +342,7 @@ def save_card_edit(file_dir: Path | str, page: int, region: str, *, text: str | 
         entry = (_translation_cards(fd).get(int(page)) or {}).get(region) or {}
         base = entry.get("ko") if isinstance(entry, dict) else None
         ko = [t.strip() for t in text.splitlines() if t.strip()] if isinstance(base, list) else text.strip()
+        _log_ko_edit("result", fd, page, region, lambda: _review_row(fd, page, region), ko)
         card_edits.set_text(fd, page, region, ko, base,
                             paragraph_breaks if isinstance(ko, str) else None)
         if paragraph_breaks is not None and isinstance(ko, str):
@@ -355,6 +357,30 @@ def save_card_edit(file_dir: Path | str, page: int, region: str, *, text: str | 
         font_plan.set_card_style(fd, page, region, size=size, align=align, set_size=set_size,
                                  set_align=set_align, paragraphs=paragraph_fonts)
     font_plan._raw_cache.clear()
+
+
+def _log_ko_edit(via: str, fd: Path, page: int, region: str, row_of, new=None, **more) -> None:
+    """이벤트 로그: 사람이 저장·확인한 번역(new, None이면 그대로 확인)을 저장하기 직전의 검수 줄(row_of())·모델이 낸 번역(초벌)과 견준 것 (글은 빼고 개수만).
+    via: review(번역 검수) | result(결과 보기)."""
+    def fields() -> dict:
+        from app.card_edits import norm
+        from app.excel_io import _project_translation
+        from app.translate import lookup
+
+        row = row_of()
+        source = row["source"].split("\n") if row["kind"] == "tag_pills" else row["source"]  # 번역 캐시에서 찾을 모양
+        cache, _terms = _project_translation(fd)
+        hit = lookup(cache, source) if cache else None
+        one = (cache.get(source[0] if isinstance(source, list) else source) or {}) if hit else {}
+        a = norm(row["ko"])
+        b = a if new is None else norm(new)
+        return {"what": "translation", "via": via, **eventlog.where(fd), "page": int(page), "region": region,
+                "changed": a != b, "chars": len(a), "chars_changed": eventlog.chars_changed(a, b),
+                "first": not (row["checked"] or row["checked_stale"] or row["edited"]),  # 사람이 이 칸을 처음 저장·확인함
+                "flagged": row["level"] != "ok", "level": row["level"],  # 꼭 고칠·확인해 볼 칸이었다
+                "made_by": one.get("by"), "retried": one.get("retried"),
+                "draft_changed": eventlog.chars_changed(norm(hit["ko"]), b) if hit else None, **more}
+    eventlog.emit_from("edit.saved", fields)
 
 
 def _sync_source_breaks(fd: Path, page: int, region: str, ko: str, breaks: list[int]) -> None:
@@ -632,6 +658,10 @@ def save_review(file_dir: Path | str, page: int, region: str, text: str | None, 
                                  and r["region"] == region)):
                     targets.append((Path(r["file_dir"]).resolve(), int(r["page"]), r["region"]))
     for d, p_, reg in targets:
+        if text is not None or checked:
+            _log_ko_edit("review", d, p_, reg,
+                         lambda: next(r for r in rows_of(d) if r["page"] == p_ and r["region"] == reg),  # noqa: B023 - 바로 부른다
+                         text, checked=checked, copied=(d, p_, reg) != targets[0])
         if text is not None:
             entry = (_translation_cards(d).get(p_) or {}).get(reg) or {}
             base = entry.get("ko") if isinstance(entry, dict) else None

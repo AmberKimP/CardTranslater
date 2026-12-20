@@ -40,8 +40,8 @@ from pathlib import Path
 from app.progress import Cancelled
 
 PART_BYTES = 5_000_000  # 파일 하나의 크기 한도
-KEEP_DAYS = 30
-KEEP_FILES = 200
+KEEP_DAYS = 365  # 몇 달 간격의 버전 비교 (scripts/events.py compare)
+KEEP_FILES = 2000
 KEEP_BYTES = 100_000_000  # 모두 합쳐서
 MAX_STR, MAX_ITEMS, MAX_DEPTH = 400, 60, 6
 PROGRESS_EVERY_S = 1.0
@@ -50,6 +50,7 @@ NAME_RE = re.compile(r"events_(\d{8}-\d{6})_([0-9a-f]{12})_(\d{3,})\.jsonl")
 
 _rec: "_Recorder | None" = None
 _cur: contextvars.ContextVar["Op | None"] = contextvars.ContextVar("cardtranslater_event_op", default=None)
+_labels: contextvars.ContextVar[dict] = contextvars.ContextVar("cardtranslater_event_labels", default={})
 _state_lock = threading.Lock()
 
 
@@ -537,7 +538,7 @@ class Op:
             if outer:
                 ids["parent"] = outer.id
                 self.hide = self.hide or outer.hide
-            self.fields = {**ids, **self.fields}
+            self.fields = {**ids, **(_labels.get() if self.ev == "ai" else {}), **self.fields}
             self.id, self._rec = op_id, rec
             self.t0 = time.perf_counter()
             rec.write(f"{self.ev}.start", self.fields, opens=op_id)
@@ -676,6 +677,22 @@ def add(**fields) -> None:
         o.add(**fields)
 
 
+def labelled(fn, **labels):
+    """fn이 보내는 AI 요청(ai 동작)에 무엇을 위한 것인지 붙인다: purpose(용도), page, cells(칸 수).
+    요청은 공통 지점(send_message 등)에서 남으므로 부르는 쪽이 아는 것을 여기로 넘긴다. 다른 스레드에서 불러도 된다.
+    겹치면 안쪽 것이 이긴다."""
+    if _rec is None:
+        return fn
+
+    def run(*a, **k):
+        tok = _labels.set({**_labels.get(), **labels})
+        try:
+            return fn(*a, **k)
+        finally:
+            _labels.reset(tok)
+    return run
+
+
 def mark(name: str) -> None:
     """지금 동작이 시작한 뒤 여기에 처음 온 시간(ms)을 끝 줄에 남긴다."""
     o = _cur.get()
@@ -711,6 +728,17 @@ def emit(ev: str, *, err: BaseException | None = None, **fields) -> None:
         rec.write(ev, {**_ids(cur), **fields})
     except Exception:  # noqa: BLE001
         rec.dropped += 1
+
+
+def emit_from(ev: str, fields) -> None:
+    """fields()가 만든 사전을 한 줄로 남긴다. 로그가 켜졌을 때만 부르고, 만들다 난 오류는 삼킨다."""
+    if _rec is None:
+        return
+    try:
+        got = fields()
+    except Exception:  # noqa: BLE001
+        return
+    emit(ev, **got)
 
 
 def progress(ev) -> None:
@@ -760,6 +788,25 @@ class TimedRLock:
 
     def __exit__(self, *_exc) -> None:
         self.release()
+
+
+def chars_changed(old: str, new: str) -> int:
+    """바뀐 글자 수 (바꿈은 긴 쪽, 넣음·뺌은 그만큼)."""
+    from difflib import SequenceMatcher
+
+    return sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2
+               in SequenceMatcher(None, old, new, autojunk=False).get_opcodes() if tag != "equal")
+
+
+def app_frames(frame, skip: tuple[str, ...] = (), limit: int = 6) -> list[tuple[str, int, object]]:
+    """스택에서 이 앱의 함수만 안쪽부터: [(‘app/qt/steps.py:함수’, 줄, 코드 객체)]. skip: 뺄 파일."""
+    out = []
+    while frame is not None and len(out) < limit:
+        name = _short(frame.f_code.co_filename)
+        if name.startswith(_OURS) and name != "app/eventlog.py" and name not in skip:
+            out.append((f"{name}:{frame.f_code.co_name}", frame.f_lineno, frame.f_code))
+        frame = frame.f_back
+    return out
 
 
 def where(path) -> dict:

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from app import eventlog
 from app import formats
 from app import icons as _ic
 
@@ -78,7 +79,8 @@ def suggest_names(res: ScanResult, client, model: str, work_dir: Path) -> tuple[
     if not lines:
         return 0.0, 0.0
     prompt = "Icons (JSON lines; open each image file):\n" + "\n".join(lines)
-    data, api, eq = complete_json(client, model, SUGGEST_SYSTEM, prompt, _suggest_schema(), work_dir, images=images)
+    data, api, eq = eventlog.labelled(complete_json, purpose="icon_names", cells=len(lines))(
+        client, model, SUGGEST_SYSTEM, prompt, _suggest_schema(), work_dir, images=images)
     for it in data.get("items", []):
         gi = res.groups.get(it["group"])
         if gi is None:

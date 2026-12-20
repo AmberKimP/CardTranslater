@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app import eventlog
 from app.progress import active_cancel
 from app.workspace import ProjectInfo, file_dirs, file_key, read_json, write_json
 
@@ -281,7 +282,7 @@ def _parts(lines: list[str], client) -> list[list[str]]:
     return [lines[i:i + n] for i in range(0, len(lines), n)]
 
 
-def _ask_part(client, model: str, system: str, prompt: str, schema: dict, work_dir: Path):
+def _ask_part(client, model: str, system: str, prompt: str, schema: dict, work_dir: Path, purpose: str):
     """묶음 하나 묻기. 받은 답을 work_dir에 남겨, 뒤 요청(다음 묶음·번역 확인)에서 멈춰도 다시 하면 이어서 한다:
     같은 것을 또 묻지도, 비용을 또 내지도 않는다 (끝까지 하면 find_candidates가 지운다).
     로컬 엔진은 답이 깨지면 한 번 더 묻는다."""
@@ -292,6 +293,7 @@ def _ask_part(client, model: str, system: str, prompt: str, schema: dict, work_d
     cancel = active_cancel()
     if cancel:
         cancel.check()  # 로컬 엔진은 묻는 동안 끊지 못하므로 묶음 사이에서 본다
+    ask = eventlog.labelled(complete_json, purpose=purpose)
     key = hashlib.sha256("\0".join((model, system, prompt)).encode("utf-8")).hexdigest()[:24]
     saved = Path(work_dir) / f"{SAVED_ANSWER}{key}.json"
     try:
@@ -301,11 +303,11 @@ def _ask_part(client, model: str, system: str, prompt: str, schema: dict, work_d
     except (OSError, ValueError):
         pass  # 아직 묻지 않은 묶음
     try:
-        out = complete_json(client, model, system, prompt, schema, work_dir)
+        out = ask(client, model, system, prompt, schema, work_dir)
     except CardError:
         if getattr(client, "engine", "api") != "local":
             raise
-        out = complete_json(client, model, system, prompt, schema, work_dir)
+        out = ask(client, model, system, prompt, schema, work_dir)
     wrong = schema_error(out[0], schema)
     if wrong:  # 저장하면 다시 해도 같은 답으로 또 실패한다
         raise CardError(f"답이 정한 모양이 아닙니다 ({wrong})", spent_usd=out[1], equiv_usd=out[2])
@@ -332,7 +334,8 @@ def assess_terms(info: ProjectInfo, terms: list["Term"], client, model: str, wor
     for part in _parts(lines, client):
         prompt = f"Game: {info.game}. Terms (JSON lines):\n" + "\n".join(part)
         try:
-            data, a, e = _ask_part(client, model, ASSESS_SYSTEM, prompt, _assess_schema(), work_dir)
+            data, a, e = _ask_part(client, model, ASSESS_SYSTEM, prompt, _assess_schema(), work_dir,
+                                   "glossary_check")
         except CardError as err:
             if getattr(client, "engine", "api") != "local":
                 raise
@@ -408,7 +411,8 @@ def find_candidates(info: ProjectInfo, sources: list[Source], client, model: str
                   f"Already confirmed terms (do not list again): {', '.join(known) or '(none)'}\n"
                   f"Terms found by code that you MUST also list, each with suggested_ko: {', '.join(ask) or '(none)'}\n"
                   f"Card texts ({len(part)} unique lines, region name in brackets):\n" + text)
-        data, a, e = _ask_part(client, model, CANDIDATE_SYSTEM, prompt, _candidate_schema(), work_dir)
+        data, a, e = _ask_part(client, model, CANDIDATE_SYSTEM, prompt, _candidate_schema(), work_dir,
+                               "glossary_find")
         found += data.get("terms", [])
         api_usd, equiv = api_usd + a, equiv + e
 

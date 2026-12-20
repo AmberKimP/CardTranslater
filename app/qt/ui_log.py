@@ -17,11 +17,17 @@
 - pos: 누른 순간의 화면 전체 좌표 (단축키·키는 없음). 클릭 사이 손 이동 거리를 재려고 남긴다.
 - 원문·파일 이름은 남기지 않는다.
 
+이벤트 로그(app.eventlog)에도 같은 것을 남긴다 (작업·비용과 시각으로 잇는다. 질의: scripts/events.py ui):
+- ui.click: 위의 한 줄과 같은 내용. 알림 창 단추에는 그 창을 띄운 함수(by)도.
+- ui.open·ui.close: 창(대화상자)과 홈·프로젝트 화면을 열고 닫은 시각. by = 띄운 함수, helper = 거쳐 간 공통 함수.
+  창 제목·문구는 파일 이름이 들어갈 수 있어 남기지 않는다.
+
 각 창은 고치지 않는다: ui_codes의 앱 전체 이벤트 필터가 이 모듈을 부른다.
 """
 from __future__ import annotations
 
 import logging
+import sys
 import time
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
@@ -30,12 +36,15 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication,
                                QMenu, QMessageBox, QPushButton, QWidget)
 
 from app.qt import ui_codes
+from app.service import eventlog
 
 log = logging.getLogger("cardtranslater.ui")
 
 LOGGED = "_ui_log_logged"  # 마우스·키로 이미 적은 클릭 (clicked 신호에서 두 번 적지 않게)
 HOOKED = "_ui_log_hooked"
 RECENT_S = 0.5  # 단축키·키를 누른 뒤 이 안에 생긴 click()은 그 단축키·키가 부른 것으로 본다
+OPENED = "_ui_log_opened"  # 열린 창: [번호, 연 시각, 띄운 함수]
+BOX_HELPERS = ("show_error", "show_failure", "show_problem", "ask_choice", "_ask_list", "_fail")  # 알림 창을 띄우는 공통 함수
 TEXT_MAX = 20
 
 
@@ -136,12 +145,26 @@ def write(w: QWidget | None, key: str, via: str, pos: QPoint | None = None) -> N
         if win is not None:
             parts.append(f"win={win.width()}x{win.height()}")
         log.info(" ".join(parts))
+        opened = win.property(OPENED) if isinstance(win, QMessageBox) else None
+        eventlog.emit("ui.click", win=code, name=key, via=via, **({"x": pos.x(), "y": pos.y()} if pos is not None else {}),
+                      **({"by": opened[2]} if opened else {}))
     except Exception:  # noqa: BLE001 - 기록 때문에 화면 동작이 멈추면 안 된다
         pass
 
 
 def write_here(w: QWidget, key: str, via: str = "drag") -> None:
     write(w, key, via, QCursor.pos())
+
+
+def _opener() -> dict:
+    """지금 창을 띄우는 함수: {"by", "line", "helper"(공통 함수를 거쳤으면)}. 이벤트 루프가 띄웠으면 빈 사전."""
+    helper = None
+    for name, line, code in eventlog.app_frames(sys._getframe(1), skip=("app/qt/ui_log.py", "app/qt/ui_codes.py"), limit=12):
+        if code.co_name in BOX_HELPERS:
+            helper = code.co_name
+            continue
+        return {"by": name, "line": line, **({"helper": helper} if helper else {})}
+    return {"helper": helper} if helper else {}
 
 
 class UiLog(QObject):
@@ -153,6 +176,29 @@ class UiLog(QObject):
         self._key_at = 0.0
         self._menu_skip: tuple[QAction | None, float] = (None, 0.0)  # 단축키로 적은 메뉴 동작 (triggered에서 다시 적지 않게)
         self._menu_last: tuple[QAction | None, float] = (None, 0.0)  # 하위 메뉴 동작은 위 메뉴들도 triggered를 낸다
+
+        self._n_opened = 0
+
+    def on_window(self, w: QWidget, shown: bool) -> None:
+        """창·화면이 뜨거나 사라짐 (최소화는 부르지 않는다)."""
+        if not eventlog.enabled():
+            return
+        try:
+            if not (isinstance(w, QDialog) and w.isWindow()) and type(w).__name__ not in ui_codes.PAGE_CLASSES:
+                return
+            now = time.perf_counter()
+            win = {"win": ui_codes.code_of(w) or "--", "cls": type(w).__name__}
+            opened = w.property(OPENED)
+            if shown and not opened:
+                self._n_opened += 1
+                who = _opener()
+                w.setProperty(OPENED, [self._n_opened, now, who.get("by")])
+                eventlog.emit("ui.open", n=self._n_opened, **win, **who)
+            elif not shown and opened:
+                w.setProperty(OPENED, None)
+                eventlog.emit("ui.close", n=opened[0], **win, by=opened[2], dur_ms=round((now - opened[1]) * 1000))
+        except Exception:  # noqa: BLE001 - 기록 때문에 화면 동작이 멈추면 안 된다
+            log.debug("창 기록 실패", exc_info=True)
 
     # ---- 이벤트 필터에서
     def on_event(self, obj, ev, t) -> None:

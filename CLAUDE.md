@@ -31,9 +31,22 @@
 .venv/Scripts/python scripts/events.py slow              # 기다린 시간(AI·프로세스 시작·잠금)과 일한 시간
 ```
 
+최적화 대상을 고르거나 버전 전후를 견줄 때 (`--version 1.59`로 버전 고르기, `--runs 0`으로 전부):
+
+```bash
+.venv/Scripts/python scripts/events.py ai --by step,model  # 단계별 토큰·비용 (번역 다시 묻기·두 번째 확인도 따로)
+.venv/Scripts/python scripts/events.py compare             # 같은 파일의 쪽당 시간·비용을 버전끼리 (runs 3 미만이면 결론 내지 않기)
+.venv/Scripts/python scripts/events.py edits               # 사람이 AI 결과를 고친 비율 (모델을 낮추기 전에 보기. 안 고침 ≠ 맞음)
+.venv/Scripts/python scripts/events.py ui                  # 창별 머문 시간·클릭, 알림 창을 띄운 함수
+.venv/Scripts/python scripts/events.py stalls              # 화면이 멈춘 시간과 하던 함수
+.venv/Scripts/python scripts/ui_usage.py                   # 동선: 손 이동 거리·잘못 누름·흐름 이음 (사람용 로그의 [UI] 줄)
+```
+
 그 밖에 `stats`·`ai`·`files`·`recent`, 고르기는 `--run <id|last>`·`--file`·`--dir` (`--help`). 받은 ‘로그 묶어서 저장’ zip은 풀어서
 `--dir <푼 폴더>/events`로 본다 (최근 이틀치만 들어 있다). 새 긴 동작은 호출부가 아니라 공통 지점에서
 `app/eventlog.py`의 `op`·`traced`로 남기고, 원문·번역문·지시문·키는 넣지 않는다 (길이·개수만).
+새 AI 요청은 부르는 쪽에서 `eventlog.labelled(함수, purpose=…, page=…, cells=…)`로 용도를 붙인다.
+필드 이름이 `key`·`auth`·`sig`이거나 `token_count` 같은 모양이면 값이 `(가림)`이 된다.
 
 ## GitHub 마일스톤·이슈 (진행 상황)
 

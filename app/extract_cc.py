@@ -196,9 +196,9 @@ class ClaudeCodeClient:
             except FileNotFoundError:
                 raise NotAvailable("claude 명령을 실행하지 못했습니다")
             op.add(exit_code=code, out_chars=len(out or ""))
-            reply = parse_cc_output(code, out, err, model)
-            op.add(**eventlog.token_counts(reply.usage), cost_equiv_usd=reply.cost_equiv_usd)
-            return reply
+            data = _cc_data(out) or {}  # 답을 못 쓰는 요청(오류·구조화 출력 없음)도 쓴 만큼 남긴다
+            op.add(**eventlog.token_counts(data.get("usage")), cost_equiv_usd=data.get("total_cost_usd"))
+            return parse_cc_output(code, out, err, model)
 
     def ask_json(self, prompt: str, schema: dict, model: str, system: str, work_dir: Path,
                  images: list[Path] | None = None) -> CCReply:
@@ -260,13 +260,19 @@ def _reset_seconds(text: str, now: float | None = None) -> float | None:
     return None
 
 
+def _cc_data(out: str) -> dict | None:
+    """`--output-format json`의 답. JSON 사전이 아니면 None."""
+    try:
+        data = json.loads((out or "").strip())
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def parse_cc_output(code: int, out: str, err: str, model: str) -> CCReply:
     text = (out or "").strip()
-    try:
-        data = json.loads(text) if text else None
-    except json.JSONDecodeError:
-        data = None
-    if not isinstance(data, dict):
+    data = _cc_data(out)
+    if data is None:
         msg = eventlog.outside_text((err or text or f"종료 코드 {code}").strip()[:300])
         if _GIT_RE.search(msg):  # Windows의 Claude Code가 Git Bash를 찾지 못함
             raise NotAvailable(GIT_NEEDED + f" ({eventlog.outside_text(msg[:160])})")

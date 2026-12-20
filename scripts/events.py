@@ -6,12 +6,20 @@
     .venv/Scripts/python scripts/events.py errors      지문별 오류 횟수 (--fp 지문: 전체 스택까지)
     .venv/Scripts/python scripts/events.py slow        느린 작업: 기다린 시간(줄·AI·프로세스 시작·잠금)과 일한 시간
     .venv/Scripts/python scripts/events.py stats       동작별 횟수·성공률·소요 시간
-    .venv/Scripts/python scripts/events.py ai          AI 엔진·모델별 성공률·시간·토큰·비용
+    .venv/Scripts/python scripts/events.py ai          AI 엔진·모델별 성공률·시간·토큰·비용 (--by step: 단계별)
+    .venv/Scripts/python scripts/events.py compare     같은 파일·단계의 쪽(칸)당 시간·비용·토큰을 버전끼리
+    .venv/Scripts/python scripts/events.py edits       사람이 AI 결과를 고친 비율 (만든 모델·확인 필요였는지로 묶음)
+    .venv/Scripts/python scripts/events.py ui          창별 연 횟수·머문 시간·클릭 (알림 창은 띄운 함수별)
+    .venv/Scripts/python scripts/events.py stalls      화면이 멈춘 시간 (하던 화면 함수별)
     .venv/Scripts/python scripts/events.py files       파일·단계별 마지막 결과와 문제 칸
     .venv/Scripts/python scripts/events.py recent      최근 이벤트 원본, 새것부터 (--ev job. --job 3)
 
 기본 조회 대상: 이 PC의 이벤트 로그 폴더(%LOCALAPPDATA%/CardTranslater/logs/events, 환경변수 CARDTRANSLATER_LOG_DIR가
 있으면 그 아래 events)의 최근 실행 20개. --runs 0이면 전부, --run으로 하나, --dir·--file로 다른 곳의 로그.
+--version 1.57이면 1.57.x의 실행만 (그 가운데 최근 --runs개).
+ai --by: engine·model·step·version·project·file·page·outcome 가운데 쉼표로. step은 요청의 용도(purpose), 용도를 적지 않던
+1.58 이하의 로그는 그 요청을 한 단계나 작업의 이름. compare의 쪽(칸)당 값은 실행마다 낸 값의 중앙값이라 runs가 3보다
+작으면 버전 차이라고 말할 수 없다.
 ai의 tokens_in은 캐시에 들지 않은 입력만, tokens_in_all은 캐시 쓰기·읽기까지 더한 입력 (1.55 이하의 로그에는 캐시 값이 없다).
 outcome: ok | error(오류) | stopped(한도·확인 필요 등으로 멈춤) | cancelled(사람이 취소). 시간은 ms.
 ok_rate = ok / (전체 - cancelled).
@@ -102,6 +110,20 @@ def load(paths: list[Path]) -> tuple[list[Run], int]:
     return [r for r in runs.values() if r.events], bad
 
 
+def _has_version(run_info: dict, want: str) -> bool:
+    """want가 1.57이면 1.57·1.57.1은 맞고 1.5·1.570은 아니다."""
+    return (str(run_info.get("version") or "") + ".").startswith(want.rstrip(".") + ".")
+
+
+def _first_event(p: Path) -> dict:
+    try:
+        with open(p, "rb") as f:
+            e = json.loads(f.readline().decode("utf-8"))
+        return e if isinstance(e, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def pick(args) -> tuple[list[Run], dict, bool]:
     live = not args.file and not args.dir
     if args.file:
@@ -109,6 +131,8 @@ def pick(args) -> tuple[list[Run], dict, bool]:
     else:
         d = Path(args.dir) if args.dir else event_dir()
         paths = sorted((f for f in d.glob("events_*.jsonl") if NAME_RE.fullmatch(f.name)), key=_order)
+        if args.version:  # 조각마다 첫 줄에 버전이 있다
+            paths = [f for f in paths if _has_version(_first_event(f), args.version)]
         ids = list(dict.fromkeys(_order(f)[1] for f in paths))
         if args.run and args.run != "last":
             ids = [i for i in ids if i.startswith(args.run)]
@@ -120,6 +144,8 @@ def pick(args) -> tuple[list[Run], dict, bool]:
     runs, bad = load(paths)
     if args.file and args.run:
         runs = runs[-1:] if args.run == "last" else [r for r in runs if r.id.startswith(args.run)]
+    if args.version:
+        runs = [r for r in runs if _has_version(r.info, args.version)]
     return runs, {"files": len(paths), "runs": len(runs), "skipped_lines": bad}, live
 
 
@@ -167,6 +193,36 @@ def _span(o: dict, last: float) -> tuple[float, float]:
 
 def _keep(e: dict, *names: str) -> dict:
     return {n: e[n] for n in names if e.get(n) is not None}
+
+
+def _step(run: Run, e: dict) -> str | None:
+    """AI 요청이 한 일: 용도(purpose), 없으면 바깥 동작의 단계, 그것도 없으면 작업 이름."""
+    if e.get("purpose"):
+        return e["purpose"]
+    seen, been = e, set()  # been: 깨진 로그에서 바깥 동작이 돌고 돌아도 멈추게
+    while (p := seen.get("parent")) not in been and (up := run.ops.get(p)) is not None:
+        been.add(p)
+        seen = up.get("end") or up["start"]
+        if seen.get("step") or seen["ev"].startswith("job."):
+            return seen.get("step") or seen.get("name")
+    return None
+
+
+AI_SUMS = ("tokens_in", "tokens_cache_write", "tokens_cache_read", "tokens_out", "tokens_think", "cost_usd", "cost_equiv_usd")
+
+
+def _ai_sums(es: list[dict]) -> dict:
+    sums = {k: round(sum(e.get(k) or 0 for e in es), 4) for k in AI_SUMS}
+    sums["tokens_in_all"] = sums["tokens_in"] + sums["tokens_cache_write"] + sums["tokens_cache_read"]
+    return sums
+
+
+def _median(xs: list):
+    return sorted(xs)[(len(xs) - 1) // 2] if xs else None
+
+
+def _version_key(v: str) -> tuple:
+    return tuple(int(x) if x.isdigit() else -1 for x in v.split("."))
 
 
 # ---------------------------------------------------------------- 명령
@@ -280,17 +336,119 @@ def cmd_stats(runs, args, live):
 
 def cmd_ai(runs, args, live):
     by = defaultdict(list)
-    for _r, e in _finished(runs, "ai"):
-        by[(e.get("engine"), e.get("model"))].append(e)
+    for r, e in _finished(runs, "ai"):
+        outer = [(o.get("end") or o["start"]) for o in (r.ops.get(e.get("parent")), r.ops.get(e.get("job"))) if o]
+        val = {"step": lambda: _step(r, e), "version": lambda: r.info.get("version"),
+               **{k: lambda k=k: next((x[k] for x in outer if x.get(k)), None) for k in ("project", "file")}}
+        by[tuple(val[k]() if k in val else e.get(k) for k in args.by)].append(e)
     out = []
-    for (engine, model), es in sorted(by.items(), key=lambda kv: -len(kv[1])):
-        sums = {k: round(sum(e.get(k) or 0 for e in es), 4)
-                for k in ("tokens_in", "tokens_cache_write", "tokens_cache_read", "tokens_out", "tokens_think", "cost_usd",
-                          "cost_equiv_usd")}
-        sums["tokens_in_all"] = sums["tokens_in"] + sums["tokens_cache_write"] + sums["tokens_cache_read"]
-        out.append({"engine": engine, "model": model, **_outcomes(es), **_times([e["dur_ms"] for e in es]), **sums,
+    for key, es in sorted(by.items(), key=lambda kv: -len(kv[1])):
+        out.append({**dict(zip(args.by, key)), **_outcomes(es), **_times([e["dur_ms"] for e in es]), **_ai_sums(es),
+                    **({"cells": n} if (n := sum(e.get("cells") or 0 for e in es)) else {}),
                     "errors": dict(Counter(f"{e['err']['type']} {e['err']['fp']}" for e in es if "err" in e))})
     return out
+
+
+def cmd_compare(runs, args, live):
+    groups: dict[tuple, dict] = defaultdict(lambda: defaultdict(list))
+    for r, e in _finished(runs, "file"):
+        step = e.get("step")
+        if e["outcome"] != "ok":
+            continue
+        ai = [o["end"] for o in r.ops.values() if o.get("end", {}).get("ev") == "ai.end" and o["end"].get("parent") == e["op"]]
+        if step in ("extract", "recheck"):  # 이미 읽은 쪽은 건너뛰므로 실제로 읽은 쪽만 센다
+            if any(x.get("call") for x in ai):
+                continue  # 일괄 처리: 기다린 시간이 이 동작 밖이라 쪽당 시간을 말할 수 없다
+            n, unit = sum(x["outcome"] == "ok" for x in ai), "page"
+        elif step == "translate":
+            n, unit = e.get("translated"), "cell"
+        else:
+            n, unit = e.get("pages"), "page"
+            if e.get("n_reused_pages"):
+                continue  # 한글 넣기: 안 바뀐 쪽은 예전 결과를 다시 써서 pages가 실제로 한 쪽 수가 아니다
+        if not n:
+            continue
+        s = _ai_sums(ai)
+        key = (e.get("project"), e.get("file"), step, e.get("engine"), e.get("model"), bool(e.get("test")), unit,
+               n if step in ("erase", "compose") else None)  # 시작하는 시간이 있어 쪽 수가 다르면 견줄 수 없다
+        groups[key][str(r.info.get("version"))].append(
+            {"n": n, "ms": round(e["dur_ms"] / n), "workers": e.get("workers"),
+             **({"cost": (s["cost_usd"] or s["cost_equiv_usd"]) / n, "in": s["tokens_in_all"] / n,
+                 "out": s["tokens_out"] / n} if ai else {})})
+    out = []
+    for (project, file, step, engine, model, test, unit, pages), vers in groups.items():
+        rows = []
+        for v, xs in sorted(vers.items(), key=lambda kv: _version_key(kv[0])):
+            ai = [x for x in xs if "cost" in x]
+            rows.append({"version": v, "runs": len(xs), "units": sum(x["n"] for x in xs), "ms_per_unit": _median([x["ms"] for x in xs]),
+                         **({"workers": sorted({x["workers"] for x in xs if x["workers"]})} if any(x["workers"] for x in xs) else {}),
+                         **({"cost_per_unit": round(_median([x["cost"] for x in ai]), 6),
+                             "tokens_in_per_unit": round(_median([x["in"] for x in ai])),
+                             "tokens_out_per_unit": round(_median([x["out"] for x in ai]))} if ai else {})})
+        out.append({**_keep({"project": project, "file": file, "step": step, "engine": engine, "model": model}, "project", "file",
+                            "step", "engine", "model"), **({"test": True} if test else {}), "unit": unit, **({"pages": pages} if pages else {}), "versions": rows})
+    return sorted(out, key=lambda x: (-len(x["versions"]), x["step"] or "", x.get("file") or ""))
+
+
+def cmd_edits(runs, args, live):
+    cells: dict[tuple, list[dict]] = defaultdict(list)
+    for r in runs:
+        for e in r.events:
+            if e["ev"] == "edit.saved":
+                cells[(e["what"], e.get("project"), e.get("file"), e.get("page"), e.get("region"))].append(e)
+    groups = defaultdict(list)
+    for es in cells.values():  # 한 칸을 여러 번 저장해도 한 번으로
+        es.sort(key=lambda e: e["ts"])
+        groups[(es[0]["what"], es[0].get("made_by"), es[0].get("flagged"))].append(es)
+    out = []
+    for (what, made_by, flagged), g in groups.items():
+        # 번역은 마지막에 저장한 글이 초벌과 다른가로 본다 (고쳤다가 되돌린 칸은 고친 것이 아니다)
+        chars = [es[-1]["draft_changed"] if es[-1].get("draft_changed") is not None else sum(e["chars_changed"] for e in es)
+                 for es in g]
+        twice = [es for es in g if len(es[0].get("readings") or []) > 1]
+        out.append({"what": what, "made_by": made_by, "flagged": flagged, "cells": len(g), "changed": sum(map(bool, chars)),
+                    "changed_rate": round(sum(map(bool, chars)) / len(g), 3), "chars_changed": sum(chars),
+                    # 여러 번 읽은 칸: 마지막에 저장한 글과 같게 읽은 모델
+                    **({"read_twice": len(twice), "same_as": dict(Counter(
+                        m for es in twice for m in set(es[-1].get("same_as") or ["(없음)"])))} if twice else {})})
+    return sorted(out, key=lambda x: (x["what"], -x["cells"]))
+
+
+def cmd_ui(runs, args, live):
+    win: dict[tuple, dict] = defaultdict(lambda: {"opens": 0, "dwell": [], "clicks": Counter(), "in_job": 0})
+    for r in runs:
+        last = r.events[-1]["mono"]
+        jobs = [_span(o, last) for o in r.ops.values() if (o.get("end") or o["start"])["ev"].startswith("job.")]
+        for e in r.events:
+            if not e["ev"].startswith("ui.") or e["ev"] == "ui.stall":
+                continue
+            w = win[(e["win"], e.get("by") if e["win"] == "0Z" else None)]
+            if e["ev"] == "ui.open":
+                w["opens"] += 1
+            elif e["ev"] == "ui.close":
+                w["dwell"].append(e["dur_ms"])
+            elif e["ev"] == "ui.click" and e["via"] != "code":
+                w["clicks"][f"{e['name']} {e['via']}"] += 1
+                w["in_job"] += any(a <= e["mono"] <= b for a, b in jobs)  # 작업이 도는 동안 누름
+    return sorted(({"win": k[0], **({"by": k[1]} if k[0] == "0Z" else {}), "opens": w["opens"], **_times(w["dwell"]),
+                    "clicks": sum(w["clicks"].values()), "clicks_in_job": w["in_job"], "top": dict(w["clicks"].most_common(8))}
+                   for k, w in win.items()), key=lambda x: (-x.get("total_ms", 0), -x["clicks"]))
+
+
+def cmd_stalls(runs, args, live):
+    by = defaultdict(list)
+    for r in runs:
+        for e in r.events:
+            if e["ev"] == "ui.stall":
+                at = e.get("at") or []
+                by[next((f for f in at if f.startswith("app/qt/")), at[0] if at else None)].append(e)
+    out = []
+    for where, es in by.items():
+        worst = max(es, key=lambda e: e["dur_ms"])
+        out.append({"screen": where, "n": len(es), **_times([e["dur_ms"] for e in es]), "wins": dict(Counter(e["win"] for e in es)),
+                    "worst": _keep(worst, "ts", "run", "at"),
+                    **({"native": n} if (n := sum(bool(e.get("native")) for e in es)) else {})})  # 파일 고르기 창이었을 수 있음
+    return sorted(out, key=lambda x: -x["total_ms"])
 
 
 def cmd_files(runs, args, live):
@@ -312,7 +470,16 @@ def cmd_recent(runs, args, live):
 
 
 COMMANDS = {"runs": cmd_runs, "open": cmd_open, "stops": cmd_stops, "errors": cmd_errors, "slow": cmd_slow,
-            "stats": cmd_stats, "ai": cmd_ai, "files": cmd_files, "recent": cmd_recent}
+            "stats": cmd_stats, "ai": cmd_ai, "compare": cmd_compare, "edits": cmd_edits, "ui": cmd_ui, "stalls": cmd_stalls,
+            "files": cmd_files, "recent": cmd_recent}
+BY = ("engine", "model", "step", "version", "project", "file", "page", "outcome")
+
+
+def _by(text: str) -> list[str]:
+    keys = [k for k in text.split(",") if k]
+    if not keys or set(keys) - set(BY):
+        raise argparse.ArgumentTypeError(f"쓸 수 있는 것: {', '.join(BY)}")
+    return keys
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -321,6 +488,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("command", choices=COMMANDS)
     ap.add_argument("--run", help="실행 id(앞부분만도 됨) 또는 last")
     ap.add_argument("--runs", type=int, default=20, help="최근 실행 몇 개를 볼지 (기본 20, 0 = 전부)")
+    ap.add_argument("--version", help="이 버전의 실행만 (앞부분만도 됨: 1.57)")
+    ap.add_argument("--by", type=_by, default=["engine", "model"], help="ai: 묶을 것, 쉼표로 (예: step,version)")
     ap.add_argument("--dir", help="이벤트 로그 폴더 (기본: 이 PC의 폴더)")
     ap.add_argument("--file", action="append", help="이벤트 로그 파일 (여러 번 쓸 수 있음)")
     ap.add_argument("--limit", type=int, default=20, help="몇 항목까지 (기본 20)")

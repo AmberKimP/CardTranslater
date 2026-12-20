@@ -336,7 +336,7 @@ def test_app_close_wait_cancel_keeps_window_and_clears_message(qapp, tmp_path, m
     win.close()
     assert win._close_wait is not None
     from PySide6.QtWidgets import QProgressDialog
-    box = next(b for b in win.findChildren(QProgressDialog) if b.windowTitle() == "닫기를 기다리는 중")
+    box = next(b for b in win.findChildren(QProgressDialog) if b.windowTitle().endswith("닫기를 기다리는 중"))
     box.close()  # 취소 단추·Esc와 같음: 기다림만 접는다
     assert win._close_wait is None and win.isVisible() and not win.statusBar().currentMessage()
     asked = _answers(monkeypatch, qmain, 2)  # 취소: 상태 줄 글도 지운다

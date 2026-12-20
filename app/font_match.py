@@ -22,6 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
+from app import eventlog
 from app import font_files  # 앱 글꼴: 프로그램 폴더 → 글꼴 묶음
 
 log = logging.getLogger("cardtranslater.fonts")
@@ -380,7 +381,8 @@ def ask_claude_pick(client, model: str, regions: list[dict], work_dir: Path) -> 
                                  "samples": Path(r["sheet_png"]).name, "candidates": len(r["candidates"])},
                                 ensure_ascii=False))
     prompt = "Regions (JSON lines; open both image files of each):\n" + "\n".join(lines)
-    data, _api, _eq = complete_json(client, model, PICK_SYSTEM, prompt, _pick_schema(), work_dir, images=images)
+    data, _api, _eq = eventlog.labelled(complete_json, purpose="fonts", cells=len(regions))(
+        client, model, PICK_SYSTEM, prompt, _pick_schema(), work_dir, images=images)
     by_name = {r["name"]: r for r in regions}
     out: dict[str, list[dict]] = {}
     for item in data.get("regions", []):

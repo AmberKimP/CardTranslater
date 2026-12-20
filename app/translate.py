@@ -359,7 +359,8 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
                      if phrases else "")
                   + _icon_hint(batch, icons)
                   + f"\n{extra}\nItems (JSON lines):\n" + "\n".join(lines) + "\nReturn one item per id.")
-        return complete_json(client, model, SYSTEM_PROMPT, prompt, _schema(), work_dir)
+        return eventlog.labelled(complete_json, purpose="translate_retry" if extra else "translate", cells=len(batch))(
+            client, model, SYSTEM_PROMPT, prompt, _schema(), work_dir)
 
     def work(batch):
         """묶음 하나 번역 (작업 스레드: 모델 요청과 검사만, 캐시는 건드리지 않는다).
