@@ -27,6 +27,7 @@ from app.project import ensure_not_source, load_project, parse_page_spec, sha256
 from app.typeset_layout import wrap_sentence_fonts
 from app.font_files import resolve as resolve_font
 from app.typeset import ROOT, TextStyle, _bold_variant, finalize, typeset_region, typeset_tags
+from app.typeset_even import even_across_cards
 from app.typeset_ink import measure_source_ink
 from app.typeset_accents import (  # noqa: F401 - 옮긴 모듈의 이름도 예전처럼 app.typeset_compose.이름으로 쓴다
     BOX_ICON_SCALE_RANGE, GAP_CUT, LAYOUT_ICON_SCALE, SLOT_MIN_RATIO, STROKE_MAX_OF_GLYPH, assign_lines,
@@ -144,6 +145,8 @@ def _region_style(name: str, reg: dict, base_dir: Path, styles: dict | None, fon
     al = (aligns or {}).get(name)
     if al in ("left", "center", "right"):
         style_d = {**style_d, "align": al}
+    if (reg.get("text_layout") or {}).get("even_italic") and "italic" not in style_d and not style_d.get("rotate"):
+        style_d = {**style_d, "italic": True}  # 읽기가 이 카드에만 <i>를 빠뜨렸다 (typeset_even)
     return style_d, chosen, missing
 
 
@@ -434,14 +437,14 @@ def typical_for_dir(meta_dir) -> dict:
     if hit and hit[0] == stamp:
         return hit[1]
     metas = {int(f.stem.split("-")[1]): json.loads(f.read_text(encoding="utf-8")) for f in files}
-    even = even_label_heights(metas)
+    even = even_across_cards(even_label_heights(metas))
     val = typical_glyph_heights(list(even.values()))
     _TYPICAL_CACHE[str(meta_dir)] = (stamp, val, {p: m for p, m in even.items() if m["regions"] != metas[p]["regions"]})
     return val
 
 
 def evened_regions(meta_dir, page: int) -> list | None:
-    """한글 넣기처럼 라벨 높이를 고친 그 쪽의 영역 메타 (고칠 것이 없으면 None). 글꼴 창 미리 보기용."""
+    """한글 넣기처럼 라벨 높이·굵기·기울임을 고친 그 쪽의 영역 메타 (고칠 것이 없으면 None). 글꼴 창 미리 보기용."""
     typical_for_dir(meta_dir)
     m = _TYPICAL_CACHE[str(meta_dir)][2].get(int(page))
     return m["regions"] if m else None
@@ -499,8 +502,8 @@ def even_label_heights(metas: dict) -> dict:
 
 
 def with_typical(metas: dict) -> dict:
-    """{쪽: 메타}에 TYPICAL_KEY를 덧붙이고 잘못 잰 라벨 높이를 고친 사본 (파일 전체에서 잰 값)."""
-    metas = even_label_heights(metas)
+    """{쪽: 메타}에 TYPICAL_KEY를 덧붙이고 잘못 잰 라벨 높이와 카드마다 다른 굵기·기울임을 고친 사본 (파일 전체에서 잰 값)."""
+    metas = even_across_cards(even_label_heights(metas))
     typ = typical_glyph_heights(list(metas.values()))
     return {p: {**m, TYPICAL_KEY: typ} if typ else m for p, m in metas.items()}
 

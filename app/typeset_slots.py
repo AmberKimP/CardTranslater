@@ -13,7 +13,8 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
-from app.erase_text import is_icon_line, split_bold_lines
+from app.erase_text import is_icon_line
+from app.typeset_even import settle_bold
 from app.typeset_layout import (STATUS_OVERFLOW, STATUS_TAG_MISMATCH, check_tags, close_tags_per_line, join_lines_at,
                                  min_size_rule, parse_markup, strip_tags, two_line_sentences)
 from app.typeset import ROOT, TypesetResult, typeset_region
@@ -124,7 +125,7 @@ def _layout_good_lines(layout: dict, source_text: str | None) -> list[dict] | No
     # 아이콘 자리에서 잰 색은 <cN> 색이 아니다 (돌리기 전 페이지 좌표에서 아이콘 상자와 견준다)
     good = [{**ln, "accents": text_accents(ln, layout.get("icons") or [])} for ln in good]
     # 굵기를 다시 고른다: 지운 뒤에 고친 판단(획 두께로 굵은 줄 가리기)을 다시 지우지 않은 카드에도 쓴다
-    split_bold_lines(good)
+    settle_bold(good)
     src_of = _source_lines_for(good, source_text)
     good = order_tag_accents(swap_line_accents(good, src_of), src_of)
     if src_of:  # 줄마다 원문 (문장 묶음의 왼쪽 시작점을 잴 때 괄호로 시작하는 줄을 가린다)

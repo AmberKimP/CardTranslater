@@ -603,27 +603,42 @@ def band_around(img: np.ndarray, line: dict) -> list[int] | None:
 
 
 def frames_around(img: np.ndarray, core: np.ndarray, line: dict) -> list[list[int]]:
-    """줄 안의 낱말을 감싼 가는 네모 테두리 상자들 (글자는 지워도 테두리는 남는다)."""
+    """줄 안의 낱말을 감싼 가는 네모 테두리 상자들 (word_frames의 상자만)."""
+    return [box for box, _comp in word_frames(img, core, line)]
+
+
+# 글자로 잡힌 테두리는 글자 높이의 FRAME_AS_TEXT배보다 높고 넓으며, 선이 글자 획보다 가늘어야 한다 (글자 높이의
+# FRAME_THIN배 안): ‘国’·‘回’ 같은 글자를 테두리로 보고 남기지 않게
+FRAME_AS_TEXT = 1.25
+FRAME_THIN = 0.08
+
+
+def word_frames(img: np.ndarray, core: np.ndarray, line: dict) -> list[tuple[list[int], np.ndarray]]:
+    """줄 안의 낱말을 감싼 가는 네모 테두리들 [(상자, 상자 안 테두리 픽셀)].
+    같은 테두리가 카드에 따라 글자 픽셀(core)로 잡히기도 하고 아니기도 하므로 둘 다 찾는다."""
     x0, y0, x1, y1 = (int(v) for v in line["bbox"])
     gh = max(3, int(line.get("glyph_h") or (y1 - y0)))
     H, W = img.shape[:2]
     ax0, ay0, ax1, ay1 = max(0, x0 - 2 * gh), max(0, y0 - gh), min(W, x1 + 2 * gh), min(H, y1 + gh)
     I = img[ay0:ay1, ax0:ax1].astype(np.float32)
     ink = core[ay0:ay1, ax0:ax1]
-    dark = ((np.abs(I - np.median(I.reshape(-1, 3), axis=0)).max(axis=2) > STRONG) & ~ink).astype(np.uint8)
-    n, lab, st, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
-    out = []
-    for i in range(1, n):
-        x, y, w, h, _a = (int(v) for v in st[i])
-        if not (1.05 * gh <= h <= 2.5 * gh and w >= gh):
-            continue
-        comp = lab[y:y + h, x:x + w] == i
-        t = max(2, int(0.12 * h))
-        # 네 변이 모두 이어지고(가장자리 띠에 선이 있음) 안에는 글자가 있다
-        sides = (comp[:t].any(0), comp[-t:].any(0), comp[:, :t].any(1), comp[:, -t:].any(1))
-        if min(float(s.mean()) for s in sides) >= 0.9 and not comp[t + 1:-t - 1, t + 1:-t - 1].any() \
-                and ink[y:y + h, x:x + w].sum() >= 0.05 * w * h:
-            out.append([ax0 + x, ay0 + y, ax0 + x + w, ay0 + y + h])
+    strong = np.abs(I - np.median(I.reshape(-1, 3), axis=0)).max(axis=2) > STRONG
+    out: list = []
+    for dark, least in ((strong & ~ink, 1.0), (strong & ink, FRAME_AS_TEXT)):
+        n, lab, st, _ = cv2.connectedComponentsWithStats(dark.astype(np.uint8), connectivity=8)
+        for i in range(1, n):
+            x, y, w, h, area = (int(v) for v in st[i])
+            if not (max(1.05, least) * gh <= h <= 2.5 * gh and w >= least * gh):
+                continue
+            if least > 1 and area > 2 * (w + h) * max(2.0, FRAME_THIN * gh):
+                continue
+            comp = lab[y:y + h, x:x + w] == i
+            t = max(2, int(0.12 * h))
+            # 네 변이 모두 이어지고(가장자리 띠에 선이 있음) 안에는 글자가 있다
+            sides = (comp[:t].any(0), comp[-t:].any(0), comp[:, :t].any(1), comp[:, -t:].any(1))
+            if min(float(s.mean()) for s in sides) >= 0.9 and not comp[t + 1:-t - 1, t + 1:-t - 1].any() \
+                    and (ink[y:y + h, x:x + w] & ~comp).sum() >= 0.05 * w * h:
+                out.append(([ax0 + x, ay0 + y, ax0 + x + w, ay0 + y + h], comp))
     return out
 
 
@@ -932,6 +947,7 @@ def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -
             "stroke_color": _hex(stroke) if stroke is not None else None,
             "stroke_px": round(stroke_px, 2),
             "weight": round(weight, 3),
+            "slant": slant_of(sub[a:b + 1, lx0:lx1], gh),
             "bold": weight >= BOLD_WEIGHT,
             # 줄의 세로 가운데: 잉크가 몰린 곳(행 10~90%) 기준. 「 」·ー 같은 튀어나온 획에 끌리지 않게
             "cy": round(float(np.mean(np.percentile(ys, [10, 90]))) + 0.5, 2),
@@ -962,6 +978,26 @@ def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -
     _center_widest(lines, x0, x1, cuts)
     _even_bold(lines)
     return {"lines": lines, "dividers": divs, "box_x": [x0, x1], "cuts": cuts}
+
+
+_SLANTS = np.arange(-12, 25)  # 재어 볼 기울기 (도)
+
+
+def slant_of(ink: np.ndarray, gh: float) -> int | None:
+    """글 줄 잉크가 오른쪽으로 기운 각도 (도): 그만큼 바로 세웠을 때 세로획이 가장 또렷이 서는 각도.
+    똑바른 글은 ±3도, 기울임은 9~13도로 재진다. 글자 넷보다 짧은 줄은 재지 않는다 (None)."""
+    if gh <= 0 or ink.shape[1] < 4 * gh:
+        return None
+    ys, xs = np.nonzero(ink)
+    if len(ys) < 50:
+        return None
+    up = ys - ys.mean()
+    score = []
+    for a in _SLANTS:
+        x = xs + np.tan(np.radians(a)) * up
+        cols = np.bincount(np.rint(x - x.min()).astype(int)).astype(float)
+        score.append(float((np.diff(cols) ** 2).sum()))
+    return int(_SLANTS[int(np.argmax(score))])
 
 
 def _even_bold(lines: list[dict], gh_key: str = "glyph_h", uniform: bool = True) -> None:

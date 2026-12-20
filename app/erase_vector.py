@@ -234,6 +234,7 @@ def erase_vector_page(page, template: RegionTemplate, sample: dict | None = None
     import pymupdf
 
     from app.erase import PageErase, _dominant, _r, page_spans
+    from app.typeset_even import italic_of
 
     warnings: list[str] = []
     prect: Box = tuple(page.rect)
@@ -303,6 +304,8 @@ def erase_vector_page(page, template: RegionTemplate, sample: dict | None = None
         fx = [_r(e) for e in effects if overlap_ratio(e, (wpt[0] - EFFECT_PAD_PT, wpt[1] - EFFECT_PAD_PT,
                                                            wpt[2] + EFFECT_PAD_PT, wpt[3] + EFFECT_PAD_PT)) > 0.5]
         lay = layout_from_diff(before, glyph, bpx, bg, assigned) if reg.kind == "text" else None
+        if lay is not None and (it := italic_of((sources or {}).get(reg.name))):
+            lay["italic_src"] = it  # 한글 넣기가 같은 영역의 다른 카드와 견준다 (typeset_even)
         region_metas.append({
             "name": reg.name, "kind": reg.kind, "rect_ratio": reg.rect.to_dict(), "rect_pt": _r(rect_pt),
             "work_rect_pt": _r(wpt), "style_defaults": reg.style,

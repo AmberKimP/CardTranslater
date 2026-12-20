@@ -426,28 +426,31 @@ def split_paragraphs(atoms: list[Atom]) -> list[list[Atom]]:
     return paras
 
 
-def _words(para: list[Atom]) -> list[list[Atom]]:
-    """공백으로 나눈 어절. 금칙(줄 시작 금지·줄 끝 금지)이면 앞뒤 어절과 공백째 묶는다."""
-    words: list[list[Atom]] = []
+def _words(para: list[Atom]) -> list[tuple[list[Atom], list[Atom]]]:
+    """공백으로 나눈 어절 [(앞 공백, 어절)]. 금칙(줄 시작 금지·줄 끝 금지)이면 앞뒤 어절과 공백째 묶는다.
+    공백은 적은 칸 수대로 둔다: 사람이 낱말 사이를 벌리려고 여러 칸을 넣는다 (한 칸으로 줄이지 않는다)."""
+    words: list[tuple[list[Atom], list[Atom]]] = []
+    gap: list[Atom] = []
     cur: list[Atom] = []
     for a in para:
         if a.kind == "space":
             if cur:
-                words.append(cur)
-                cur = []
+                words.append((gap, cur))
+                gap, cur = [], []
+            gap.append(a)
         else:
             cur.append(a)
     if cur:
-        words.append(cur)
-    units: list[list[Atom]] = []
-    for w in words:
+        words.append((gap, cur))
+    units: list[tuple[list[Atom], list[Atom]]] = []
+    for gap, w in words:
         if units and (
             (w[0].kind == "char" and w[0].text in NO_LINE_START)
-            or (units[-1][-1].kind == "char" and units[-1][-1].text in NO_LINE_END)
+            or (units[-1][1][-1].kind == "char" and units[-1][1][-1].text in NO_LINE_END)
         ):
-            units[-1] = units[-1] + [Atom("space", " ", units[-1][-1].fmt)] + w
+            units[-1] = (units[-1][0], units[-1][1] + gap + w)
         else:
-            units.append(w)
+            units.append((gap, w))
     return units
 
 
@@ -500,21 +503,21 @@ def wrap_paragraph(para: list[Atom], max_w: float, size: float, tracking: float,
     cur: list[Atom] = []
     queue = list(units)
     while queue:
-        u = queue.pop(0)
-        cand = cur + ([Atom("space", " ", cur[-1].fmt)] if cur else []) + u
+        gap, u = queue.pop(0)
+        cand = cur + (gap if cur else []) + u
         if _width(cand, size, tracking, m) <= max_w + 1e-6:
             cur = cand
             continue
         if cur:
             lines.append(Line(cur))
             cur = []
-            queue.insert(0, u)
+            queue.insert(0, (gap, u))
             continue
         # 빈 줄에도 안 들어가는 긴 어절 -> 글자 단위로 끊기
         head, tail = _split_unit(u, max_w, size, tracking, m, force=True)
         lines.append(Line(_trim(head)))
         if tail:
-            queue.insert(0, tail)
+            queue.insert(0, ([], tail))
     if cur or not lines:
         lines.append(Line(cur))
     for ln in lines:

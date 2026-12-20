@@ -1033,6 +1033,8 @@ class _TextRegion:
     src: object = None
     found: list = field(default_factory=list)
     icons_found: list = field(default_factory=list)
+    frame_px: np.ndarray | None = None  # 남길 테두리 픽셀 (흐린 가장자리까지)
+    frames: list = field(default_factory=list)  # 글을 감싼 네모 테두리 상자 (카드에 남긴다)
     tpl_boxes: set = field(default_factory=set)  # 사전 그림 틀(둘레 여백 포함)로 잡은, 잉크가 아닌 아이콘 상자
 
 
@@ -1045,6 +1047,7 @@ def _erase_text_region(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, reg
     tr = _text_region_find(ctx, cs, name, mode, sources)
     _text_region_match(tr, regs_by_name, sources, keep_lines, cs.keep_px)
     _text_region_icons(ctx, tr, regs_by_name, icon_templates, icon_boxes, cs.keep_px)
+    _text_region_frames(tr)
     _text_region_fill(ctx, cs, tr, seed, text_mask_meta)
     layout_meta[name] = _text_region_layout(ctx, tr, keep_lines)
 
@@ -1279,6 +1282,34 @@ def _text_region_icons(ctx: _PageCtx, tr: _TextRegion, regs_by_name: dict, icon_
     tr.found, tr.icons_found = found, icons_found
 
 
+def _text_region_frames(tr: _TextRegion) -> None:
+    """글을 감싼 네모 테두리를 찾아 카드에 남긴다 (frame_px: 채운 뒤 원본으로 되돌릴 픽셀). 예전에는 테두리가 글자로 잡힌 카드에서만 지워져
+    같은 모양이 카드마다 달랐다. 한글 낱말은 사람이 결과 보기에서 띄어쓰기로 테두리 안에 맞춘다."""
+    from app import erase_text
+
+    if tr.picture_bg or tr.lay.get("keep_failed"):
+        return
+    icons = [f_[1] for f_ in tr.found] + [f_[1] for f_ in tr.icons_found]
+    for ln in tr.lay.get("lines") or []:
+        if ln.get("keep") or ln.get("stroke_color"):
+            continue
+        for box, comp in erase_text.word_frames(tr.sub, tr.tm.core, ln):
+            x0, y0, x1, y1 = box
+            if box in tr.frames or any(
+                    min(x1, b_[2]) > max(x0, b_[0]) and min(y1, b_[3]) > max(y0, b_[1]) for b_ in icons):
+                continue  # 네모 모양 아이콘은 아이콘으로 다룬다
+            frame = np.zeros(tr.tm.mask.shape, bool)
+            frame[y0:y1, x0:x1] = comp
+            tr.tm.core &= ~frame
+            # 테두리의 흐린 가장자리까지 남기되, 바로 옆 글자의 가장자리는 지운다
+            near = cv2.dilate(frame.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+            text = cv2.dilate(tr.tm.core.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+            # 채울 때는 테두리도 함께 채운다 (배경으로 보면 그 색이 글자 자리로 번진다). 채운 뒤 원본 테두리를 되돌린다
+            tr.tm.mask |= near
+            tr.frame_px = (near & ~text) | frame | (tr.frame_px if tr.frame_px is not None else False)
+            tr.frames.append(box)
+
+
 def _lines_match(tr: _TextRegion) -> bool:
     """지울 줄이 읽은 원문의 글 줄(아이콘만 있는 줄 빼고)과 수도 폭도 맞는가 (점 몇 개를 줄로 본 것은 폭이 모자란다)."""
     from app.erase_text import is_icon_line
@@ -1324,6 +1355,9 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
         filled, used, changed = stroke_fill(sub, m_fill, seed=seed), "inpaint", m_fill
     else:
         filled, used, changed = erase_text.fill_text(sub, tm, mode, lb)
+    if tr.frame_px is not None:  # 네모 테두리는 원본 그대로
+        filled = np.where(tr.frame_px[..., None], sub, filled)
+        changed = changed & ~tr.frame_px
     cs.new_img[oy0:oy1, ox0:ox1] = filled
     if changed.any():  # 영역 가장자리에 걸친 글자를 상자 밖까지 지웠으면 패치도 그만큼 넓힌다
         ys_, xs_ = np.nonzero(changed)
@@ -1358,12 +1392,11 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
 def _text_region_layout(ctx: _PageCtx, tr: _TextRegion, keep_lines: dict | None) -> dict:
     """원문 줄 모양 (한글 넣기가 줄 자리·글자색·테두리·굵기·정렬·구분선을 따른다). 좌표는 pt."""
     from app import erase_text
+    from app.typeset_even import italic_of
 
     name, lay, lb = tr.name, tr.lay, tr.lb
     bands = [erase_text.band_around(tr.sub, ln) for ln in lay["lines"]]
-    frames = ([] if tr.picture_bg else
-              [f for ln in lay["lines"] if not ln.get("keep") and not ln.get("stroke_color")
-               for f in erase_text.frames_around(tr.sub, tr.tm.core, ln)])
+    frames = tr.frames
     ppx = ctx.bg.pt_per_px
     to_pt = ctx.to_pt
 
@@ -1382,7 +1415,9 @@ def _text_region_layout(ctx: _PageCtx, tr: _TextRegion, keep_lines: dict | None)
                                for a_ in ln["accents"]],
                    **({"band_pt": _pt(bd)} if bd else {})}  # 색 라벨 띠 (한글이 띠 밖으로 나갔는지 본다)
                   for ln, bd in zip(lay["lines"], bands)],
-        **({"frames_pt": [_pt(f) for f in frames]} if frames else {}),  # 낱말을 감싼 네모 테두리 (카드에 남는다)
+        **({"frames_pt": [_pt(f) for f in frames]} if frames else {}),  # 글을 감싼 네모 테두리 (카드에 남는다)
+        # 원문의 기울임 표시: 한글 넣기가 같은 영역의 다른 카드와 견준다 (typeset_even)
+        **({"italic_src": it} if (it := italic_of(tr.src)) else {}),
         "dividers_pt": [_pt(d) for d in lay["dividers"]],
         # 영역을 글자 상자로 좁혔으면 그 상자 (한글 넣기가 영역 대신 이 안에 넣는다)
         **({"panel_pt": _pt(lb)} if lb != tr.lb_region else {}),
