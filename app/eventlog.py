@@ -84,15 +84,27 @@ _SECRETS = [
     (re.compile(r"\b[A-Za-z]--Users-[^\s\-\\/]+", re.I), "~"),  # 경로를 ‘-’로 이은 폴더 이름
 ]
 _FREE_TEXT = {"msg", "reason", "failed_why"}  # 예외·결과의 문구: 바깥에서 온 글이 섞일 수 있다
-_outside: collections.deque[str] = collections.deque(maxlen=100)
+# 실패한 쪽은 작업 끝에 몰아서 적는다: 그때까지 앞쪽 글이 밀려나지 않게 넉넉히
+_outside: collections.deque[str] = collections.deque(maxlen=4000)
+OUTSIDE_LINE_MIN = 4  # 여러 줄인 바깥 글은 이 길이부터 줄도 하나씩 가린다 (오류 창은 첫 줄만 보이기도 한다)
 
 
 def outside_text(text: str) -> str:
-    """바깥(모델의 답·서버의 오류 응답)에서 온 글을 알려 둔다: 카드 글이 들어 있을 수 있어, 이 글이 오류·까닭 문구에
-    끼어 있으면 길이만 남긴다 (화면과 동작 로그의 문구는 그대로). 받은 글을 그대로 돌려준다."""
-    if _rec is not None and len(text) >= 2 and text not in _outside:
-        _outside.append(text)
+    """바깥(모델의 답·서버의 오류 응답)에서 온 글을 알려 둔다: 카드 글이 들어 있을 수 있어, 이 글이 이벤트 로그의
+    오류·까닭 문구나 동작 로그의 줄에 끼어 있으면 길이만 남긴다 (화면의 문구는 그대로). 받은 글을 그대로 돌려준다."""
+    for t in (text, *(x for x in map(str.strip, text.splitlines()) if len(x) >= OUTSIDE_LINE_MIN)):
+        if len(t) >= 2 and t not in _outside:
+            _outside.append(t)
     return text
+
+
+def hide_outside(s: str, log_line: bool = False) -> str:
+    """s에 낀 바깥 글을 길이로 바꾼다 (긴 글을 자르기 전에 부를 것: 잘린 글은 못 알아본다).
+    log_line: 동작 로그의 줄 전체 — ‘번역’·쪽 번호 같은 우리 글까지 바뀌지 않게 아주 짧은 글은 둔다."""
+    for t in sorted((t for t in list(_outside) if t in s), key=len, reverse=True):
+        if not log_line or len(t) >= (8 if t.isascii() else OUTSIDE_LINE_MIN):
+            s = s.replace(t, f"(바깥 글 {len(t)}자)")
+    return s
 
 
 def _home_re() -> re.Pattern | None:
@@ -132,8 +144,7 @@ class _Cleaner:
         if isinstance(v, (list, tuple)):
             return [self.free(x) for x in v[:MAX_ITEMS]]
         if isinstance(v, str):
-            for t in sorted(list(_outside), key=len, reverse=True):
-                v = v.replace(t, f"(바깥 글 {len(t)}자)")
+            v = hide_outside(v)
         return self(v)
 
     def __call__(self, v, depth: int = 0):

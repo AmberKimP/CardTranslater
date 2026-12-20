@@ -50,7 +50,7 @@ def schema_error(value, schema: dict, where: str = "답") -> str | None:
     if t in _TYPES and (not isinstance(value, _TYPES[t]) or (isinstance(value, bool) and t in ("integer", "number"))):
         return f"{where}: {t}이(가) 아님"
     if "enum" in schema and value not in schema["enum"]:
-        return f"{where}: 정해진 값이 아님 ({eventlog.outside_text(str(value)[:40])})"
+        return f"{where}: 정해진 값이 아님 ({len(str(value))}자)"  # 모델이 쓴 글은 넣지 않는다 (카드 글일 수 있다)
     if isinstance(value, dict):
         props = schema.get("properties", {})
         for k in schema.get("required", []):
@@ -62,7 +62,7 @@ def schema_error(value, schema: dict, where: str = "답") -> str | None:
                 if e:
                     return e
             elif schema.get("additionalProperties") is False:
-                return f"{where}: 모르는 항목 {eventlog.outside_text(str(k))}"
+                return f"{where}: 모르는 항목 ({len(str(k))}자)"
     if isinstance(value, list) and "items" in schema:
         for i, v in enumerate(value):
             e = schema_error(v, schema["items"], f"{where}[{i}]")

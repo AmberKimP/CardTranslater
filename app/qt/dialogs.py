@@ -304,8 +304,11 @@ def show_error(parent, title: str, why: str | BaseException, todo: str = "", det
     if log_text is not None:
         logging.getLogger("cardtranslater.ui").warning("오류 창: %s | %s", title, log_text)
     else:
+        from app.service import eventlog
+
+        more = eventlog.hide_outside((detail or "").strip(), log_line=True)[:4000]  # 자르기 전에 가린다
         logging.getLogger("cardtranslater.ui").warning("오류 창: %s | %s | %s%s", title, why, todo,
-                                                       f"\n  자세히: {detail.strip()[:4000]}" if detail else "")
+                                                       f"\n  자세히: {more}" if more else "")
     box = QMessageBox(parent)
     box.setWindowTitle(title)
     box.setIcon(QMessageBox.Icon.Warning if warn else QMessageBox.Icon.Critical)
@@ -354,7 +357,8 @@ def show_problem(parent, title: str, reason: str = "", todo: str = "", retry_aft
     full = "\n\n".join(x for x in (shown, (detail or "").strip()) if x)
     known = explain_error("\n".join([reason, *items]))
     # 항목에는 용어집·엑셀의 원문과 번역이 들어 있다: 로그에는 건수만
-    log_text = f"항목 {len(items)}건" if items else None
+    # 화면에 첫 줄만 잘라 보이는 이유는 자르지 않은 글로 적는다 (모델의 답이 끼어 있으면 로그 필터가 온전한 글만 알아본다)
+    log_text = f"항목 {len(items)}건" if items else full if why != reason else None
     if retry_after:  # 사용 한도만이 아니다: 네트워크·서버 문제로 멈춰도 다시 할 시각이 있다
         return show_error(parent, title, known[0] if known else why or "Claude에 요청을 보내지 못해 멈췄습니다.",
                           f"{retry_after} 이후 다시 누르면 멈춘 곳부터 이어서 합니다.", full, log_text=log_text)

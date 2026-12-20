@@ -134,8 +134,21 @@ def _run_subprocess(args: list[str], cwd: Path, timeout: float, input_text: str 
     ok = p.returncode == 0
     lg.log(logging.INFO if ok else logging.WARNING, "claude 끝: 코드 %s, %.1f초, 출력 %d자%s", p.returncode,
            time.monotonic() - t0, len(out or ""),
-           "" if ok else f"\n  stdout 끝: {(out or '')[-1500:]}\n  stderr 끝: {(err or '')[-1500:]}")
+           "" if ok else f" | {_failure_kind(out, err)}")
     return p.returncode, out, err
+
+
+def _failure_kind(out: str, err: str) -> str:
+    """실패한 claude 호출을 로그에 적을 글: 오류 종류·상태 번호·글자 수만. 출력에는 모델의 답(카드 글)이 섞일 수 있어
+    그대로 적지 않는다 (로그는 ‘로그 묶어서 저장’으로 밖에 나간다)."""
+    data = _cc_data(out) or {}
+    said = "\n".join((str(data.get("result") or ""), err or "", "" if data else out or ""))
+    cause = next((name for rx, name in ((_GIT_RE, "Git 필요"), (_LOGIN_RE, "로그인"), (_LIMIT_RE, "사용 한도·과부하"))
+                  if rx.search(said)), "알 수 없음")
+    kind, status = data.get("subtype"), data.get("api_error_status")
+    return ", ".join([f"원인 {cause}",
+                      f"종류 {kind if isinstance(kind, str) and re.fullmatch(r'[a-z_]{1,40}', kind) else '없음'}",
+                      f"상태 {status if isinstance(status, int) else '없음'}", f"오류 출력 {len(err or '')}자"])
 
 
 class ClaudeCodeClient:
@@ -273,7 +286,8 @@ def parse_cc_output(code: int, out: str, err: str, model: str) -> CCReply:
     text = (out or "").strip()
     data = _cc_data(out)
     if data is None:
-        msg = eventlog.outside_text((err or text or f"종료 코드 {code}").strip()[:300])
+        said = (err or text).strip()[:300]
+        msg = eventlog.outside_text(said) if said else f"종료 코드 {code}"
         if _GIT_RE.search(msg):  # Windows의 Claude Code가 Git Bash를 찾지 못함
             raise NotAvailable(GIT_NEEDED + f" ({eventlog.outside_text(msg[:160])})")
         if _LOGIN_RE.search(msg):
@@ -282,7 +296,8 @@ def parse_cc_output(code: int, out: str, err: str, model: str) -> CCReply:
             raise Paused(f"Claude Code 사용 한도: {msg}", _reset_seconds(msg) or 300)
         raise CardError(f"claude 실행 오류: {msg}")
     if data.get("is_error") or data.get("subtype") not in (None, "success"):
-        msg = eventlog.outside_text(str(data.get("result") or data.get("subtype") or "오류")[:300])
+        said = str(data.get("result") or "")[:300]
+        msg = eventlog.outside_text(said) if said else str(data.get("subtype") or "오류")[:300]
         status = data.get("api_error_status")
         if _LOGIN_RE.search(msg) or status in (401, 403):
             raise NotAvailable(f"Claude Code 인증 오류: {msg}")

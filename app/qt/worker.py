@@ -136,7 +136,8 @@ def _brief(x, limit: int = 300, hide: bool = False) -> str:
     info = {k: v for k, v in eventlog.summary(x, hide).items() if v is not None}
     if isinstance(x, dict) and not info:
         return f"{len(x)}개"
-    return _cut(f"{type(x).__name__}({', '.join(f'{k}={v}' for k, v in info.items())})", limit)
+    text = eventlog.hide_outside(", ".join(f"{k}={v}" for k, v in info.items()), log_line=True)  # 자르기 전에 가린다
+    return _cut(f"{type(x).__name__}({text})", limit)
 
 
 CHOICES = ("engine", "model", "mode")  # 코드가 정한 이름이라 글 그대로 적어도 되는 인자

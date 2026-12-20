@@ -332,9 +332,10 @@ class _MaskFilter(logging.Filter):
             msg += f" | 위치: {_fmt_ctx(ctx)}"
         if record.exc_info and not record.exc_text:
             record.exc_text = logging.Formatter().formatException(record.exc_info)
-        record.msg, record.args = mask(msg), None
+        # 키와, 모델의 답·서버 응답에서 온 글(카드 글이 섞일 수 있음)을 가린다. 오류 문구·오류 창·스택 모두 여기를 지난다
+        record.msg, record.args = mask(eventlog.hide_outside(msg, log_line=True)), None
         if record.exc_text:
-            record.exc_text = mask(record.exc_text)
+            record.exc_text = mask(eventlog.hide_outside(record.exc_text, log_line=True))
         return True
 
 

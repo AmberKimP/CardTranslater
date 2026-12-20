@@ -178,12 +178,64 @@ def test_claude_호출_성공이_기록되고_결과는_그대로(logdir, tmp_pa
     assert "claude 끝: 코드 0" in text and "stdout 끝" not in text
 
 
-def test_claude_호출_실패는_끝부분과_함께_기록되고_키는_가려진다(logdir, tmp_path, monkeypatch):
-    _fake_run(monkeypatch, rc=1, out="o" * 3000, err="auth sk-ant-api03-STDERRKEYKEY")
+def test_claude_호출_실패는_종류와_상태_번호와_글자_수만_기록된다(logdir, tmp_path, monkeypatch):
+    import json
+
+    out = json.dumps({"is_error": True, "subtype": "error_during_execution", "api_error_status": 429,
+                      "result": "비밀원문 usage limit"}, ensure_ascii=False)
+    _fake_run(monkeypatch, rc=1, out=out, err="비밀오류")
     assert _REAL_RUN(["claude"], tmp_path, 5)[0] == 1
+    _fake_run(monkeypatch, rc=3, out="비밀답", err="")  # JSON이 아닌 출력
+    assert _REAL_RUN(["claude"], tmp_path, 5)[0] == 3
     text = _read(logdir)
-    assert "코드 1" in text and "stderr 끝: auth" in text and "STDERRKEYKEY" not in text
-    assert text.count("o" * 1500) == 1 and "o" * 1501 not in text  # 끝 1500자만
+    assert "비밀" not in text
+    assert "코드 1" in text and f"출력 {len(out)}자" in text
+    assert "원인 사용 한도·과부하, 종류 error_during_execution, 상태 429, 오류 출력 4자" in text
+    assert "코드 3" in text and "원인 알 수 없음, 종류 없음, 상태 없음, 오류 출력 0자" in text
+
+
+def test_모델의_답이_낀_오류_문구는_로그에_길이만_남는다(qapp, logdir):
+    """화면에는 그대로, 로그에는 길이만: 오류 줄·스택·오류 창(첫 줄만 보일 때도)·작업 결과. 상태 번호는 남는다."""
+    import json
+    import logging
+    from types import SimpleNamespace
+
+    from app.extract_cc import CardError, parse_cc_output
+    from app.qt import worker
+    from app.qt.dialogs import show_failure, show_problem
+
+    said = "비밀원문 첫째 줄 " * 19 +"\n비밀원문 둘째 줄입니다\n" + "\n".join(f"비밀 {i}번째 줄입니다" for i in range(5))
+    out = json.dumps({"is_error": True, "api_error_status": 400, "result": said}, ensure_ascii=False)
+    with pytest.raises(CardError) as got:
+        parse_cc_output(1, out, "", "m")
+    msg = str(got.value)
+    assert "비밀원문" in msg
+    try:
+        raise got.value
+    except CardError:
+        logging.getLogger("cardtranslater.extract").warning("3쪽 실패: %s", msg, exc_info=True)
+    assert "비밀원문" in show_problem(None, "추출 실패", msg).text()
+    show_failure(None, "추출 실패", msg)
+    worker.Job(lambda: {"state": "blocked", "reason": "가" * 200 + msg}, with_progress=False).run()
+    text = _read(logdir)
+    assert "비밀" not in text and "바깥 글" in text and "3쪽 실패: Claude Code 오류" in text
+
+
+def test_실패가_많아도_먼저_난_글까지_가리고_우리_글은_두는다(logdir):
+    """실패한 쪽은 끝에 몰아서 적는다: 앞쪽 글이 밀려나 새지 않는다. ‘번역’ 같은 짧은 글은 우리 글과 구별할 수 없어 둔다."""
+    import logging
+
+    from app import eventlog
+
+    said = [eventlog.outside_text("\n".join(f"비밀 {p}쪽 {i}줄" for i in range(8))) for p in range(60)]
+    eventlog.outside_text("번역")
+    lg = logging.getLogger("cardtranslater.extract")
+    for s in said:
+        lg.warning("읽지 못함: %s", s)
+        lg.warning("첫 줄: %s", s.splitlines()[0])
+    lg.warning("번역 일시 정지: 3칸")
+    text = _read(logdir)
+    assert "비밀" not in text and text.count("읽지 못함: (바깥 글") == 60 and "번역 일시 정지: 3칸" in text
 
 
 def test_claude_호출이_예외로_끝나도_기록하고_다시_던진다(logdir, tmp_path, monkeypatch):
