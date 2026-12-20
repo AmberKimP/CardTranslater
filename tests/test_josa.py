@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.josa import check_particles, describe, fit_josa, fix_particles, icon_words
+from app.josa import check_particles, describe, fit_josa, fix_particles, icon_words, pick_doubled
 
 
 def _t(ko, source="X", **kw):
@@ -99,3 +99,52 @@ def test_words_that_only_look_like_particles_are_flagged_not_changed(src, word, 
     terms = [{"source": src, "ko": word}]
     assert check_particles(ko, terms, None)
     assert fix_particles(ko, terms, None, sure_only=True) == ko
+
+
+DOUBLE_ICONS = {"potion": {"meaning": "ポーション（赤い薬瓶）"}, "card_2": {"meaning": "カード２枚（灰色）"},
+                "sword_4": {"meaning": "剣3（数字の3）"}, "card_3": {"meaning": "数字3のカード"}, "coin": {"meaning": ""},
+                "coin_5": {"meaning": "5のコイン (5 coin)"}}
+
+
+@pytest.mark.parametrize("ko, want", [
+    ("금화을/를 얻는다", "금화를 얻는다"), ("체력를/을 잃는다", "체력을 잃는다"), ("체력은(는) 0", "체력은 0"),
+    ("금화이(가) 있으면", "금화가 있으면"), ("검과/와 방패", "검과 방패"), ("길(으)로 간다", "길로 간다"),
+    ("성(으)로부터", "성으로부터"), ("마나(이)나 체력", "마나나 체력"),
+    ("<b>금화</b> 을/를 얻는다", "<b>금화</b>를 얻는다"), ("「검」을/를", "「검」을"), ("금화(2개)을/를", "금화(2개)를"),
+    ("금화 3을/를 낸다", "금화 3을 낸다"), ("금화 10(으)로", "금화 10으로"), ("체력 ~을/를 얻을 때", "체력을 얻을 때"),
+    ("[[potion]]을/를", "[[potion]]을"), ("[[card_2]]을/를", "[[card_2]]을"), ("[[sword_4]]이/가", "[[sword_4]]이"),
+    ("[[card_3]]을/를", "[[card_3]]를"), ("[[potion]]\n을/를 얻는다", "[[potion]]\n을 얻는다"),
+])
+def test_doubled_particle_becomes_the_one_that_fits(ko, want):
+    terms = [_t("포션", "ポーション"), _t("카드", "カード")]
+    assert fix_particles(ko, terms, DOUBLE_ICONS, sure_only=True) == want
+    assert pick_doubled(ko, terms, DOUBLE_ICONS)[0] == want
+    assert check_particles(want, [], DOUBLE_ICONS) == []
+
+
+@pytest.mark.parametrize("ko", ["[[coin]]을/를 얻는다", "[[coin_5]]을/를 얻는다", "[[?]]을/를 얻는다", "HP을/를 잃는다",
+                                "을/를 얻는다", "플레이 시 효과\n을/를 얻는다"])
+def test_doubled_particle_without_a_known_word_is_only_flagged(ko):
+    [e] = check_particles(ko, [], DOUBLE_ICONS)
+    assert e["expected"] == "" and "하나로 고르기" in describe([e])[0]
+    assert fix_particles(ko, [], DOUBLE_ICONS) == ko == pick_doubled(ko, [], DOUBLE_ICONS)[0]
+
+
+def test_slashes_and_parentheses_that_are_not_particles_stay():
+    for ko in ("고양이/가족", "1/2", "공격/방어", "검(은)", "가을/를루"):
+        assert check_particles(ko, [], {}) == []
+
+
+def test_doubled_particle_after_a_term_is_not_halved():
+    """용어 뒤의 ‘을/를’을 ‘을’로 읽어 ‘를/를’로 만들지 않는다 (용어 번역을 바꿀 때도)."""
+    from app.josa import josa_after
+
+    assert josa_after("금화을/를", 2) == ("", "")
+    assert fix_particles("금화을/를 얻고 금화을 낸다", [_t("금화")], {}) == "금화를 얻고 금화를 낸다"
+
+
+@pytest.mark.parametrize("ko", ["카드 추가/이 카드를 버림", "비용 증가/이 턴", "차이/가 큰"])
+def test_slash_list_that_looks_like_a_doubled_subject_particle_is_not_rewritten(ko):
+    """‘추가/이 카드’의 ‘가/이’는 조사가 아니다: 앞말이 확정 용어일 때만 고르고, 아니면 알리기만 한다."""
+    assert pick_doubled(ko, [], {})[0] == ko
+    assert pick_doubled("금화이/가 있다", [_t("금화")], {})[0] == "금화가 있다"

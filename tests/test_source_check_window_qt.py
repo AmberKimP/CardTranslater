@@ -736,3 +736,68 @@ def test_primary_not_glossary_while_fix_needed_remains(qapp, tmp_path, monkeypat
     assert n > 0 and dlg.confirm_btn.text() == "모두 확정 (0)" and not dlg.confirm_btn.isEnabled()
     assert dlg.confirm_btn.toolTip() == f"고칠 것 {n}개를 카드 보기에서 먼저 고치세요"
     dlg.close()
+
+
+def test_kind_rows_are_reused_and_follow_their_kind(qapp, tmp_path):
+    """종류가 하나 빠지면 줄의 칸은 다시 쓰되 값·그림·단추가 새 종류를 따른다 (저장할 때마다 새로 만들면 화면이 멈춘다)."""
+    _info, _fd, dlg = _open(tmp_path, "kinds")
+
+    def kind(g, name, **kw):
+        return {"groups": [g], "name": name, "scale": 1.0, "not_icon": False, "uses": 1, "state": "ok", "image": None, **kw}
+
+    dlg._set_kinds([kind("a", "apple", names=["apple", "pear"]), kind("b", "bell", scale=2.0), kind("c", "", not_icon=True)])
+    rows = list(dlg.kind_widgets)
+    rows[0]["name"].setText("치던 글")  # 줄이 다른 종류가 되면 남지 않는다
+    dlg._set_kinds([kind("b", "bell", scale=2.0), kind("c", "", not_icon=True)])
+    assert dlg.kind_widgets == rows[:2] and dlg.kind_table.rowCount() == 2
+    assert [w["name"].text() for w in rows[:2]] == ["bell", ""] and rows[0]["scale"].value() == 2.0
+    assert rows[1]["not_icon"].isChecked() and not rows[1]["name"].isEnabled()
+    assert rows[0]["name"].placeholderText() == "영문·숫자·_"
+    seen = []
+    dlg.show_groups = lambda groups, k: seen.append((groups, k["name"]))
+    dlg.kind_table.cellWidget(0, 3).findChild(type(dlg.group_clear)).click()
+    assert seen == [({"b"}, "bell")]
+    dlg.close()
+
+
+def test_typing_follows_its_kind_when_rows_shift(qapp, tmp_path):
+    """치는 동안 앞 종류가 사라져 줄이 당겨지면 커서와 치던 글도 따라간다 (다른 아이콘의 이름으로 저장되지 않게)."""
+    _info, _fd, dlg = _open(tmp_path, "kinds_focus")
+
+    def kind(g):
+        return {"groups": [g], "name": g, "scale": 1.0, "not_icon": False, "uses": 1, "state": "ok", "image": None}
+
+    dlg.show()
+    dlg.activateWindow()
+    dlg.tabs.setCurrentIndex(1)
+    dlg._set_kinds([kind("a"), kind("b"), kind("c")])
+    qapp.processEvents()
+    edited = []
+    dlg._edited = lambda i, field: edited.append((i, field))
+    dlg.kind_widgets[1]["name"].setFocus()
+    assert dlg.kind_widgets[1]["name"].hasFocus()
+    dlg.kind_widgets[1]["name"].setText("sw")
+    dlg._set_kinds([kind("b"), kind("c")])
+    assert dlg.kind_widgets[0]["name"].hasFocus() and dlg.kind_widgets[0]["name"].text() == "sw"
+    assert dlg.kind_widgets[1]["name"].text() == "c" and not edited
+    dlg.kind_widgets[0]["name"].setText("sword")
+    dlg._set_kinds([kind("c")])  # 치던 종류가 없어졌다: 다른 줄로 넘기지 않는다
+    assert dlg.kind_widgets[0]["name"].text() == "c" and not dlg.kind_widgets[0]["name"].hasFocus() and not edited
+    dlg.close()
+
+
+def test_enter_still_counts_after_a_refresh_while_typing(qapp, tmp_path):
+    _info, _fd, dlg = _open(tmp_path, "kinds_enter")
+    k = {"groups": ["a"], "name": "a", "scale": 1.0, "not_icon": False, "uses": 1, "state": "ok", "image": None}
+    dlg.show()
+    dlg.activateWindow()
+    dlg.tabs.setCurrentIndex(1)
+    dlg._set_kinds([k])
+    qapp.processEvents()
+    w = dlg.kind_widgets[0]
+    w["name"].setFocus()
+    w["name"].setText("sword")
+    dlg._set_kinds([dict(k)])  # 뒤에서 다시 읽기가 끝나 표를 맞춘다
+    assert w["name"].text() == "sword" and w["name"].property("last") == "a"
+    w["name"].clearFocus()
+    dlg.close()

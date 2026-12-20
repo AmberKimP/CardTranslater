@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import cv2
@@ -765,7 +766,49 @@ def _misses_solid_glyphs(pic: PictureText, tm, color_kept=None) -> bool:
     return share < MISS_CORE_SHARE_KEPT and color_kept is not None and bool(color_kept())
 
 
-def region_text_mask(sub: np.ndarray, region_box: tuple[int, int, int, int], protect: np.ndarray | None, tm,
+SURE_MIN_CHARS = 3  # 줄마다 이 글자 수는 되어야 폭으로 견줄 수 있다
+SURE_CHAR_WIDTH = (0.65, 1.6)  # 줄 폭 ÷ (글자 수 × 글자 높이). 실제 이름표(기본판 1~23쪽)는 0.8~1.4
+SURE_FRAGMENT = 0.6  # 가장 큰 줄보다 이만큼도 안 되게 낮은 줄은 글자 줄로 세지 않는다
+SURE_PIECE_WIDTH = 1.5  # 글자 덩어리 하나의 폭 ÷ 글자 높이. 실제 글자는 1.32까지, 테두리 조각(T2 1쪽)은 1.58부터
+SURE_COLOR_DIST, SURE_COLOR_SHARE = 60, 0.6  # 글자색에서 이만큼 안에 든 픽셀의 비율. 실제 이름표는 0.68~0.89
+SURE_PICTURE_SHARE = 0.8  # 그림 방식이 색 글자의 이만큼 이상 잡았으면 그림 방식 그대로
+
+
+def _color_like_letters(sub: np.ndarray, tm, polarity: int) -> bool:
+    """색으로 고른 픽셀이 한 가지 색이고, 그림 방식이 찾은 글자와 밝고 어두운 쪽이 같은가 (아니면 배경 그림을 고른 것)."""
+    px = sub[tm.core].astype(np.float32)
+    rest = ~tm.mask
+    if not len(px) or not rest.any():
+        return False
+    same = (np.abs(px - np.median(px, axis=0)).max(axis=1) < SURE_COLOR_DIST).mean()
+    lum = luminance(sub)
+    return same >= SURE_COLOR_SHARE and (np.median(lum[tm.core]) - np.median(lum[rest])) * polarity > 0
+
+
+def _color_rows_match_source(sub: np.ndarray, tm, region_box: tuple[int, int, int, int], texts: list[str]) -> bool:
+    """색으로 고른 글자가 원문과 줄 수가 같고, 줄마다 폭도 글자 수에 맞나 (한글·가나·한자는 한 칸, 나머지는 반 칸)."""
+    from app import erase_text
+
+    need = []
+    for t in texts:
+        chars = re.sub(r"\[\[[^\[\]]*\]\]|</?[a-z]+\d*>|\s", "", t)
+        if "[[" in t or len(chars) < SURE_MIN_CHARS:
+            return False  # 아이콘이 낀 줄은 폭을 견줄 수 없다
+        need.append(sum(1.0 if ord(c) >= 0x2E80 else 0.5 for c in chars))
+    lines = erase_text.text_layout(sub, tm, region_box).get("lines") or []
+    tallest = max((ln["glyph_h"] for ln in lines), default=0)
+    lines = [ln for ln in lines if ln["glyph_h"] >= SURE_FRAGMENT * tallest]  # 그림 조각 (원문에 없는 줄로 뒤에서 빠진다)
+    if not need or len(lines) != len(need):
+        return False
+    _n, _lab, st, _c = cv2.connectedComponentsWithStats(tm.core.astype(np.uint8), connectivity=8)
+    if (st[1:, cv2.CC_STAT_WIDTH] > SURE_PIECE_WIDTH * tallest).any():
+        return False  # 글자 하나보다 넓은 덩어리: 이름표 테두리가 섞였다 (쓰면 테두리까지 지운다)
+    lo, hi = SURE_CHAR_WIDTH
+    return all(lo <= (ln["bbox"][2] - ln["bbox"][0]) / max(1.0, n * ln["glyph_h"]) <= hi
+               for ln, n in zip(sorted(lines, key=lambda ln: ln["bbox"][1]), need))
+
+
+def region_text_mask(sub: np.ndarray,region_box: tuple[int, int, int, int], protect: np.ndarray | None, tm,
                      source, has_source: bool, color_kept=None):
     """erase_page가 영역 하나에 부른다: (PictureText 또는 None, 쓸 TextMask).
 
@@ -788,6 +831,14 @@ def region_text_mask(sub: np.ndarray, region_box: tuple[int, int, int, int], pro
             pic = drop_label_rows(pic, len(pic.rows) - n_text)
         if n_text and len(pic.rows) > n_text:  # 그래도 많으면: 원문의 '/' 목록 줄(그림마다 붙은 이름표)로 고른다
             pic = keep_list_rows(pic, [t for t in source.split("\n") if t.strip() and not erase_text.is_icon_line(t)])
+    if pic is not None and color_kept is not None and n_text:
+        # 자동: 스테인드글라스 같은 그림 위 굵은 흰 이름표는 그림 방식이 획 끝 조각만 잡아(색 글자의 4~30%) 원문이 거의
+        # 그대로 남았다. 색으로 고른 줄이 원문과 꼭 맞으면 그것을 쓴다 (획 방식으로도 바꾸지 않는다: TextMask.sure)
+        caught = int((pic.core & tm.core).sum()) / max(1, int(tm.core.sum()))
+        if caught < SURE_PICTURE_SHARE and _color_like_letters(sub, tm, pic.polarity) and _color_rows_match_source(
+                sub, tm, region_box, [t for t in source.split("\n") if t.strip() and not erase_text.is_icon_line(t)]):
+            tm.sure = True
+            return None, tm
     if pic is None or _misses_solid_glyphs(pic, tm, color_kept):
         return None, tm
     return pic, erase_text.TextMask(pic.mask.copy(), pic.core.copy(), True, tm.texture, pic.glyph_px,

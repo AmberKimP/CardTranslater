@@ -138,7 +138,9 @@ def card_edit_info(file_dir: Path | str, page: int, region: str) -> dict:
     base_cards = _translation_cards(fd)
     entry = (base_cards.get(int(page)) or {}).get(region) or {}
     base = entry.get("ko") if isinstance(entry, dict) else None
-    e = card_edits.edit_for(card_edits.load(fd), page, region, base)
+    edits = card_edits.load(fd)
+    e = card_edits.edit_for(edits, page, region, base)
+    unused = card_edits.unused_edit(edits, page, region, base)
     data = font_plan.load(fd)
     pg = str(int(page))
     region_font = (data.get("regions") or {}).get(region) or ""
@@ -163,6 +165,9 @@ def card_edit_info(file_dir: Path | str, page: int, region: str) -> dict:
     if ko_breaks is None and mode:
         ko_breaks = breaks_for_text(ext, ko_now)
     return {"ko": ko_now, "base": card_edits.norm(base), "edited": bool(e),
+            # 고쳐 두었지만 그 뒤에 원문·번역이 바뀌어 쓰이지 않는 번역 (저절로 쓰지 않고 화면이 다시 넣을지 묻는다)
+            "unused_edit": card_edits.norm(unused["ko"]) if unused else "",
+            "unused_breaks": unused.get("paragraph_breaks") if unused else None,
             # 문단마다 다른 글꼴 영역: 번역 칸의 [====] 자리 (빈 줄 뺀 줄 번호, None = 기본 규칙)
             "ko_paragraph_breaks": ko_breaks,
             "base_paragraph_breaks": breaks_for_text(ext, card_edits.norm(base)) if mode else None,
@@ -530,10 +535,9 @@ def _review_file_rows(fd: Path) -> list[dict]:
             entry = (base_cards.get(pno) or {}).get(reg.name)
             base = entry.get("ko") if isinstance(entry, dict) else None
             e = card_edits.edit_for(edits, pno, reg.name, base)
-            raw_e = (edits.get(pno) or {}).get(reg.name)
             now = e["ko"] if e else base
-            conflict = ({"app": card_edits.norm(raw_e.get("ko")), "now": card_edits.norm(base)}
-                        if raw_e and not e and card_edits.norm(raw_e.get("ko")) != card_edits.norm(base) else None)
+            unused = card_edits.unused_edit(edits, pno, reg.name, base)
+            conflict = {"app": card_edits.norm(unused["ko"]), "now": card_edits.norm(base)} if unused else None
 
             chk = _review_check(src, now, terms, ext, icon_dic, hit)
             checked, checked_stale = review_marks.state(marks, pno, reg.name, now)

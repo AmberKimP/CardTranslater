@@ -83,6 +83,14 @@ def edit_for(edits: dict, page: int, region: str, current) -> dict | None:
     return e
 
 
+def unused_edit(edits: dict, page: int, region: str, current) -> dict | None:
+    """고쳐 두었지만 그 뒤에 번역이 바뀌어(엑셀·다시 번역·원문이 바뀜) 쓰이지 않는 것. 지금 번역과 같으면 None."""
+    e = (edits.get(int(page)) or {}).get(region)
+    if not e or edit_for(edits, page, region, current) or norm(e.get("ko")) == norm(current):
+        return None
+    return e
+
+
 def apply(file_dir: Path | str, cards: dict, source_of=None) -> tuple[dict, list[str]]:
     """한글 넣기용 cards({쪽: {영역: {"ko", "source", …}}})에 고친 번역을 덮은 사본과 알림.
     source_of(page, region): 번역이 아예 없던 칸에 새로 넣을 때 쓸 원문 (없으면 원문 없이)."""
@@ -101,7 +109,8 @@ def apply(file_dir: Path | str, cards: dict, source_of=None) -> tuple[dict, list
                     card[region] = {**entry, "paragraph_breaks": br}
                 continue
             if norm(cur) != norm(e.get("base")):
-                notes.append(f"{page}쪽 {region}: 검수 엑셀에서 그 뒤에 고쳐 결과 보기에서 고친 번역은 쓰지 않음")
+                notes.append(f"{page}쪽 {region}: 그 뒤에 번역이 바뀌어(엑셀에서 고침·원문이 바뀜·다시 번역함) 결과 보기에서 "
+                             "고친 번역은 쓰지 않음. 결과 보기에서 다시 넣을 수 있음")
                 continue
             new = dict(entry or {})
             if "source" not in new and source_of is not None:

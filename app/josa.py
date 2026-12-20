@@ -3,6 +3,8 @@
 - 용어집 번역 바꾸기(app.service._glossary), 초벌 번역·번역 검사(app.translate), 검수 엑셀(app.excel_io)이 함께 쓴다.
 - 보는 자리는 확정 용어의 번역 바로 뒤와 [[아이콘]] 바로 뒤뿐이다 (닫는 서식 태그 뒤에 붙은 조사 포함).
   문장 전체의 맞춤법을 보지 않는다: 맞는 글을 틀렸다고 하지 않는 것이 먼저다.
+- ‘을/를’·‘(으)로’처럼 둘을 함께 적은 조사는 어디에 있든 찾는다 (카드에 그대로 인쇄되면 안 된다). 용어집 문구
+  ‘을/를 얻는다’를 작은 모델이 그대로 옮기면 생긴다.
 """
 
 from __future__ import annotations
@@ -31,6 +33,21 @@ _KO_NAME = re.compile(r"[가-힣0-9 ·+\-]*[가-힣]")
 _PAREN = re.compile(r"\s*[(（].*$", re.S)  # 뜻에 붙은 괄호 설명: コイン(金・お金)
 
 
+def _doubled_pattern() -> str:
+    """둘을 함께 적은 조사의 정규식: 을/를, 를/을, 을(를), 를(을) … 과 으로/로, (으)로, (이)나. 뒤에 다른 한글이 붙으면 아니다."""
+    pairs = [(a, b) for a, b in (("을", "를"), ("은", "는"), ("이", "가"), ("과", "와"))]
+    both = [f"{x}/{y}|{x}\\({y}\\)" for a, b in pairs for x, y in ((a, b), (b, a))]
+    return (rf"(?:{'|'.join(both)}|\(이\)(?:나|라|며|고|다))(?![가-힣])"
+            r"|(?:으로/로|로/으로|\(으\)로)(?=서|써|부터|[^가-힣]|$)")
+
+
+_DOUBLED = re.compile(_doubled_pattern())
+_DOUBLED_SPACED = re.compile(rf"[ ~～]*(?P<josa>{_DOUBLED.pattern})")  # 앞에 띄운 칸·용어집의 ‘~’ 자리 표시까지
+_DIGIT_READING = dict(zip("0123456789", "영일이삼사오육칠팔구"))  # 0: 영·십·백·천 모두 ㄹ이 아닌 받침
+_COUNTERS = {"枚": "장", "個": "개", "人": "명"}  # 수 뒤의 세는 말 (カード2枚): 게임과 상관없이 정해진다
+_TRAILER = re.compile(r"</?[a-z]+\d*>$|[(（][^()（）]*[)）]$|[」』”’\"'\]］】〕]$")  # 조사와 앞말 사이의 태그·괄호 설명·닫는 부호
+
+
 def is_hangul(ch: str) -> bool:
     return bool(ch) and "가" <= ch <= "힣"
 
@@ -50,10 +67,10 @@ def fit_josa(word: str, josa: str) -> str:
 
 def josa_after(text: str, end: int) -> tuple[str, str | None]:
     """낱말이 끝난 자리(end) 뒤의 (닫는 서식 태그들, 조사). 한글이 붙지 않았으면 조사는 "",
-    조사가 아닌 한글이 붙었으면(다른 낱말일 수 있음) None."""
+    조사가 아닌 한글이 붙었으면(다른 낱말일 수 있음) None. 둘을 함께 적은 조사(을/를)는 ""로 본다 (doubled_particles가 본다)."""
     tags = _CLOSE_TAGS.match(text, end).group(0)
     rest = text[end + len(tags):]
-    if not is_hangul(rest[:1]):
+    if not is_hangul(rest[:1]) or _DOUBLED.match(rest):
         return tags, ""
     return tags, next((j for j in TERM_JOSA if rest.startswith(j) and not is_hangul(rest[len(j):len(j) + 1])), None)
 
@@ -83,8 +100,69 @@ def _is_wrong(word: str, josa: str, *, term: bool) -> bool:
     return not (term and len(word) == 1 and josa not in _SINGLE_SYLLABLE_JOSA)
 
 
+def _icon_endings(icons: dict | None, terms: list[dict]) -> dict[str, str]:
+    """아이콘을 소리 내어 읽은 끝말 {아이콘: 말}: 이름(icon_words), 없으면 뜻의 끝에서 확실히 아는 것
+    (数字3のカード -> カード의 번역, カード2枚 -> 장, 剣3 -> 삼). 둘 가운데 하나를 골라야 하는 자리에만 쓴다."""
+    out = icon_words(icons, terms)
+    heads = {}
+    for name, e in (icons or {}).items():
+        meaning = _PAREN.sub("", str(e.get("meaning") or "")).strip()
+        if name in out or not meaning:
+            continue
+        counter = re.search(r"\d\s*([枚個人])$", meaning)
+        if counter:
+            out[name] = _COUNTERS[counter.group(1)]
+        elif meaning[-1].isdecimal():
+            out[name] = _DIGIT_READING[str(int(meaning[-1]))]  # 전각 숫자도
+        else:
+            heads[name] = {"meaning": re.sub(r"^[+＋\d\s]+", "", meaning.rsplit("の", 1)[-1])}
+    return {**icon_words(heads, terms), **out}
+
+
+def _word_before(text: str, end: int, endings: dict[str, str]) -> tuple[str, str]:
+    """end 바로 앞의 (보여 줄 말, 받침을 볼 말). 정할 수 없으면 뒤엣것이 "". 줄이 바뀐 자리는 앞이 아이콘일 때만 본다."""
+    before = text[:end].rstrip()
+    new_line = "\n" in text[len(before):end]
+    while True:
+        icon = re.search(_ICON + "$", before)
+        if icon:
+            return icon.group(0), endings.get(icon.group(1), "")
+        cut = _TRAILER.search(before)
+        if not cut:
+            break
+        before = before[:cut.start()].rstrip(" ")
+    word = re.search(r"[가-힣0-9]*$", before).group(0)
+    if new_line or not word:
+        return "", ""
+    return word, _DIGIT_READING.get(word[-1], word)
+
+
+def doubled_particles(ko: str, terms: list[dict], icons: dict | None) -> list[dict]:
+    """둘을 함께 적은 조사 (check_particles와 같은 모양). 앞말을 몰라 고를 수 없으면 expected가 ""이다."""
+    out = []
+    endings = _icon_endings(icons, terms) if "[[" in ko else {}
+    words = tuple({t["ko"] for t in terms if t.get("ko")})
+    for m in _DOUBLED_SPACED.finditer(ko):
+        word, read = _word_before(ko, m.start(), endings)
+        pair = m["josa"].replace("(으)로", "으로").replace("(이)", "이")
+        josa = re.split(r"[/(]", pair)[0]
+        if pair in ("이/가", "가/이"):
+            # 빗금으로 늘어놓은 말일 수 있다 (카드 추가/이 카드, 차이/가격): 앞말이 확정 용어일 때만 고른다
+            before = ko[:m.start()]
+            if is_hangul(before[-1:]) and not before.endswith(words):
+                read = ""
+        out.append({"word": word, "found": m[0], "expected": fit_josa(read, josa) if read else "", "pos": m.start()})
+    return out
+
+
+def split_doubled(text: str) -> list[str]:
+    """둘을 함께 적은 조사로 나눈 조각들 (용어집 ‘을/를 얻는다’ -> [얻는다]): 번역에 쓰였는지 볼 때."""
+    return [s for s in (p.strip(" ~～") for p in _DOUBLED.sub("\0", text).split("\0")) if s]
+
+
 def check_particles(ko: str, terms: list[dict], icons: dict | None, *, look: list[dict] | None = None) -> list[dict]:
     """받침과 맞지 않는 조사 [{"word"(용어 번역 또는 [[아이콘]]), "found", "expected", "pos"(조사의 자리)}] (앞에서부터).
+    둘을 함께 적은 조사(doubled_particles)도 넣는다: 고를 수 없으면 expected가 "".
     terms: 확정 용어집, icons: 게임 아이콘 사전 {이름: {"meaning"}}, look: 볼 용어만 (원문에 나온 용어. None이면 terms 모두).
     낱말 앞에 한글이 붙은 자리(장검 안의 검, 하트[[heart]]를)와 조사가 아닌 한글이 붙은 자리는 보지 않는다."""
     from app.glossary import is_phrase
@@ -105,12 +183,15 @@ def check_particles(ko: str, terms: list[dict], icons: dict | None, *, look: lis
         if josa and _is_wrong(word, josa, term=not icon):
             out.append({"word": mo.group(0), "found": josa, "expected": fit_josa(word, josa),
                         "pos": mo.end() + len(tags)})
-    return out
+    return sorted(out + doubled_particles(ko, terms, icons), key=lambda e: e["pos"])
 
 
 def is_sure(e: dict) -> bool:
     """사람이 보지 않고 고쳐도 되는 자리인가. 용어에 붙어 다른 낱말이 되는 글자는 아니다:
-    모험가·전문가(받침 + 가), 마을·가은(한 글자 + 을·은). 이런 자리는 ‘조사 확인’으로 알리기만 한다."""
+    모험가·전문가(받침 + 가), 마을·가은(한 글자 + 을·은). 이런 자리는 ‘조사 확인’으로 알리기만 한다.
+    둘을 함께 적은 조사는 앞말의 받침을 알 때만 고친다."""
+    if not e["expected"]:
+        return False
     if e["word"].startswith("[["):
         return True
     return not (e["found"] == "가" or (len(e["word"]) == 1 and e["found"] in ("을", "은")))
@@ -120,12 +201,21 @@ def fix_particles(ko: str, terms: list[dict], icons: dict | None, *, look: list[
                   sure_only: bool = False) -> str:
     """틀린 조사만 바꾼 글 (나머지 글자는 그대로). sure_only: 다른 낱말일 수 있는 자리(is_sure)는 두고."""
     for e in reversed(check_particles(ko, terms, icons, look=look)):  # 뒤에서부터: 앞자리의 pos가 밀리지 않게
-        if sure_only and not is_sure(e):
+        if not e["expected"] or (sure_only and not is_sure(e)):
             continue
         ko = ko[:e["pos"]] + e["expected"] + ko[e["pos"] + len(e["found"]):]
     return ko
 
 
+def pick_doubled(ko: str, terms: list[dict], icons: dict | None) -> tuple[str, list[dict]]:
+    """(고를 수 있는 ‘을/를’을 하나로 고른 글, 고친 자리들). 다른 조사는 건드리지 않는다 (저장된 번역에 쓴다)."""
+    picked = [e for e in doubled_particles(ko, terms, icons) if e["expected"]]
+    for e in reversed(picked):
+        ko = ko[:e["pos"]] + e["expected"] + ko[e["pos"] + len(e["found"]):]
+    return ko, picked
+
+
 def describe(found: list[dict]) -> list[str]:
-    """화면·기록용 글 ["금화을 → 금화를"]."""
-    return [f"{e['word']}{e['found']} → {e['word']}{e['expected']}" for e in found]
+    """화면·기록용 글 ["금화을 → 금화를"]. 고르지 못한 것은 ["[[coin]]을/를 → 하나로 고르기"]."""
+    return [f"{e['word']}{e['found']} → " + (f"{e['word']}{e['expected']}" if e["expected"] else "하나로 고르기")
+            for e in found]

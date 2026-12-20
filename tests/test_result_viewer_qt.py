@@ -361,3 +361,49 @@ def test_result_viewer_compare_layout_defaults_and_toggle(qapp, tmp_path):
     assert ui_codes.button_code(v.layout_btn) == "9A-22"  # 다른 버튼 코드를 밀지 않는다
     v._edit = None
     v.close()
+
+
+def test_edit_left_behind_by_a_changed_source_can_be_put_back(qapp, tmp_path, monkeypatch):
+    """고친 뒤 원문·번역이 바뀐 칸: 저절로 쓰지 않고, 알린 뒤 단추로 다시 넣게 한다."""
+    from app import card_edits
+    from app.qt import results
+
+    info, fd, cards = _r9a_project(tmp_path, monkeypatch)
+    card_edits.set_text(fd, 1, "이름", "내가 고친 줄.\n둘째.", "바뀌기 전 번역", [1])
+    out, notes = card_edits.apply(fd, cards)
+    assert out[1]["이름"]["ko"] == cards[1]["이름"]["ko"] and "다시 넣을 수 있음" in notes[0]
+    v = results.ResultViewer([("이미지", fd / "translated")])
+    v.pages.setCurrentRow(0)
+    v.regions.setCurrentRow(1)
+    assert not v.lost_box.isHidden() and not v.redo_btn.isEnabled()
+    v.edit_text.setPlainText("치던 글")
+    v.lost_btn.click()
+    v.edit_text.undo()
+    assert v.edit_text.toPlainText() == "치던 글"  # 되돌릴 수 있다
+    v.lost_btn.click()
+    assert v.edit_text.toPlainText() == "내가 고친 줄.\n[====]\n둘째." and v.redo_btn.isEnabled()
+    monkeypatch.setattr(results.bg_erase, "run_exclusive", lambda *a, **k: None)
+    v.save_edit()
+    e = card_edits.edit_for(card_edits.load(fd), 1, "이름", cards[1]["이름"]["ko"])
+    assert (e["ko"], e["paragraph_breaks"]) == ("내가 고친 줄.\n둘째.", [1])
+    assert service.card_edit_info(fd, 1, "이름")["unused_edit"] == ""
+    v.close()
+
+
+def test_mark_hint_tells_when_paragraph_marks_count(qapp, tmp_path, monkeypatch):
+    from app.qt import results
+
+    info, fd, cards = _r9a_project(tmp_path, monkeypatch)
+    cards[1]["이름"]["ko"] = "한마디 한다. ——철수"
+    v = results.ResultViewer([("이미지", fd / "translated")])
+    v.pages.setCurrentRow(0)
+    v.regions.setCurrentRow(1)
+    assert "따로 문단" in v.mark_hint.text() and "[====]" not in v.edit_text.toPlainText()
+    v.edit_text.setPlainText("한마디 한다.\n[====]\n——철수")
+    assert v.mark_hint.text().startswith("[====]: 문단 나눔") and "따로 문단" not in v.mark_hint.text()
+    v._edit["info"]["paragraph_mode"] = False  # 문단마다 다른 글꼴이 아닌 영역: 그 줄은 번역에 들어가지 않는다
+    v._mark_dirty()
+    assert "그 줄은 빠집니다" in v.mark_hint.text() and v._box() == ("한마디 한다.\n——철수", None)
+    v.edit_text.setPlainText("한마디 한다. ——철수")
+    assert v.mark_hint.isHidden()
+    v.close()

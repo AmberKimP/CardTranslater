@@ -245,6 +245,20 @@ class ResultViewer(QDialog):
         self.edit_text.setMaximumHeight(130)  # 문단마다 영역은 [====] 줄이 더 있다
         self.edit_text.setToolTip("검수 엑셀은 바꾸지 않습니다. 저장하면 이 파일의 한글 넣기에 쓰고, 검수 엑셀을 다시 만들면 들어갑니다.\n"
                                   "그 뒤 검수 엑셀에서 같은 칸을 고치면 엑셀 쪽을 씁니다.")
+        self.mark_hint = grey_note("")  # [====] 안내 (_show_mark_hint)
+        self.mark_hint.setWordWrap(True)
+        self.lost_hint = grey_note("")  # 고쳐 두었지만 쓰이지 않는 번역
+        self.lost_hint.setWordWrap(True)
+        self.lost_btn = QPushButton("앞서 고친 번역 다시 넣기")
+        self.lost_btn.setToolTip("앞서 고친 번역을 번역 칸에 넣습니다. 지금 원문에 맞는지 보고 저장하세요")
+        self.lost_btn.setObjectName("restore_lost_btn")  # 클릭 기록 이름
+        self.lost_btn.setProperty(ui_codes.LAST, True)  # 있다 없다 하는 단추: 다른 버튼 코드를 밀지 않게 맨 뒤에 센다
+        self.lost_btn.clicked.connect(self._restore_lost)
+        self.lost_box = QWidget()
+        ll = QVBoxLayout(self.lost_box)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.addWidget(self.lost_hint)
+        ll.addWidget(self.lost_btn, 0, Qt.AlignmentFlag.AlignLeft)
         self.edit_font = QComboBox()
         self.edit_font.setToolTip("이 카드의 이 영역만 쓸 글꼴. 다른 카드는 글꼴 창에서 고른 영역 글꼴 그대로입니다.")
         self.erase_mode = QComboBox()
@@ -333,6 +347,8 @@ class ResultViewer(QDialog):
         """고치기 입력란을 줄마다 묶은 폼."""
         form = QFormLayout()
         form.addRow("번역", self.edit_text)
+        form.addRow("", self.mark_hint)
+        form.addRow("", self.lost_box)
         form.addRow("글꼴", self.edit_font)
         self.para_label = QLabel("문단 글꼴")
         self.para_label.setToolTip("문단은 번역 칸의 [====] 줄로 나뉩니다. 줄을 넣거나 빼거나 옮기면 문단 목록이 바로 바뀌고, "
@@ -820,8 +836,41 @@ class ResultViewer(QDialog):
                       "erase": self.erase_mode.currentData() if erase_ok else None, "erase_ok": erase_ok,
                       "box0": box0}
         self._para_picks = dict(info["paragraph_fonts"])
+        lost = "" if kept else info.get("unused_edit") or ""
+        self.lost_box.setVisible(bool(lost))
+        self.lost_hint.setText("앞서 고친 번역이 있지만 그 뒤에 원문이나 번역이 바뀌어 쓰지 않습니다." if lost else "")
+        self.lost_btn.setToolTip("지금 원문에 맞는지 보고 저장하세요. 앞서 고친 번역:\n" + lost if lost else "")
         self._rebuild_paragraphs(load=True)
         self._mark_dirty()
+
+    def _restore_lost(self) -> None:
+        """쓰이지 않게 된 고친 번역을 번역 칸에 넣는다 (저장은 사람이 보고 한다)."""
+        info = (self._edit or {}).get("info") or {}
+        if info.get("unused_edit"):
+            cur = self.edit_text.textCursor()  # setPlainText와 달리 되돌리기(Ctrl+Z)가 남아, 치던 글을 잃지 않는다
+            cur.select(cur.SelectionType.Document)
+            cur.insertText(service.mark_paragraphs(info["unused_edit"], info.get("unused_breaks"))
+                           if self._para_on() else info["unused_edit"])
+
+    def _show_mark_hint(self) -> None:
+        """번역 칸 아래의 [====] 안내: 그 줄이 있거나, 줄 가운데에서 나뉘어 [====]로 보이지 않는 문단이 있을 때만."""
+        info = self._edit["info"]
+        raw = self.edit_text.toPlainText()
+        marks = sum(1 for ln in raw.split("\n") if ln.strip() == service.PARAGRAPH_MARK)
+        text = ""
+        if not self._para_on():
+            if marks:
+                text = ("[====]는 ‘문단마다 다른 글꼴’ 영역에서만 씁니다. 이 영역은 문단을 나누지 않으며, "
+                        "저장하면 그 줄은 빠집니다.")
+        else:
+            if marks:
+                text = "[====]: 문단 나눔 (문단마다 다른 글꼴)"
+            if (info.get("ko_paragraph_breaks") is None and raw == self._edit["box0"]
+                    and len(service.split_paragraphs(info["ko"])) > marks + 1):
+                text += ("\n" if text else "") + ("줄 가운데의 ‘——이름’도 지금은 따로 문단입니다. 글꼴을 고르려면 그 앞에서 "
+                                                  "줄을 바꾸고 [====] 줄을 넣으세요.")
+        self.mark_hint.setText(text)
+        self.mark_hint.setVisible(bool(text))
 
     # ---- 문단 글꼴 (‘문단마다’ 영역)
     def _font_list(self) -> list[tuple[str, str]]:
@@ -876,11 +925,9 @@ class ResultViewer(QDialog):
         return bool(e and e["info"].get("paragraph_mode"))
 
     def _box(self) -> tuple[str, list[int] | None]:
-        """번역 칸 글과 문단 나눔. 문단마다 다른 글꼴 영역이면 [====] 줄을 빼고 그 자리를 나눔으로 (아니면 None)."""
-        text = self.edit_text.toPlainText()
-        if self._para_on():
-            return service.unmark_paragraphs(text)
-        return text, None
+        """[====] 줄을 뺀 번역 칸 글과 문단 나눔. 나눔은 문단마다 다른 글꼴 영역에서만 (아니면 None)."""
+        text, br = service.unmark_paragraphs(self.edit_text.toPlainText())
+        return text, br if self._para_on() else None
 
     def _breaks_changed(self) -> bool:
         """[====] 자리가 칸을 열 때(한글 넣기가 쓰던 나눔)와 달라졌나 (글은 따로 비교)."""
@@ -946,6 +993,7 @@ class ResultViewer(QDialog):
         e = self._edit
         if not e:
             return
+        self._show_mark_hint()
         bits = []
         if e["info"]["edited"]:
             bits.append("번역: 결과 보기에서 고친 것")

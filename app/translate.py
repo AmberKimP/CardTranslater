@@ -8,6 +8,7 @@
   어긋난 칸은 한 번 더 고쳐 달라고 요청하고, 그래도 안 되면 상태로 표시한다.
 - 확정 용어·아이콘 뒤의 조사가 받침과 안 맞으면(app.josa) 새로 받은 번역은 모델을 다시 부르지 않고 그 조사만 고쳐
   ‘조사 보정’으로 남긴다. 예전 번역은 고치지 않고 ‘조사 확인’으로 표시만 한다.
+  ‘을/를’처럼 둘을 함께 적은 조사는 예전 번역에서도 하나로 고른다 (앞말의 받침을 모르면 ‘조사 확인’).
 - 끊겨도(한도·과부하) 묶음마다 저장하므로 다시 부르면 남은 칸부터 이어 간다.
 - 용어집이 바뀌면 바뀐 용어가 든 칸만 다시 번역한다.
 """
@@ -45,6 +46,7 @@ Rules:
 - Use the glossary translation every time the source term appears. You may conjugate or inflect it to fit
   the sentence (e.g. 버리다 -> 버린다 / 버려진다 / 버린 뒤), but keep its stem, meaning and nuance; never swap it
   for a synonym.
+  When a glossary entry shows two particles (을/를, 이(가), (으)로), write only the one that fits the word before it.
 - Rule/effect text: concise rulebook style ending in the plain "~한다/~할 수 있다" form.
   Flavor text and quotes: keep the tone. Keep the corner brackets 「」 and 『』 exactly as in the source
   (do not change them to “ ” or ‘ ’). Do not add quotation marks or brackets that are not in the source.
@@ -108,6 +110,9 @@ def ko_term_used(term_ko: str, ko: str) -> bool:
         return True
     if term_ko in ko:
         return True
+    parts = josa.split_doubled(term_ko)
+    if parts != [term_ko.strip(" ~～")]:  # ‘을/를 얻는다’: 조사는 하나로 골라 쓰므로 나머지만 본다
+        return all(ko_term_used(p, ko) for p in parts)
     stem = term_ko
     for e in _KO_ENDINGS:
         if stem.endswith(e) and len(stem) - len(e) >= 2:
@@ -311,9 +316,9 @@ class TranslateResult:
     icon_mismatch: list[str] = field(default_factory=list)
     leftover: list[str] = field(default_factory=list)  # 다시 번역해도 일본어가 남은 원문
     josa_wrong: list[str] = field(default_factory=list)  # 조사를 확인할 원문 (예전 번역: 고치지 않고 표시만)
-    josa_fixed: list[str] = field(default_factory=list)  # 이번에 받은 번역에서 조사를 고친 원문
-    cleaned: dict[str, tuple[str, str]] = field(default_factory=dict)  # 괄호를 바로잡은 저장된 번역 {원문: (예전, 새)}
-    clean_waiting: int = 0  # 바로잡을 괄호가 있지만 clean_saved가 꺼져 다음 실행으로 미룬 칸
+    josa_fixed: list[str] = field(default_factory=list)  # 이번에 조사를 고친 원문
+    cleaned: dict[str, tuple[str, str]] = field(default_factory=dict)  # 괄호·‘을/를’을 바로잡은 저장된 번역 {원문: (예전, 새)}
+    clean_waiting: int = 0  # 바로잡을 것이 있지만 clean_saved가 꺼져 다음 실행으로 미룬 칸
     reason: str = ""
     retry_after: str | None = None
     equiv_usd: float = 0.0
@@ -348,9 +353,11 @@ def _icon_hint(batch, icons: dict | None) -> str:
     "step": "translate", **eventlog.where(project_dir), "model": model, "engine": getattr(client, "engine", "api")})
 def run_translate(project_dir: Path, sources, glossary: list[dict], client, model: str, *,
                   game: str, work_dir: Path, progress=None, cancel=None,
-                  icons: dict | None = None, by: str | None = None, clean_saved: bool = True) -> TranslateResult:
+                  icons: dict | None = None, by: str | None = None, clean_saved: bool = True,
+                  on_cleaned=None) -> TranslateResult:
     """icons: 게임 아이콘 사전 {이름: {"meaning", ...}}. by: 캐시에 남길 번역한 이 (None이면 모델 이름).
-    clean_saved: 저장된 번역의 괄호도 바로잡는다 (검수 엑셀에 옮길 수 없을 때는 꺼서 다음 실행에 한다).
+    clean_saved: 저장된 번역의 괄호와 ‘을/를’도 바로잡는다 (검수 엑셀에 옮길 수 없을 때는 꺼서 다음 실행에 한다).
+    on_cleaned: 바로잡은 번역 {원문: (전, 후)}을 저장한 직후, 모델에 묻기 전에 부른다 (묻다가 취소해도 할 일을 마치게).
     묶음 하나의 답이 깨져도(CardError) 나머지 묶음은 계속하고, 못 한 칸이 있으면 끝에 blocked로 알린다."""
     from app.extract import Paused, _iso_after, _pipelined, extract_workers
     from app.extract_cc import CardError, NotAvailable
@@ -369,11 +376,15 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
     for text, region, kind in items:
         if text in cache and not _stale(cache[text], text, glossary):
             if cache[text].get("by") != "glossary":  # 검사 규칙이 바뀌었을 수 있으니 상태만 다시 매긴다 (모델 호출 없음)
-                # 예전 번역의 “ ”도 「」로, 원문에 없는 [ ]도 뗀다
+                # 예전 번역의 “ ”도 「」로, 원문에 없는 [ ]도 떼고, ‘을/를’은 하나로 고른다
                 old = cache[text]["ko"]
                 new = drop_added_brackets(text, keep_brackets(text, old), glossary)
+                new, picked = josa.pick_doubled(new, glossary, icons)
                 if new != old and clean_saved:
                     cache[text]["ko"] = new
+                    if picked:
+                        cache[text]["josa_fixed"] = (cache[text].get("josa_fixed") or []) + josa.describe(picked)
+                        res.josa_fixed.append(text)
                     res.cleaned[text] = (old, new)
                 elif new != old:
                     res.clean_waiting += 1
@@ -385,16 +396,28 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
                     again_leftover.add(text)  # 답을 받은 뒤에 ‘다시 해 봄’으로 적는다 (실패하면 다음에 또 묻게)
                     todo.append((text, region, kind))  # 일본어가 남은 번역은 한 번 다시 번역한다
                     continue
+            else:  # 칸 전체가 확정 용어: ‘을/를’만 하나로 고른다
+                old = cache[text]["ko"]
+                new, picked = josa.pick_doubled(old, glossary, icons)
+                if picked and clean_saved:
+                    cache[text]["ko"] = new
+                    res.cleaned[text] = (old, new)
+                elif picked:
+                    res.clean_waiting += 1
+                cache[text]["status"] = [STATUS_JOSA] if josa.doubled_particles(cache[text]["ko"], glossary, icons) else []
             res.cached += 1
             continue
         t = by_source.get(text) or next((g for g in glossary if text in g.get("variants", [])), None)
         if t and t["ko"]:  # 칸 전체가 확정 용어 (카드 이름·태그 라벨)
-            cache[text] = {"ko": t["ko"], "status": [], "terms_used": {t["source"]: t["ko"]},
-                           "by": "glossary", "region": region}
+            ko, _picked = josa.pick_doubled(t["ko"], glossary, icons)
+            cache[text] = {"ko": ko, "status": [STATUS_JOSA] if josa.doubled_particles(ko, glossary, icons) else [],
+                           "terms_used": {t["source"]: t["ko"]}, "by": "glossary", "region": region}
             res.from_glossary += 1
             continue
         todo.append((text, region, kind))
     save_cache(project_dir, cache)
+    if res.cleaned and on_cleaned:
+        on_cleaned(res.cleaned)
 
     def ask(batch, extra=""):
         from app.glossary import is_phrase

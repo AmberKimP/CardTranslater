@@ -36,6 +36,11 @@ def _can_write(path: Path) -> bool:
         return False
 
 
+def _excel_pending(project_dir: Path) -> Path:
+    """이 프로젝트의 새 번역이 아직 검수 엑셀에 들어가지 않았다는 표시 파일 (엑셀이 열려 있어 다시 만들지 못했을 때 등)."""
+    return Path(project_dir) / "translate" / "excel_pending"
+
+
 def _rebase_edits(file_dirs, cleaned: dict) -> None:
     """초벌 번역을 바로잡은 칸에서 사람이 고쳐 둔 번역이 계속 쓰이게 한다 (card_edits.rebase)."""
     from app import card_edits
@@ -88,26 +93,36 @@ def translate_project(project_dir: Path | str, *, model: str = "sonnet", engine:
         workspace.set_status(info, "translating")
     from app.icons import load_dictionary
 
+    # 검수 엑셀을 다시 만들어야 한다는 표시를 먼저 남긴다: 번역하다 취소하거나 꺼져도 다음 실행이 다시 만든다
+    xlsx, pending = info.game_dir / "번역_검수.xlsx", _excel_pending(info.dir)
+    was_pending = pending.exists()
+    if xlsx.exists():
+        pending.parent.mkdir(parents=True, exist_ok=True)
+        pending.touch()
     r = run_translate(info.dir, sources, terms, client, model_id, by=label, game=info.game,
                       work_dir=info.dir / "work" / "translate", progress=progress or _base._noop, cancel=cancel,
-                      icons=load_dictionary(info)["icons"],
-                      clean_saved=_can_write(info.game_dir / "번역_검수.xlsx"))
-    if r.cleaned:  # 결과 보기에서 고친 번역을 바로잡은 초벌 번역에 이어 준다 (검수 엑셀을 다시 만들기 전에)
-        _rebase_edits(workspace.file_dirs(info), r.cleaned)
+                      icons=load_dictionary(info)["icons"], clean_saved=_can_write(xlsx),
+                      # 결과 보기에서 고친 번역을 바로잡은 초벌 번역에 이어 준다
+                      on_cleaned=lambda cleaned: _rebase_edits(workspace.file_dirs(info), cleaned))
     if r.clean_waiting:
-        r.excel_note = (f"원문에 없는 괄호가 든 번역 {r.clean_waiting}칸은 검수 엑셀이 열려 있어 고치지 않았습니다. "
+        r.excel_note = (f"원문에 없는 괄호나 ‘을/를’이 든 번역 {r.clean_waiting}칸은 검수 엑셀이 열려 있어 고치지 않았습니다. "
                         "엑셀을 닫고 다시 번역하면 고칩니다 (AI에 다시 묻지 않습니다)")
     if r.state == "done":
         if not partial or info.status == "translated":
             workspace.set_status(info, "translated")
-    if (r.translated or r.from_glossary or r.cleaned) and (info.game_dir / "번역_검수.xlsx").exists():
+    if not (r.translated or r.from_glossary or r.cleaned or was_pending):
+        pending.unlink(missing_ok=True)  # 바뀐 번역이 없다
+    elif xlsx.exists():
         # 검수 엑셀이 이미 있으면 새 번역으로 다시 만든다 (한글 넣기는 엑셀을 먼저 쓰므로, 옛 번역이 남지 않게).
         # 중간에 멈췄거나 일부 칸을 못 했어도 저장한 번역이 있으면 한다 (다음 실행에는 새 번역이 없을 수 있다).
         # 사람이 엑셀에서 고친 번역·메모·글자 크기는 옮겨 담는다.
+        # 다 만들면 export_project_excel이 표시를 지운다.
         try:
             export_project_excel(info.dir, force=True)
         except OSError as e:
-            r.excel_note = f"검수 엑셀을 새 번역으로 다시 만들지 못했습니다 (엑셀에서 열려 있나요?): {e}"
+            r.excel_note = "\n".join(x for x in (r.excel_note, (
+                "검수 엑셀을 새 번역으로 다시 만들지 못했습니다. 엑셀을 닫고 다시 번역하면 만듭니다 "
+                f"(AI에 다시 묻지 않습니다): {e}")) if x)
     return r
 
 
@@ -141,6 +156,8 @@ def export_project_excel(project_dir: Path | str, force: bool = False) -> list[P
                 entries.append({"project_name": p_.name, "group": group_of(proj), "project": proj, "pages": pages,
                                 "old_groups": sorted(workspace.group_names(fd.parent.parent) - {group_of(proj)})})
     path = export_game(info.game, entries, out, keep=keep)
+    for p_ in workspace.game_projects(info):
+        _excel_pending(p_.dir).unlink(missing_ok=True)  # 게임의 모든 프로젝트가 이 엑셀에 들어갔다
     _retire_legacy(info, [], per_file=True)
     return [path]
 

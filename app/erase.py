@@ -1110,7 +1110,7 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
         tr.no_text = tr.pic is None and erase_picture.source_has_no_text(src0, has_src)
         if tr.pic is not None:
             tr.lb, tr.core, tr.look = lb_region, lb_region, sub
-    if tr.picture_bg and tr.pic is None and mode == "auto" and not tr.no_text:
+    if tr.picture_bg and tr.pic is None and mode == "auto" and not tr.no_text and not tr.tm.sure:
         alt, unnarrow, tm2 = choice[0] if choice else _stroke_choice(tr)
         if unnarrow:
             tr.lb, tr.core, tr.look, tr.tm = lb_region, lb_region, sub, tm2

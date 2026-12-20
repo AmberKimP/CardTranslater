@@ -204,3 +204,52 @@ def test_misses_solid_glyphs_borderline_asks_whether_color_mask_is_kept():
     busy[0:45, :] = True  # 진짜 그림 배경: 색 픽셀이 줄 밖에 흩어짐
     assert _miss_share(half, SimpleNamespace(core=busy)) is None
     assert not _misses_solid_glyphs(half, SimpleNamespace(core=busy), kept(True)) and asked == []
+
+
+def test_color_rows_that_match_the_source_win_over_a_partial_picture_mask(monkeypatch):
+    """그림 위 굵은 흰 이름표: 그림 방식이 획 조각만 잡고, 색으로 고른 줄이 원문과 꼭 맞으면 색으로 고른 것을 쓴다."""
+    from app import erase_picture as ep
+    from app.erase_text import TextMask
+
+    core = np.zeros((80, 300), bool)
+    for i in range(4):  # 글자 넷 (높이 40px)
+        core[20:60, 40 + 50 * i:80 + 50 * i] = True
+    part = np.zeros_like(core)
+    part[20:26, 40:80] = True
+    pic = ep.PictureText(**{f.name: None for f in ep.PictureText.__dataclass_fields__.values()})
+    pic.core, pic.mask, pic.rows, pic.glyph_px, pic.polarity = part, part, [{"box": (40, 20, 80, 26)}], 6.0, 1
+    monkeypatch.setattr(ep, "picture_text_mask", lambda *a, **k: pic)
+    sub = np.full((80, 300, 3), 200, np.uint8)
+    sub[core] = 250
+
+    def run(source, caught=part, color_kept=lambda: False):
+        pic.core = caught
+        tm = TextMask(core.copy(), core.copy(), True, 15.0, 40.0)
+        got = ep.region_text_mask(sub, (0, 0, 300, 80), None, tm, source, True, color_kept)
+        return got[0] is None, got[1].sure
+
+    assert run("キマイラ") == (True, True)
+    assert run("キマイラキマイラキマ")[1] is False  # 폭이 글자 수와 안 맞음
+    assert run("キマイラ\nノーム")[1] is False  # 줄 수가 다름
+    assert run("[[coin]]キマイラ")[1] is False  # 아이콘이 낀 줄
+    core[58:60, 40:230] = True  # 이름표 테두리가 글자와 함께 잡힘: 쓰면 테두리까지 지워진다
+    assert run("キマイラ")[1] is False
+    core[58:60, 80:90] = core[58:60, 130:140] = core[58:60, 180:190] = False
+    assert run("キマイラ", caught=core) == (False, False)  # 그림 방식이 잘 잡았으면 그대로
+    assert run("キマイラ", color_kept=None)[1] is False  # 사람이 ‘복잡한 그림 배경’을 고름
+
+
+def test_bright_art_is_not_taken_for_dark_letters():
+    """색으로 고른 것이 글자와 명암이 반대이거나 색이 제각각이면 배경 그림이다."""
+    from types import SimpleNamespace
+
+    from app.erase_picture import _color_like_letters
+
+    core = np.zeros((40, 100), bool)
+    core[10:30, 10:60] = True
+    sub = np.full((40, 100, 3), 100, np.uint8)
+    sub[core] = 240
+    tm = SimpleNamespace(core=core, mask=core)
+    assert _color_like_letters(sub, tm, 1) and not _color_like_letters(sub, tm, -1)
+    sub[10:30, 10:30], sub[10:30, 30:45] = (250, 30, 30), (30, 250, 30)
+    assert not _color_like_letters(sub, tm, 1)

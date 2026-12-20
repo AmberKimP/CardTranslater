@@ -26,7 +26,9 @@ import re
 import shutil
 import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -98,6 +100,29 @@ def region_image(page, region) -> np.ndarray:
     rot = int((region.style or {}).get("rotate", 0)) % 360
     pm = page.get_pixmap(matrix=pymupdf.Matrix(CROP_DPI / 72, CROP_DPI / 72).prerotate(rot), clip=rect, alpha=False)
     return np.frombuffer(pm.samples, np.uint8).reshape(pm.height, pm.width, pm.n)[:, :, :3].copy()
+
+
+@lru_cache(maxsize=4)
+def _source_region(pdf: str, _stamp: tuple, page: int, rect, rotate: int) -> tuple[np.ndarray, bytes]:
+    import cv2
+    import pymupdf
+
+    with pymupdf.open(pdf) as doc:
+        img = region_image(doc[page - 1], SimpleNamespace(rect=rect, style={"rotate": rotate}))
+    img.setflags(write=False)  # 함께 쓰는 그림: 실수로 고치지 못하게
+    # 압축하지 않는다: 화면에 바로 쓰고 버리는 그림이라 크기보다 만드는·여는 시간이 중요하다
+    ok, buf = cv2.imencode(".png", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_PNG_COMPRESSION, 0])
+    if not ok:
+        raise OSError("영역 그림을 만들지 못함")
+    return img, buf.tobytes()
+
+
+def source_region(pdf: Path, page: int, region) -> tuple[np.ndarray, bytes]:
+    """원본 PDF 한 쪽(1부터)의 영역 그림 (region_image, 읽기 전용)과 그 PNG. 최근 본 영역 몇 개는 다시 그리지 않는다:
+    카드 보기는 같은 영역에서 아이콘을 고르고 저장할 때마다 이 그림을 쓴다."""
+    st = Path(pdf).stat()
+    return _source_region(str(pdf), (st.st_mtime_ns, st.st_size), int(page), region.rect,
+                          int((region.style or {}).get("rotate", 0)) % 360)
 
 
 def region_box_to_pt(page_rect, region, box) -> list[float] | None:

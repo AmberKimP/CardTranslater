@@ -808,8 +808,6 @@ def icon_review(project_dir: Path | str) -> dict | None:
 def icon_place(project_dir: Path | str, occ_id: str) -> dict:
     """카드 보기에서 아이콘 자리를 잡는 화면용: {"png": 영역 그림 PNG, "size": (w, h), "box": 지금 자리 | None,
     "guess": 예상 자리 | None, "marks": [{"box", "name" | "group", "occ"}]} (좌표는 그 그림의 px)."""
-    import cv2
-
     from app import icons, workspace
 
     info = workspace.load_project_info(project_dir)
@@ -819,10 +817,7 @@ def icon_place(project_dir: Path | str, occ_id: str) -> dict:
     # (같은 줄에 붙은 자리만: 위아래 줄의 아이콘에 포함하자고 제안하지 않는다)
     p["run_host"] = icons.run_partners(info, work, occ_id)["boxed_line"][:1] if not p["box"] else []
     img = p.pop("image")
-    ok, buf = cv2.imencode(".png", cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
-    if not ok:
-        raise OSError("영역 그림을 만들지 못함")
-    return {**p, "png": buf.tobytes(), "size": (img.shape[1], img.shape[0])}
+    return {**p, "size": (img.shape[1], img.shape[0])}
 
 
 CARD_OVERVIEW_DPI = 60
@@ -866,20 +861,11 @@ VERTICAL_COVER_MIN = 0.8  # 위아래 줄의 찾은 자리는 잡은 상자가 �
 
 def region_icon_image(file_dir: Path | str, page: int, region: str) -> bytes:
     """아이콘 자리를 잡는 영역 그림 PNG (icon_place의 png와 같은 좌표: 그 위에서 감싼 상자를 add_icon_box_region에 넘긴다)."""
-    import cv2
-    import pymupdf
-
     from app import icons
 
-    fd = Path(file_dir)
-    proj = load_project(fd)
+    proj = load_project(Path(file_dir))
     reg = next(r for r in proj.template.regions_for(int(page)) if r.name == region)
-    with pymupdf.open(proj.source_pdf) as doc:
-        img = icons.region_image(doc[int(page) - 1], reg)
-    ok, buf = cv2.imencode(".png", cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
-    if not ok:
-        raise OSError("영역 그림을 만들지 못함")
-    return buf.tobytes()
+    return icons.source_region(proj.source_pdf, int(page), reg)[1]
 
 
 @_locked

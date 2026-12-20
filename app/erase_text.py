@@ -176,6 +176,7 @@ class TextMask:
     glyph_px: float = 0.0  # 글자 크기 추정 (px)
     notes: list[str] = field(default_factory=list)
     dividers: list[tuple[int, int, int, int]] = field(default_factory=list)  # 남긴 가로 구분선 (x0,y0,x1,y1)
+    sure: bool = False  # 찾은 줄이 원문과 꼭 맞음: 배경이 그림이어도 다른 방식으로 바꾸지 않는다 (erase_picture)
 
 
 class _Piece(NamedTuple):

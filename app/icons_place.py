@@ -27,18 +27,21 @@ def next_occ_id(res: "ScanResult", work: Path | None = None) -> str:
     return f"o{max(nums, default=0) + 1:03d}"
 
 
-def _occ_region(info, o: Occurrence) -> tuple[Path, np.ndarray, str]:
-    """그 자리의 (파일 폴더, 영역 이미지, 지금 원문)."""
-    import pymupdf
-
-    from app.extract import load_extracted
+def _occ_picture(info, o: Occurrence) -> tuple[np.ndarray, bytes]:
+    """그 자리가 있는 영역의 (그림, PNG). 그림은 여럿이 함께 쓰므로 읽기만 한다 (icons.source_region)."""
     from app.project import load_project
 
     fd = _ic.occ_dir(info, o.file)
-    proj = load_project(fd)
-    reg = next(r for r in proj.template.regions_for(o.page) if r.name == o.region)
-    with pymupdf.open(next((fd / "source").glob("*.pdf"))) as doc:
-        img = _ic.region_image(doc[o.page - 1], reg)
+    reg = next(r for r in load_project(fd).template.regions_for(o.page) if r.name == o.region)
+    return _ic.source_region(next((fd / "source").glob("*.pdf")), o.page, reg)
+
+
+def _occ_region(info, o: Occurrence) -> tuple[Path, np.ndarray, str]:
+    """그 자리의 (파일 폴더, 영역 이미지, 지금 원문)."""
+    from app.extract import load_extracted
+
+    fd = _ic.occ_dir(info, o.file)
+    img = _occ_picture(info, o)[0].copy()
     src = (load_extracted(fd).get(o.page, {}).get(o.region) or {}).get("source")
     return fd, img, src if isinstance(src, str) else ""
 
@@ -60,7 +63,7 @@ def cell_occurrences(res: "ScanResult", o: "Occurrence", text: str) -> dict[int,
 
 
 def place_info(info, work: Path, occ_id: str) -> dict:
-    """카드 보기에서 자리를 잡는 데 필요한 것: {"image": RGB, "box": 지금 자리 | None, "guess": 예상 자리 | None,
+    """카드 보기에서 자리를 잡는 데 필요한 것: {"image": RGB, "png": 그 그림의 PNG, "box": 지금 자리 | None, "guess": 예상 자리 | None,
     "marks": [{"box", "name" | "group", "occ"}], "items": 목록 줄} (같은 칸의 다른 아이콘 = 이미 찾은 것). 좌표는 image px.
     이름이 있는 아이콘의 자리(named)도 자리 id가 있어 목록에서 고르고 고칠 수 있다 (표시에는 "named": 이름)."""
     res = _ic.load_scan(work)
@@ -68,7 +71,7 @@ def place_info(info, work: Path, occ_id: str) -> dict:
     _fd, img, text = _occ_region(info, o)
     toks = list(_ic.TOKEN_RE.finditer(text))
     by_ti = cell_occurrences(res, o, text)
-    out = {"image": img, "box": None, "guess": None, "marks": [], "items": []}
+    out = {"image": img, "png": _occ_picture(info, o)[1], "box": None, "guess": None, "marks": [], "items": []}
     for ti, t in enumerate(toks):
         x = by_ti.get(ti)
         if t.group(1) != "?" and x is None:  # 자리가 없는 확정 아이콘 (예전 찾기 결과): 이름만 보여 준다

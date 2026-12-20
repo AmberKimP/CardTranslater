@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app import glossary, service, workspace
 from app.extract_cc import ClaudeCodeClient
-from app.translate import check, load_cache, terms_in
+from app.translate import check, load_cache, save_cache, terms_in
 from tests.test_extract import FakeRunner
 from tests.test_glossary import _assess_reply, _pdf_and_regions
 
@@ -188,7 +188,7 @@ def test_leftover_japanese_is_flagged_and_retranslated_once(tmp_path):
     cache = load_cache(info.dir)
     cache["一挙手一投足が引き金"].update(ko="一挙手이 방아쇠", status=[])
     cache["一挙手一投足が引き金"].pop("retried_leftover", None)
-    from app.translate import save_cache
+
     save_cache(info.dir, cache)
     run2 = FakeRunner([_reply(["일거수일투족이 방아쇠"])])
     r2 = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run2))
@@ -243,7 +243,6 @@ def test_saved_translation_loses_added_brackets_without_asking_again(tmp_path, m
     from openpyxl import load_workbook
 
     from app import card_edits
-    from app.translate import save_cache
 
     info, fd = _project(tmp_path, ["金貨を得る", "金貨を失う"], terms=JOSA_GL)
     save_cache(info.dir, {s: {"ko": ko, "status": [], "by": "local:x", "terms_used": {"金貨": "금화"}}
@@ -268,6 +267,60 @@ def test_saved_translation_loses_added_brackets_without_asking_again(tmp_path, m
     ws = load_workbook(x)["카드"]
     col = [c.value for c in ws[1]].index("번역") + 1
     assert [ws.cell(i, col).value for i in (2, 3)] == ["금화를 챙긴다", "금화를 잃는다"]
+
+
+def test_doubled_particles_are_resolved_in_new_and_saved_translations(tmp_path):
+    """‘을/를’: 새 번역도 저장된 번역도 하나로 고른다. 앞 아이콘의 뜻을 모르면 ‘조사 확인’으로 남긴다."""
+    from app.translate import _judge_new, ko_term_used, save_cache
+
+    card, coin = "[[card]]を得る", "[[coin]]を得る"
+    terms = [*JOSA_GL, {"source": "を得る", "ko": "을/를 얻는다", "variants": [], "category": "동작"}]
+    info, _fd = _project(tmp_path, [card, coin], terms=terms)
+    _icon_dictionary(info, card="カード２枚", coin="")
+    save_cache(info.dir, {s: {"ko": s.replace("を得る", "을/를 얻는다"), "status": [], "by": "local:x",
+                              "terms_used": {"を得る": "을/를 얻는다"}} for s in (card, coin)})
+    run = FakeRunner([])
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    assert r.state == "done" and run.calls == []
+    cache = load_cache(info.dir)
+    assert [cache[s]["ko"] for s in (card, coin)] == ["[[card]]을 얻는다", "[[coin]]을/를 얻는다"]
+    assert cache[card]["status"] == ["조사 보정"]
+    assert cache[card]["josa_fixed"] == ["[[card]]을/를 → [[card]]을"]
+    assert cache[coin]["status"] == ["조사 확인"] and r.josa_wrong == [coin]
+    assert r.josa_fixed == list(r.cleaned) == [card]
+    _icon_dictionary(info, card="カード２枚", coin="코인")  # 아이콘 뜻을 적으면 다음 번역 때 고른다
+    service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    assert run.calls == [] and load_cache(info.dir)[coin]["ko"] == "[[coin]]을 얻는다"
+    assert not ko_term_used("을/를 얻는다", "금화를 잃는다")
+    new = _judge_new("金貨を得る", "금화을/를 얻는다", terms, {})  # ‘용어 불일치’로 다시 묻지 않는다
+    assert (new["ko"], new["status"]) == ("금화를 얻는다", ["조사 보정"])
+
+
+def test_workbook_that_was_open_is_rebuilt_on_the_next_run(tmp_path, monkeypatch):
+    """번역 도중 엑셀이 열려 다시 만들지 못했으면, 다음 실행은 새 번역이 없어도 엑셀을 다시 만든다."""
+    from openpyxl import load_workbook
+
+    from app.service import _translate_erase as te
+
+    info, _fd = _project(tmp_path, ["金貨を得る"], terms=JOSA_GL)
+    [x] = service.export_project_excel(info.dir)
+    run = FakeRunner([_reply(["금화를 얻는다"])])
+
+    def locked(*_a, **_k):
+        raise PermissionError("열려 있음")
+
+    with monkeypatch.context() as m:
+        m.setattr("app.excel_io.export_game", locked)
+        r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+        assert r.translated == 1 and "다시 만들지 못했습니다" in r.excel_note and te._excel_pending(info.dir).exists()
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    assert r.translated == 0 and len(run.calls) == 1 and not r.excel_note
+    ws = load_workbook(x)["카드"]
+    assert ws.cell(2, [c.value for c in ws[1]].index("번역") + 1).value == "금화를 얻는다"
+    assert not te._excel_pending(info.dir).exists()
+    before = x.stat().st_mtime_ns
+    service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    assert x.stat().st_mtime_ns == before  # 할 일이 없으면 다시 만들지 않는다
 
 
 def test_edit_of_a_tag_cell_follows_the_cleaned_labels(tmp_path, monkeypatch):
@@ -404,7 +457,6 @@ def test_wrong_particle_is_fixed_without_asking_again_and_stays_marked(tmp_path)
 def test_old_cache_particles_are_flagged_not_fixed(tmp_path):
     from openpyxl import load_workbook
 
-    from app.translate import save_cache
 
     info, _fd = _project(tmp_path, ["金貨を得る"], terms=JOSA_GL)
     save_cache(info.dir, {"金貨を得る": {"ko": "금화을 얻는다", "status": [], "by": "m", "terms_used": {"金貨": "금화"}}})
@@ -444,3 +496,45 @@ def test_translated_counts_only_cells_answered_this_run(tmp_path):
     run2 = FakeRunner([_reply_ids([])])  # 다시 번역: 모델이 그 칸을 빠뜨림
     r2 = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run2))
     assert r2.translated == 0
+
+
+def test_cancel_after_cleaning_keeps_the_hand_edit_and_the_rebuild_mark(tmp_path):
+    """저장된 ‘을/를’을 고친 뒤 AI에 묻다가 취소해도, 결과 보기에서 고친 번역이 이어지고 검수 엑셀은 다음에 다시 만든다."""
+    import pytest
+
+    from app import card_edits
+    from app.progress import Cancelled
+    from app.service import _translate_erase as te
+
+    info, fd = _project(tmp_path, ["金貨を得る", "体力を失う"], terms=JOSA_GL)
+    cache = load_cache(info.dir)
+    cache["金貨を得る"] = {"ko": "금화을/를 얻는다", "status": [], "terms_used": {"金貨": "금화"}, "by": "x"}
+    save_cache(info.dir, cache)
+    region = json.loads(next((fd / "extract").rglob("page-001.json")).read_text(encoding="utf-8"))["regions"]
+    name = next(k for k, v in region.items() if v.get("source") == "金貨を得る")
+    card_edits.set_text(fd, 1, name, "금화를 챙긴다", "금화을/를 얻는다")
+    service.export_project_excel(info.dir)
+
+    def cancelled(*_a, **_k):
+        raise Cancelled()
+
+    with pytest.raises(Cancelled):
+        service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=cancelled))
+    assert load_cache(info.dir)["金貨を得る"]["ko"] == "금화를 얻는다"
+    assert card_edits.edit_for(card_edits.load(fd), 1, name, "금화를 얻는다")["ko"] == "금화를 챙긴다"
+    assert te._excel_pending(info.dir).exists()
+
+
+def test_whole_cell_term_with_a_doubled_particle_gets_one(tmp_path):
+    terms = [{"source": "金貨を得る", "ko": "금화을/를 얻는다", "variants": []}]
+    info, _fd = _project(tmp_path, ["金貨を得る"], terms=terms)
+    service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=FakeRunner([])))
+    assert load_cache(info.dir)["金貨を得る"]["ko"] == "금화를 얻는다"
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=FakeRunner([])))
+    assert r.from_glossary == 0 and r.cached == 1
+    # 예전 버전이 저장해 둔 것도 다시 번역을 누르면 고쳐진다
+    cache = load_cache(info.dir)
+    cache["金貨を得る"]["ko"] = "금화을/를 얻는다"
+    save_cache(info.dir, cache)
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=FakeRunner([])))
+    assert load_cache(info.dir)["金貨を得る"]["ko"] == "금화를 얻는다" and "金貨を得る" in r.cleaned

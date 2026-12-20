@@ -969,65 +969,79 @@ class SourceCheckDialog(QDialog):
 
     # ================================================================ 아이콘 종류 탭
     def _set_kinds(self, kinds: list[dict]):
-        same = [k["groups"] for k in kinds] == [k["groups"] for k in self._kinds] and \
-            len(self.kind_widgets) == len(kinds)
+        """표를 데이터에 맞춘다. 줄의 칸(입력칸·단추)은 다시 쓴다: 아이콘을 저장할 때마다 모두 새로 만들면 종류가 많을 때
+        화면이 멈춘다. 다른 종류가 된 줄은 그림과 값을 모두 바꾸고, 같은 종류인 줄은 치고 있는 칸을 건드리지 않는다."""
+        old = [k["groups"] for k in self._kinds[:len(self.kind_widgets)]]
+        typing = None  # 치고 있는 칸의 종류가 다른 줄로 옮겨 가면 커서와 치던 글도 그 줄로 (다른 아이콘의 이름이 되지 않게)
+        for i, groups in enumerate(old):
+            for key in ("name", "scale"):
+                w = self.kind_widgets[i][key]
+                if w.hasFocus() and (i >= len(kinds) or kinds[i]["groups"] != groups):
+                    typing = (groups, key, (w if key == "name" else w.lineEdit()).text())
+                    w.blockSignals(True)  # 초점을 잃으며 editingFinished로 저장하지 않게
+                    w.clearFocus()
+                    w.blockSignals(False)
         self._kinds = kinds
         self.tabs.setTabText(1, f"아이콘 종류 ({len(kinds)})")
-        if same:
-            for i, k in enumerate(kinds):
-                self._sync_kind(i)
-            return
-        self._build_kinds()
+        del self.kind_widgets[len(kinds):]
+        self.kind_table.setRowCount(len(kinds))
+        for i, k in enumerate(kinds):
+            if i >= len(self.kind_widgets):
+                self._add_kind_row(i)
+            moved = i >= len(old) or old[i] != k["groups"]
+            if moved:
+                self._show_kind_image(i)
+            self._sync_kind(i, force=moved)
+        if typing:
+            row = next((i for i, k in enumerate(kinds) if k["groups"] == typing[0]), None)
+            if row is not None and self.kind_widgets[row][typing[1]].isEnabled():
+                w = self.kind_widgets[row][typing[1]]
+                w.setFocus()
+                (w if typing[1] == "name" else w.lineEdit()).setText(typing[2])
 
-    def _build_kinds(self):
+    def _show_kind_image(self, i: int):
+        img, pm = self.kind_widgets[i]["img"], self._kind_pixmap(self._kinds[i])
+        img.setData(Qt.ItemDataRole.DecorationRole, pm)
+        img.setText("" if pm is not None else "그림 없음")
+
+    def _add_kind_row(self, i: int):
+        """i번째 줄의 빈 칸들을 만든다 (값은 _sync_kind가 채운다). 칸의 동작은 그때의 self._kinds[i]를 본다."""
         t = self.kind_table
-        t.setRowCount(0)
-        t.setRowCount(len(self._kinds))
-        self.kind_widgets = []
-        for i, k in enumerate(self._kinds):
-            img = QTableWidgetItem()
-            img.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            pm = self._kind_pixmap(k)
-            if pm is not None:
-                img.setData(Qt.ItemDataRole.DecorationRole, pm)
-            else:
-                img.setText("그림 없음")
-            t.setItem(i, 0, img)
-            name = QLineEdit()
-            name.setPlaceholderText("영문·숫자·_")
-            name.setCompleter(self._completer)
-            scale = NoWheelSpinBox()
-            scale.setRange(0.3, 4.0)
-            scale.setSingleStep(0.05)
-            scale.setToolTip("한글 글자 높이 대비 아이콘 높이")
-            not_icon = QCheckBox()
-            not_icon.setObjectName("dict.not_icon")  # 클릭 기록 이름 (ui_log)
-            uses = QWidget()
-            ul = QHBoxLayout(uses)
-            ul.setContentsMargins(8, 0, 4, 0)
-            ul_label = QLabel()
-            show = QPushButton("곳 보기")
-            show.setObjectName("dict.show_places")  # 클릭 기록 이름 (ui_log)
-            show.setStyleSheet("QPushButton { padding: 2px 10px; min-height: 18px; }")
-            show.clicked.connect(lambda _c=False, g=tuple(k["groups"]), nm=k: self.show_groups(set(g), nm))
-            ul.addWidget(ul_label)
-            ul.addStretch(1)
-            ul.addWidget(show)
-            state = QTableWidgetItem()
-            state.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            t.setCellWidget(i, 1, name)
-            t.setCellWidget(i, 2, scale)
-            t.setCellWidget(i, 3, uses)
-            t.setItem(i, 4, state)
-            t.setCellWidget(i, 5, not_icon)
-            t.setRowHeight(i, 56)
-            w = {"name": name, "scale": scale, "not_icon": not_icon, "uses": ul_label, "state": state,
-                 "img": img}
-            self.kind_widgets.append(w)
-            self._sync_kind(i)
-            name.editingFinished.connect(lambda r=i: self._edited(r, "name"))
-            scale.editingFinished.connect(lambda r=i: self._edited(r, "scale"))
-            not_icon.toggled.connect(lambda _v, r=i: self._edited(r, "not_icon"))
+        img = QTableWidgetItem()
+        img.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        t.setItem(i, 0, img)
+        name = QLineEdit()
+        name.setCompleter(self._completer)
+        scale = NoWheelSpinBox()
+        scale.setRange(0.3, 4.0)
+        scale.setSingleStep(0.05)
+        scale.setToolTip("한글 글자 높이 대비 아이콘 높이")
+        not_icon = QCheckBox()
+        not_icon.setObjectName("dict.not_icon")  # 클릭 기록 이름 (ui_log)
+        uses = QWidget()
+        ul = QHBoxLayout(uses)
+        ul.setContentsMargins(8, 0, 4, 0)
+        ul_label = QLabel()
+        show = QPushButton("곳 보기")
+        show.setObjectName("dict.show_places")  # 클릭 기록 이름 (ui_log)
+        show.setStyleSheet("QPushButton { padding: 2px 10px; min-height: 18px; }")
+        show.clicked.connect(lambda _c=False: self.show_groups(set(self._kinds[i]["groups"]), self._kinds[i]))
+        ul.addWidget(ul_label)
+        ul.addStretch(1)
+        ul.addWidget(show)
+        state = QTableWidgetItem()
+        state.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        t.setCellWidget(i, 1, name)
+        t.setCellWidget(i, 2, scale)
+        t.setCellWidget(i, 3, uses)
+        t.setItem(i, 4, state)
+        t.setCellWidget(i, 5, not_icon)
+        t.setRowHeight(i, 56)
+        self.kind_widgets.append({"name": name, "scale": scale, "not_icon": not_icon, "uses": ul_label,
+                                  "state": state, "img": img})
+        name.editingFinished.connect(lambda: self._edited(i, "name"))
+        scale.editingFinished.connect(lambda: self._edited(i, "scale"))
+        not_icon.toggled.connect(lambda _v: self._edited(i, "not_icon"))
 
     def _kind_pixmap(self, k: dict) -> QPixmap | None:
         path = k.get("image")
@@ -1040,21 +1054,21 @@ class SourceCheckDialog(QDialog):
                 56, 40, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         return self._pm_cache[key]
 
-    def _sync_kind(self, i: int):
-        """한 줄의 칸들을 데이터에 맞춘다 (치고 있는 칸은 건드리지 않는다)."""
+    def _sync_kind(self, i: int, force: bool = False):
+        """한 줄의 칸들을 데이터에 맞춘다 (치고 있는 칸은 건드리지 않는다. force: 다른 종류가 된 줄이라 모두 바꾼다)."""
         k, w = self._kinds[i], self.kind_widgets[i]
         ed = w["name"]
-        if not ed.hasFocus() and ed.text() != k["name"]:
+        if (force or not ed.hasFocus()) and ed.text() != k["name"]:
             ed.blockSignals(True)
             ed.setText(k["name"])
             ed.blockSignals(False)
-        ed.setProperty("last", ed.text())
+        ed.setProperty("last", k["name"])  # 치던 글이 아니라 데이터의 값: 치는 중에 다시 그려져도 Enter가 저장된다
         sc = w["scale"]
-        if not sc.hasFocus():
+        if force or not sc.hasFocus():
             sc.blockSignals(True)
             sc.setValue(float(k["scale"] or 1.1))
             sc.blockSignals(False)
-        w["scale"].setProperty("last", sc.value())
+        sc.setProperty("last", round(float(k["scale"] or 1.1), sc.decimals()))
         ni = w["not_icon"]
         ni.blockSignals(True)
         ni.setChecked(bool(k["not_icon"]))
@@ -1069,6 +1083,7 @@ class SourceCheckDialog(QDialog):
             w["name"].setPlaceholderText("여러 이름 (적으면 하나로 합침)")
             w["name"].setToolTip("지금 이름: " + ", ".join(names))
         else:
+            w["name"].setPlaceholderText("영문·숫자·_")
             w["name"].setToolTip("")
         w["uses"].setText(f"{k['uses']}곳")
         text = "여러 이름" if multi and not off else KIND_STATE.get(k["state"], k["state"])
