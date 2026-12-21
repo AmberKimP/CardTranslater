@@ -1384,3 +1384,27 @@ def test_dictionary_shapes_are_measured_again_only_when_the_picture_changes(qapp
     pic[5:35, 18:22, :3] = 0  # 그림을 바꾸면 다시 셈한다
     icons.save_png(pic, png)
     assert icons._known_shapes(info)["dot"][0] is not first[0] and len(calls) == 2
+
+
+@pytest.mark.parametrize("size", [(1400, 880), (1024, 720)])
+def test_dragging_a_box_keeps_picture_size_and_zoom(qapp, tmp_path, size):
+    """2B-I01: 끌어 새 자리를 잡으면 긴 알림(‘새 자리를 잡았습니다…’)이 뜬다. 알림이 줄을 바꿔 머리 줄이 높아지면
+    그림 칸이 줄어 그림 배율이 바뀌었다: 알림은 한 줄(끝은 ‘…’, 전체는 풍선 도움말)."""
+    info, fd, files, v = _viewer(qapp, tmp_path, name=f"dragzoom{size[0]}")
+    v.resize(*size)
+    v.show()
+    QTest.qWaitForWindowExposed(v)
+    QTest.qWait(30)
+    view = v.view
+    before = (view.size(), view._geom())
+    s, ox, oy = before[1]
+    p0, p1 = QPointF(ox + 2 * s, oy + 2 * s).toPoint(), QPointF(ox + 12 * s, oy + 12 * s).toPoint()
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=p0)
+    QTest.mouseMove(view, p1)
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=p1)
+    QTest.qWait(30)
+    assert "새 자리를 잡았습니다" in v.flash_label.text() and "새 자리를 잡았습니다" in v.flash_label.toolTip()
+    assert (view.size(), view._geom()) == before
+    v.flash_label.setText("다른 글")  # flash() 밖에서 바꾸면 옛 알림을 그리지 않는다
+    assert not v.flash_label._plain
+    v.close()

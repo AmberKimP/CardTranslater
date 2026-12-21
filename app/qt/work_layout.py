@@ -12,8 +12,8 @@ from __future__ import annotations
 import html as _html
 from typing import Callable
 
-from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QLabel, QListWidget, QPushButton, QSizePolicy,
                                QVBoxLayout, QWidget)
 
@@ -77,7 +77,10 @@ def fit_list_rows(lst: QListWidget, lo: int = 2, hi: int = 8) -> None:
 
 
 class FlashLabel(QLabel):
-    """잠깐 보이는 알림 글 (8초 뒤 지워짐). 갈 곳이 없을 때 등."""
+    """잠깐 보이는 알림 글 (8초 뒤 지워짐). 갈 곳이 없을 때 등.
+
+    늘 한 줄 높이: 긴 글은 끝을 ‘…’로 줄이고 전체는 풍선 도움말로 본다. 줄을 바꾸면 머리 줄이 높아져 아래 그림 칸이
+    줄고 그림 배율이 바뀌었다 (2B에서 상자를 끌어 고르면 ‘새 자리를 잡았습니다…’ 알림이 2~5줄이 되어 그림이 작아짐)."""
 
     COLORS = {"ok": "#2E8B57", "warn": "#B35C00", "info": "#6E6E73"}
 
@@ -85,16 +88,54 @@ class FlashLabel(QLabel):
         super().__init__(parent)
         self.setTextFormat(Qt.TextFormat.RichText)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.setWordWrap(True)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setWordWrap(False)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._plain, self._color = "", self.COLORS["info"]
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
-        self._timer.timeout.connect(lambda: self.setText(""))
+        self._timer.timeout.connect(self.clear_flash)
 
     def flash(self, text: str, kind: str = "info") -> None:
-        color = self.COLORS.get(kind, self.COLORS["info"])
-        self.setText(f'<span style="color:{color}; font-weight:600">{_html.escape(text)}</span>')
+        self._color = self.COLORS.get(kind, self.COLORS["info"])
+        self._html = f'<span style="color:{self._color}; font-weight:600">{_html.escape(text)}</span>'
+        self.setText(self._html)
+        self._plain = text
+        self.setToolTip(text)
         self._timer.start(8000)
+
+    def clear_flash(self) -> None:
+        self._plain = ""
+        self.setText("")
+        self.setToolTip("")
+
+    def _bold(self):
+        f = self.font()
+        f.setWeight(QFont.Weight.DemiBold)
+        return f
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt 이름
+        """flash() 밖에서 글을 바꾸면 줄인 글(_plain)을 버리고 QLabel이 그대로 그린다 (옛 알림이 남지 않게)."""
+        if text != getattr(self, "_html", None):
+            self._plain = ""
+        super().setText(text)
+
+    def sizeHint(self):  # noqa: N802 - Qt 이름
+        m = self.contentsMargins()  # 여백·테두리를 넣어도 글이 잘리지 않게
+        return QSize(0, QFontMetrics(self._bold()).height() + m.top() + m.bottom() + 2 * self.frameWidth())
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt 이름
+        return self.sizeHint()
+
+    def paintEvent(self, e):  # noqa: N802 - Qt 이름
+        if not self._plain:
+            super().paintEvent(e)
+            return
+        p = QPainter(self)
+        f = self._bold()
+        p.setFont(f)
+        p.setPen(QColor(self._color))
+        r = self.contentsRect()
+        p.drawText(r, int(self.alignment()), QFontMetrics(f).elidedText(self._plain, Qt.TextElideMode.ElideRight, r.width()))
 
 
 class NavBox:

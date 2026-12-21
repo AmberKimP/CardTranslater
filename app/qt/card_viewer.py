@@ -17,7 +17,6 @@ card_commands, 화면 채우기(색·아이콘 줄·읽은 결과 표·지금 �
 
 from __future__ import annotations
 
-import html as _html
 import logging
 from pathlib import Path
 from typing import Callable
@@ -38,7 +37,7 @@ from app.qt.card_nav import nk as _nk
 from app.qt.dialogs import PRIMARY_QSS, ask_choice, fit_to_screen, hint_bar, page_title, show_error, show_problem
 from app.qt.icon_place import IconPlaceView, busy
 from app.qt import source_text, ui_codes
-from app.qt.work_layout import CardMap, adopt as _adopt, make_big_primary, panel as _panel  # noqa: F401 - CardMap: 예전 import 자리
+from app.qt.work_layout import CardMap, FlashLabel, adopt as _adopt, make_big_primary, panel as _panel  # noqa: F401 - CardMap: 예전 import 자리
 from app.qt.step_common import (KEEP_LABEL, REREAD_MODELS, UNKNOWN_ICON, _fail_as, as_text, fill_icon_names,
                                 source_font, state_label)
 from app.qt.card_fill import (  # noqa: F401 - 색·위젯: 예전처럼 여기서도 (시험이 읽는다)
@@ -175,14 +174,7 @@ class CardViewer(CardFillMixin, QDialog):
         self.status_badge = QLabel()
         self.pending_badge = QLabel("확정 전")
         self.pending_badge.setStyleSheet(_badge("확정 전", "#7B2CBF", solid=False))
-        self.flash_label = QLabel()
-        self.flash_label.setTextFormat(Qt.TextFormat.RichText)
-        self.flash_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.flash_label.setWordWrap(True)  # 긴 알림이 가운데 칸(과 창 최소 폭)을 넓히지 않게 줄을 바꾼다
-        self.flash_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.flash_timer = QTimer(self)
-        self.flash_timer.setSingleShot(True)
-        self.flash_timer.timeout.connect(lambda: self.flash_label.setText(""))
+        self.flash_label = FlashLabel()  # 늘 한 줄 (줄을 바꾸면 머리가 높아져 아래 그림 배율이 바뀌었다)
         head = QHBoxLayout()
         head.setSpacing(8)
         head.addWidget(self.region_title)
@@ -1561,7 +1553,5 @@ class CardViewer(CardFillMixin, QDialog):
 
     # ------------------------------------------------------------ 알림
     def _flash(self, text: str, kind: str = "info") -> None:
-        color = {"ok": "#2E8B57", "warn": "#B35C00", "info": "#6E6E73"}.get(kind, "#6E6E73")
-        self.flash_label.setText(f'<span style="color:{color}; font-weight:600">{_html.escape(text)}</span>')
-        self.flash_timer.start(8000)
+        self.flash_label.flash(text, kind)
 
