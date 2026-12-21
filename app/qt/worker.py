@@ -249,3 +249,74 @@ def run_with_dialog(parent: QWidget | None, title: str, job: Job,
     dlg.canceled.connect(job.cancel)
     dlg.show()
     return start(job)
+
+
+def call_waiting(parent: QWidget | None, title: str, fn: Callable, *args, **kwargs):
+    """fn(*args, **kwargs)를 작업 스레드에서 부르고, 끝날 때까지 진행 창(취소 없음)을 띄운 채 기다려 그 값을 돌려준다.
+    fn이 낸 예외는 그대로 다시 낸다. 화면 흐름이 값을 바로 써야 하는 짧은 일(사진 여러 장 재기 등)에서
+    화면이 멈추지 않게 할 때 쓴다. 기다리는 동안 진행 창은 Esc·닫기로 닫히지 않고 다른 창은 눌리지 않는다: 닫혀 버리면 부른 창의 확인·취소를 다시 눌러 같은 일을 두 번 하거나 취소가 확인으로 바뀐다."""
+    from PySide6.QtCore import QEventLoop
+
+    def caught():
+        try:
+            return True, fn(*args, **kwargs)
+        except (ValueError, OSError) as e:  # 부른 쪽이 알리는 예상한 실패
+            return False, e
+        except BaseException as e:  # noqa: BLE001 - 화면 스레드에서 다시 낸다 (예상 못 한 것은 로그에 남긴다)
+            log.error("작업 실패: %s", getattr(fn, "__name__", fn), exc_info=True)
+            return False, e
+
+    loop = QEventLoop(parent)
+    out: list = []
+    dlg = _StayingProgress(title, parent)  # 앱 전체 모달: 기다리는 동안 다른 창은 눌리지 않는다
+
+    def finished(r) -> None:
+        out.append(r)
+        loop.quit()
+
+    caught.__name__ = getattr(fn, "__name__", "call")
+    job = Job(caught, with_progress=False, chime=False)
+    job.signals.done.connect(finished)
+    job.signals.failed.connect(lambda m: finished((False, RuntimeError(m))))
+    dlg.show()
+    try:
+        start(job)
+        if not out:
+            loop.exec()
+    finally:
+        dlg.done_waiting()
+    ok, value = out[0]
+    if not ok:
+        raise value
+    return value
+
+
+class _StayingProgress(QProgressDialog):
+    """call_waiting의 진행 창: 일이 끝날 때까지 Esc·닫기 단추로 닫히지 않는다 (취소 단추 없음)."""
+
+    def __init__(self, title: str, parent: QWidget | None):
+        super().__init__(title, None, 0, 0, parent)
+        self._waiting = True
+        self.setCancelButton(None)
+        self.setMinimumWidth(440)
+        self.setWindowTitle(title)
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setMinimumDuration(0)
+        self.setAutoClose(False)
+        self.setAutoReset(False)
+
+    def reject(self) -> None:  # Esc
+        if not self._waiting:
+            super().reject()
+
+    def closeEvent(self, ev) -> None:  # noqa: N802 - Qt 이름 (창 닫기 단추)
+        if self._waiting:
+            ev.ignore()
+        else:
+            super().closeEvent(ev)
+
+    def done_waiting(self) -> None:
+        self._waiting = False
+        self.reset()
+        self.close()
+        self.deleteLater()

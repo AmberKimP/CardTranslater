@@ -414,3 +414,17 @@ def test_noise_line_does_not_unpair_source_lines(monkeypatch, turned):
     monkeypatch.setattr(tsrc, "same_size_heights", lambda rows: seen.append([r["src"] for r in rows]) or real(rows))
     with_source_sizes(c, s, lay, "\n".join(SRC), pivot)
     assert sorted(seen[0]) == sorted(SRC) and (turned or seen[0] == SRC)
+
+
+def test_noise_lines_chosen_before_measuring_stay_the_same_after():
+    """다시 재 줄 높이가 바뀌어도 넣을 때 거르는 잡음 줄은 재기 전에 고른 것과 같다 (원문 줄과 맞춘 차례가 어긋나지 않게)."""
+    from app.typeset_source import good_line_indices
+
+    s, c, lay = _pages(SRC)
+    before = good_line_indices(lay["lines"])
+    sized = with_source_sizes(c, s, lay, "\n".join(SRC))
+    assert sized.get("source_sized") and good_line_indices(sized["lines"]) == before
+    low = [dict(ln) for ln in sized["lines"]]
+    low[0]["glyph_h_pt"] = 0.1  # 다시 잰 높이가 무엇이든 재기 전에 고른 대로
+    assert good_line_indices(low) == before
+    assert good_line_indices([{k: v for k, v in ln.items() if k != "noise"} for ln in low]) != before

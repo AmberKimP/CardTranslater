@@ -283,6 +283,10 @@ def test_label_frame_of_another_colour_is_left_out(monkeypatch):
     art = np.zeros_like(core)
     art[72:92, 120:290] = True  # 한쪽에만 있는 넓은 그림: 글자를 감싸지 않는다
     assert run("キマイラ", painted(art, (90, 190, 100)), letters | art) is None
+    closed = frame.copy()
+    closed[10:20, 10:290] = True  # 네 변이 다 이어진 테두리: 가운데가 글자 상자 안이어도 테두리다
+    shut = run("キマイラ", painted(closed, (90, 190, 100)), letters | closed)
+    assert shut is not None and (shut.core == letters).all() and not (shut.mask & closed).any()
     pic.core = frame  # 그림 방식이 찾은 획이 테두리 쪽이면 글자가 어느 쪽인지 알 수 없다
     assert run("キマイラ") is None
 

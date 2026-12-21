@@ -160,7 +160,10 @@ NOISE_SHARE = 0.3  # 가장 큰 줄 글자 높이의 이 몫보다 낮은 줄도
 
 
 def good_line_indices(lines: list[dict]) -> list[int]:
-    """잡음 줄을 뺀 줄 번호 (넣을 때 원문 줄과 맞추는 줄들)."""
+    """잡음 줄을 뺀 줄 번호 (넣을 때 원문 줄과 맞추는 줄들). 다시 잰 칸(with_source_sizes)은 재기 전에 고른 대로
+    ("noise" 표시): 줄 높이가 바뀌어 가장 큰 줄의 몫으로 거르는 결과가 달라지면 원문 줄과 맞춘 차례가 어긋난다."""
+    if lines and all("noise" in ln for ln in lines):
+        return [i for i, ln in enumerate(lines) if not ln["noise"]]
     good = [i for i, ln in enumerate(lines) if ln["glyph_h_pt"] >= NOISE_PT]
     gmax = max((lines[i]["glyph_h_pt"] for i in good), default=0)
     return [i for i in good if lines[i]["glyph_h_pt"] >= NOISE_SHARE * gmax]
@@ -209,6 +212,8 @@ def with_source_sizes(page: pymupdf.Page, src_page: pymupdf.Page | None, layout:
         lines[i] = {**ln, "glyph_h_pt": round(h, 3), "cy_pt": round(2 * pivot[1] - cy if pivot else cy, 3)}
         if ln.get("weight"):
             lines[i]["weight"] = round(float(ln["weight"]) * old / h, 4)
+    kept = set(good)
+    lines = [{**ln, "noise": i not in kept} for i, ln in enumerate(lines)]  # 넣을 때도 재기 전에 고른 잡음 줄을 뺀다
     return {**layout, "lines": lines, "icons": _rescaled_icons(icons, lines), "source_sized": True}
 
 

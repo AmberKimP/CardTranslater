@@ -1141,7 +1141,8 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
     if layout.get("source_sized") and not has_keep:
         marks, at = set(), 0
         for sec, kos in zip(secs, parts):  # 번역 줄 수가 원문과 다른 묶음은 줄 자리가 없어 _flow_down이 다루지 않는다
-            marks |= {id(ln) for j, ln in enumerate(sec["lines"]) if at + j in flow_starts}
+            if len(kos) == len(sec["lines"]):  # (다른 묶음은 원문 j번째 줄이 번역 at+j번째 줄이 아니다)
+                marks |= {id(ln) for j, ln in enumerate(sec["lines"]) if at + j in flow_starts}
             at += len(kos)
         seg_note += _flow_down(ctx, secs, slots, order, marks, layout.get("others_pt") or [])
     _center_left_block(ctx, slots, paras, has_keep)

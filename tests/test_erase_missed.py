@@ -122,6 +122,25 @@ def test_title_over_art_with_no_letters_found_is_erased():
     assert not tr.tm.core.any()
 
 
+def test_title_region_misplaced_over_art_does_not_erase_the_art():
+    """영역이 그림 위에 잘못 놓여 글자를 못 찾았을 때, 폭이 맞는 여러 색 그림 조각을 제목으로 보고 지우지 않는다."""
+    from app import erase
+    from app.erase_text import TextMask
+
+    img, outline = np.full((90, 400, 3), PLATE, np.uint8), np.zeros((90, 400), np.uint8)
+    colours = [(225, 222, 205), (40, 160, 220), (220, 60, 40), (90, 210, 80)]
+    for x, c in zip((100, 122, 144, 166), colours):
+        one = np.zeros((90, 400), np.uint8)
+        cv2.rectangle(one, (x, 34), (x + 15, 54), 1, 2)
+        img[one.astype(bool)] = c
+        outline |= one
+    empty = TextMask(np.zeros((90, 400), bool), np.zeros((90, 400), bool), False, 3.0)
+    box = (20, 20, 380, 66)
+    tr = NS(mode="auto", picture_tried=False, tm=empty, sub=img, lb_region=box, prot=~ALL, lb=box, core=box, look=img)
+    erase._rescue_title(tr, "가나다")
+    assert not tr.tm.core.any() and not tr.tm.mask.any()
+
+
 def test_title_that_was_not_found_is_a_problem():
     reg = {"name": "제목", "text_layout": {"lines": []}, "erase": {"text_mask": {"few_text": True}}}
     assert cc.issues(reg, {"drawn": True, "lines": []}) == [cc.STATUS_NOT_ERASED]
@@ -280,6 +299,16 @@ def test_flat_rules_beside_a_title_measured_too_narrow_are_kept():
         tm = _tm(parts[:6])
         em.recover(img, tm, src, ALL, REGION)
         assert [bool(tm.mask[p].any()) for p in parts[6:]] == [erased, erased]
+
+
+@pytest.mark.parametrize("flipped", [False, True])
+def test_flat_end_of_a_title_turned_upside_down_is_on_the_other_side(flipped):
+    # 원문 첫 글자만 ‘ー’: 바로 선 칸이면 왼쪽 조각이, 180도 돌린 칸(그림은 돌리기 전)이면 오른쪽 조각이 그 글자다
+    rules = [(60, 44, 80, 47), (190, 44, 210, 47)]
+    img, parts = _title(rules)
+    tm = _tm(parts[:6])
+    em.recover(img, tm, "ー나다라", ALL, REGION, flipped)
+    assert [bool(tm.mask[p].any()) for p in parts[6:]] == ([False, True] if flipped else [True, False])
 
 
 def test_flat_stroke_of_a_missed_letter_is_still_recovered():

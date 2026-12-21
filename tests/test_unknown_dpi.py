@@ -168,6 +168,65 @@ def test_card_size_dialog_calculates_refuses_and_allows_unknown(qapp, tmp_path):
     assert other.result() == other.DialogCode.Accepted and other.dpis == {}
 
 
+def test_card_size_is_worked_out_off_the_ui_thread(qapp, tmp_path, monkeypatch):
+    """사진이 많으면 오래 걸린다: 해상도 구하기는 작업 스레드에서, 맞지 않는 크기의 오류는 창에 보인다."""
+    import threading
+
+    from app.qt.card_size_dialog import CardSizeDialog
+
+    src = str(_sheet(tmp_path / "s.png"))
+    seen = []
+    real = service.card_size_dpis
+
+    def spy(*a, **k):
+        seen.append(threading.current_thread() is threading.main_thread())
+        return real(*a, **k)
+
+    monkeypatch.setattr(service, "card_size_dpis", spy)
+    dlg = CardSizeDialog([src], 2, 1)
+    dlg.w_mm.setValue(MM[0])
+    dlg.h_mm.setValue(MM[1])
+    dlg.ok.click()
+    assert seen == [False] and dlg.result() == dlg.DialogCode.Accepted
+
+    def bad(*a, **k):
+        raise ValueError("크기가 맞지 않음")
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    from app.qt import worker
+
+    tries = []
+
+    def slow(*a, **k):  # 기다리는 동안 Esc·닫기를 눌러도 진행 창이 닫히지 않는다
+        import time
+
+        time.sleep(0.4)
+        return real(*a, **k)
+
+    def poke():
+        w = next(w for w in QApplication.topLevelWidgets() if isinstance(w, worker._StayingProgress) and w.isVisible())
+        w.reject()
+        w.close()
+        tries.append(w.isVisible())
+
+    monkeypatch.setattr(service, "card_size_dpis", slow)
+    dlg = CardSizeDialog([src], 2, 1)
+    dlg.w_mm.setValue(MM[0])
+    dlg.h_mm.setValue(MM[1])
+    QTimer.singleShot(100, poke)
+    dlg.ok.click()
+    assert tries == [True] and dlg.result() == dlg.DialogCode.Accepted
+
+    monkeypatch.setattr(service, "card_size_dpis", bad)
+    dlg = CardSizeDialog([src], 2, 1)
+    dlg.w_mm.setValue(MM[0])
+    dlg.h_mm.setValue(MM[1])
+    dlg.ok.click()
+    assert dlg.result() != dlg.DialogCode.Accepted and dlg.result_text.text() == "크기가 맞지 않음"
+
+
 def test_add_files_asks_size_once_and_cancel_adds_nothing(qapp, tmp_path, monkeypatch):
     from app.qt import card_size_dialog, dialogs
 
@@ -291,6 +350,12 @@ def test_same_named_images_keep_their_own_layout(tmp_path):
                             dpis={str(a): 200.0, str(b): 180.0}).file_dir
     assert [(s["file"], s["dpi"]) for s in _sheets(fd)] == [("1.png", 200.0), ("1_2.png", 180.0)]
     assert service.recut_check(fd).dpis == {"1.png": 200.0, "1_2.png": 180.0}
+    data = json.loads((fd / "file.json").read_text(encoding="utf-8"))  # 1.62 전: 시트에 원래 그림 이름을 적었다
+    for s in data["from_images"]["sheets"]:
+        s["file"] = "1.png"
+    workspace.write_file_settings(fd, data)
+    chk = service.recut_check(fd)
+    assert chk.dpis == {"1.png": 200.0, "1_2.png": 180.0} and not chk.changed
 
 
 def test_moved_pages_stay_unknown_without_the_original(tmp_path):
@@ -299,6 +364,22 @@ def test_moved_pages_stay_unknown_without_the_original(tmp_path):
     service.delete_file(fd)
     f = next(f for g in service.project_overview(info.dir)["groups"] for f in g["files"] if f["dir"] == target)
     assert f["dpi_unknown"] and f["dpi"] is None
+
+
+def test_moved_pages_learn_the_resolution_set_later_on_the_original(tmp_path):
+    """옮긴 쪽에 남긴 ‘모름’ 표시가 원래 파일에서 해상도를 정한 뒤에도 남아 있던 것."""
+    info, fd = _add(tmp_path)
+    target = service.move_pages_to_group(fd, [2], "B", new_group=True)
+
+    def moved():
+        return next(f for g in service.project_overview(info.dir)["groups"] for f in g["files"] if f["dir"] == target)
+
+    assert moved()["dpi_unknown"]
+    data = json.loads((fd / "file.json").read_text(encoding="utf-8"))  # 원래 파일의 해상도를 나중에 알게 됨
+    for s in data["from_images"]["sheets"]:
+        s["dpi"], s["dpi_known"] = 200.0, True
+    workspace.write_file_settings(fd, data)
+    assert not moved()["dpi_unknown"]
 
 
 def test_single_card_dialog_warns_about_margins(qapp, tmp_path):

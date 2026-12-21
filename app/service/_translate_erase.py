@@ -556,13 +556,30 @@ def image_sheet_layouts(file_dir: Path | str) -> list[dict]:
     if not fi:
         return []
     if fi.get("sheets"):
-        return fi["sheets"]
+        return _copy_names(fi["sheets"], fi.get("files") or [])
     out = []
     for name in fi.get("files", []):
         src = fd / "source" / "images" / name
         for frame in range(len(images.load_images(src))):
             out.append(images.cut_sheet(src, fi.get("cols", 1), fi.get("rows", 1), frame=frame).layout())
     return out
+
+
+def _copy_names(sheets: list[dict], files: list[str]) -> list[dict]:
+    """1.62 전에 넣은 배치는 시트 "file"에 원래 그림 이름을 적었다. 다른 폴더의 같은 이름 그림은 사본이 1_2.png라
+    두 번째 그림의 시트가 첫 사본을 가리킨다. 사본 이름(files, 넣은 순서) 중 가리키는 시트가 없는 것이 있으면
+    시트 순서대로 (새 그림은 frame 0에서 시작) 사본 이름으로 고쳐 돌려준다. 수가 맞지 않으면 그대로."""
+    if not files or {s.get("file") for s in sheets} >= set(files):
+        return sheets
+    out, k, prev = [], -1, None
+    for s in sheets:
+        if prev is None or int(s.get("frame", 0) or 0) == 0 or s.get("file") != prev:
+            k += 1
+        prev = s.get("file")
+        if k >= len(files):
+            return sheets
+        out.append({**s, "file": files[k]})
+    return out if k == len(files) - 1 else sheets
 
 
 def _drawn_from_pdf(file_dir: Path | str) -> bool:
@@ -574,21 +591,35 @@ def _drawn_from_pdf(file_dir: Path | str) -> bool:
 
 def dpi_unknown(file_dir: Path | str) -> bool:
     """이미지로 넣은 파일인데 해상도를 모르는 시트가 있나 (쪽 크기·해상도가 가정한 값이라 화면에 숫자를 보이지 않는다).
-    다른 그룹으로 옮긴 쪽은 원래 파일을 본다."""
+    다른 그룹으로 옮긴 쪽은 원래 파일을 본다 (원래 파일에서 해상도를 정했으면 옮긴 쪽도 안다).
+    프로젝트 화면을 새로 고칠 때마다 부르므로 원래 파일의 file.json이 그대로면 시트 그림을 다시 열지 않는다."""
     from app import images, workspace
 
     s = workspace.file_settings(file_dir)
-    if s.get("dpi_unknown"):  # 옮길 때 남긴 표시: 원래 파일을 지워도 모르는 것은 모르는 것
-        return True
-    if not s.get("from_images") and not s.get("pages_in_groups"):
-        return False
-    owner = Path(file_dir) if s.get("from_images") else sheet_family(file_dir)[0]
-    if owner is None:
-        return False
-    fi = workspace.file_settings(owner)["from_images"]
+    owner = None
+    if s.get("from_images"):
+        owner = Path(file_dir)
+    elif s.get("pages_in_groups"):
+        owner = sheet_family(file_dir)[0]
+    if owner is None:  # 옮길 때 남긴 표시: 원래 파일을 지워도 모르는 것은 모르는 것
+        return bool(s.get("dpi_unknown"))
+    try:
+        st = (owner / "file.json").stat()
+    except OSError:
+        return bool(s.get("dpi_unknown"))
+    key, stamp = str(owner), (st.st_size, st.st_mtime_ns)
+    hit = _DPI_UNKNOWN_CACHE.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    fi = workspace.file_settings(owner).get("from_images") or {}
     keep = owner / "source" / "images"
-    sheets = fi.get("sheets") or [{"file": n} for n in fi.get("files", [])]
-    return any(images.layout_dpi(x, keep, bool(fi.get("pdf"))) is None for x in sheets)
+    sheets = _copy_names(fi.get("sheets") or [], fi.get("files") or []) or [{"file": n} for n in fi.get("files", [])]
+    value = any(images.layout_dpi(x, keep, bool(fi.get("pdf"))) is None for x in sheets)
+    _DPI_UNKNOWN_CACHE[key] = (stamp, value)
+    return value
+
+
+_DPI_UNKNOWN_CACHE: dict[str, tuple[tuple[int, int], bool]] = {}  # 원래 파일 폴더 -> (file.json 크기·수정 시각, 값)
 
 
 def sheet_family(file_dir: Path | str) -> tuple[Path | None, list[Path]]:

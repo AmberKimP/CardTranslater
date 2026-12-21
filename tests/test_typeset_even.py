@@ -177,7 +177,7 @@ def test_kept_frame_pixels_survive_the_fill():
     h, w = frame.shape
     tr.tm = et.TextMask(tr.tm.mask, tr.tm.core, False, 0.0, 36.0)
     tr.__dict__.update(name="본문", mode="auto", b=(0, 0, w, h), ox0=0, oy0=0, ox1=w, oy1=h, core=(0, 0, w, h), pic=None,
-                       picture_strokes=False, picture_tried=False, src="가 나다", look=tr.sub)
+                       picture_strokes=False, picture_tried=False, src="가 나다", look=tr.sub, flipped=False)
     before = tr.sub.copy()
     erase._text_region_frames(tr)
     cs = NS(crop=(0, 0, w, h), new_img=tr.sub.copy(), work_px={}, res=NS(mask=np.zeros((h, w), bool), image=before.copy()))

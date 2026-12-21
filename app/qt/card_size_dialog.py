@@ -5,12 +5,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QApplication, QDialog, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
-)
+from PySide6.QtWidgets import QDialog, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from app import service
+from app.qt import worker
 from app.qt.dialogs import PRIMARY_QSS, grey_note, section_title
 
 USUAL_DPI = (72, 800)  # 카드 스캔에서 흔한 범위: 벗어나면 크기를 잘못 넣었거나 그림에 여백이 많은 것
@@ -113,12 +111,10 @@ class CardSizeDialog(QDialog):
     def accept(self) -> None:
         if not self.ok.isEnabled():  # 엔터 키 등
             return
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            self.dpis, self.notes = service.card_size_dpis(self.files, self.mm(), self.cols, self.rows, self.boxes)
+        try:  # 사진이 많으면 장마다 카드를 찾느라 오래 걸린다: 작업 스레드에서
+            self.dpis, self.notes = worker.call_waiting(self, "카드 크기로 해상도 구하는 중", service.card_size_dpis,
+                                                        self.files, self.mm(), self.cols, self.rows, self.boxes)
         except (ValueError, OSError) as e:
             self.result_text.setText(str(e))
             return
-        finally:
-            QApplication.restoreOverrideCursor()
         super().accept()

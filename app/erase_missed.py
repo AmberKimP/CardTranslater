@@ -101,12 +101,15 @@ def with_edges(letters: np.ndarray, box: tuple) -> np.ndarray:
 
 
 def _pieces(img: np.ndarray, color: np.ndarray, box: tuple, tm, source, region: tuple,
-            letters: np.ndarray) -> np.ndarray:
+            letters: np.ndarray, flipped: bool = False) -> np.ndarray:
     """줄(box)에 이어지는 글자색 조각들 (bool). tm을 주면 지울 자리에서 빠진 픽셀이 있는 조각만.
     region: 영역 상자. 옆으로 절반 넘게 벗어났거나 위아래로 거의 다 벗어난 조각은 옆 칸의 글자·숫자다
-    (그림에는 영역 둘레의 여유가 있다). letters: 이미 찾은 글자."""
+    (그림에는 영역 둘레의 여유가 있다). letters: 이미 찾은 글자. flipped: 180도 돌린 영역 (img는 돌리기 전이라
+    원문의 첫 글자가 오른쪽 끝에 있다)."""
     units = title_units(source)
     first, last = _end_chars(source)
+    if flipped:
+        first, last = last, first
     rx0, ry0, rx1, ry1 = (max(0, int(v)) for v in region)
     out = np.zeros(img.shape[:2], bool)
     x0, y0, x1, y1 = box
@@ -188,13 +191,20 @@ def _stands_out(img: np.ndarray, color: np.ndarray, box: tuple, letters: np.ndar
     return False
 
 
-def recover(img: np.ndarray, tm, source, allowed: np.ndarray, region: tuple) -> int:
-    """한 줄 제목에서 놓친 글자를 tm.core·tm.mask에 더한다. 더한 글자 픽셀 수. region: 영역 상자 (img 좌표)."""
+def one_coloured_line(img: np.ndarray, letters: np.ndarray) -> bool:
+    """찾은 글자가 고른 한 색이고 줄 바탕과 뚜렷이 다른가 (제목 글자다운가. 그림 조각은 색이 여럿이다)."""
+    line = _letter_line(img, letters)
+    return line is not None and _stands_out(img, *line, letters)
+
+
+def recover(img: np.ndarray, tm, source, allowed: np.ndarray, region: tuple, flipped: bool = False) -> int:
+    """한 줄 제목에서 놓친 글자를 tm.core·tm.mask에 더한다. 더한 글자 픽셀 수. region: 영역 상자 (img 좌표).
+    flipped: 180도 돌린 영역."""
     units = title_units(source)
     line = _letter_line(img, tm.core) if units else None
     if line is None or not _stands_out(img, *line, tm.core):
         return 0
-    found = _pieces(img, *line, tm, source, region, tm.core) & allowed & ~tm.mask
+    found = _pieces(img, *line, tm, source, region, tm.core, flipped) & allowed & ~tm.mask
     if not found.any():
         return 0
     tm.core |= found
@@ -203,7 +213,7 @@ def recover(img: np.ndarray, tm, source, allowed: np.ndarray, region: tuple) -> 
 
 
 def remains(before: np.ndarray, after: np.ndarray, letters: np.ndarray, source, allowed: np.ndarray,
-            region: tuple) -> bool:
+            region: tuple, flipped: bool = False) -> bool:
     """채운 뒤에도 한 줄 제목의 글자가 남았나 (찾은 글자와 색이 같은 획이 그 줄에 그대로 있다)."""
     units = title_units(source)
     line = _letter_line(before, letters) if units else None
@@ -211,7 +221,7 @@ def remains(before: np.ndarray, after: np.ndarray, letters: np.ndarray, source, 
         return False
     color, box = line
     was = np.abs(before.astype(np.float32) - color).max(axis=2) < LIKE  # 원래도 글자색이던 곳만 (채운 색이 비슷한 것 빼기)
-    left = _pieces(after, color, box, None, source, region, letters) & was & allowed
+    left = _pieces(after, color, box, None, source, region, letters, flipped) & was & allowed
     return bool(left.sum() >= 0.01 * (box[3] - box[1]) ** 2)
 
 

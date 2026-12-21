@@ -671,8 +671,11 @@ class AddFilesDialog(QDialog):
             return {}
         mm = self._card_mm_for(cols, rows)
         if mm:
+            from app.qt import worker
+
             try:
-                dpis, self._size_notes = service.card_size_dpis(blank, mm, cols, rows)
+                dpis, self._size_notes = worker.call_waiting(self, "카드 크기로 해상도 구하는 중",
+                                                             service.card_size_dpis, blank, mm, cols, rows)
                 return dpis
             except (ValueError, OSError):
                 pass  # 다른 시트에서 정한 크기가 이 그림과 맞지 않는다: 묻는다

@@ -1044,6 +1044,7 @@ class _TextRegion:
     frame_px: np.ndarray | None = None  # 남길 테두리 픽셀 (흐린 가장자리까지)
     frames: list = field(default_factory=list)  # 글을 감싼 네모 테두리 상자 (카드에 남긴다)
     tpl_boxes: set = field(default_factory=set)  # 사전 그림 틀(둘레 여백 포함)로 잡은, 잉크가 아닌 아이콘 상자
+    flipped: bool = False  # 180도 돌린 영역 (원문의 첫 글자가 그림 오른쪽 끝)
 
 
 def _erase_text_region(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, regs_by_name: dict, seed: int,
@@ -1052,7 +1053,9 @@ def _erase_text_region(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, reg
     """3b. 영역 하나의 글자 픽셀만 찾아 그 자리만 채운다 (app.erase_text). 결과는 cs와 두 메타 사전에 넣는다."""
     if sources and isinstance(sources.get(name), list):  # 태그 영역을 글자처럼 지울 때: 라벨마다 한 줄
         sources = {**sources, name: "\n".join(str(t) for t in sources[name] if str(t).strip())}
-    tr = _text_region_find(ctx, cs, name, mode, sources)
+    reg = regs_by_name.get(name)
+    flipped = int(((reg.style if reg is not None else None) or {}).get("rotate", 0) or 0) % 360 == 180
+    tr = _text_region_find(ctx, cs, name, mode, sources, flipped)
     _text_region_match(tr, regs_by_name, sources, keep_lines, cs.keep_px)
     _text_region_icons(ctx, tr, regs_by_name, icon_templates, icon_boxes, cs.keep_px)
     _text_region_frames(tr)
@@ -1060,8 +1063,10 @@ def _erase_text_region(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, reg
     layout_meta[name] = _text_region_layout(ctx, tr, keep_lines)
 
 
-def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sources: dict | None) -> _TextRegion:
-    """글자 상자로 좁히고 글자 픽셀(TextMask)·줄 배치를 찾는다. 그림 배경이면 그림 방식·획 방식으로 다시 찾는다."""
+def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sources: dict | None,
+                      flipped: bool = False) -> _TextRegion:
+    """글자 상자로 좁히고 글자 픽셀(TextMask)·줄 배치를 찾는다. 그림 배경이면 그림 방식·획 방식으로 다시 찾는다.
+    flipped: 180도 돌린 영역 (그림은 돌리기 전 그대로라 원문의 첫 글자가 오른쪽 끝에 있다)."""
     from app import erase_text
 
     size = ctx.size
@@ -1091,7 +1096,7 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
     if not tm.busy and cs.zone_m is not None:
         _erase_whole_glyphs(tm, cs.zone_m[oy0 - cy0:oy1 - cy0, ox0 - cx0:ox1 - cx0], prot,
                             [(b_[0] - ox0, b_[1] - oy0, b_[2] - ox0, b_[3] - oy0) for b_ in cs.keep_px.get(name) or []])
-    tr = _TextRegion(name, mode, b, ox0, oy0, ox1, oy1, sub, lb, lb_region, core, prot, look, tm)
+    tr = _TextRegion(name, mode, b, ox0, oy0, ox1, oy1, sub, lb, lb_region, core, prot, look, tm, flipped=flipped)
     # 예외: 배경이 그림이면 색으로 고른 글자가 빗나가기 쉽다. 획 모양으로 다시 찾아, 기존 결과가 글자를 놓쳤거나
     # 그림을 넓게 지우려 할 때만 바꾼다 (단색·무늬 배경과 기존 방식이 잘 맞은 그림 배경은 그대로)
     tr.picture_bg = bool(tm.busy)
@@ -1137,7 +1142,7 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
     from app import erase_missed
 
     ok_px = ~prot if tr.inside is None else ~prot & tr.inside
-    if erase_missed.recover(tr.look, tm, (sources or {}).get(name), ok_px, lb_region):
+    if erase_missed.recover(tr.look, tm, (sources or {}).get(name), ok_px, lb_region, tr.flipped):
         tm.notes.append("한 줄 제목에서 놓친 글자를 더 찾아 지움")
     plain = erase_missed.without_rims(tr.look, tm.core, (sources or {}).get(name))
     lay = erase_text.text_layout(tr.look, tm if plain is tm.core else replace(tm, core=plain), lb)
@@ -1161,6 +1166,8 @@ def _rescue_title(tr: _TextRegion, source) -> None:
     pic = erase_picture.picture_text_mask(tr.sub, tr.lb_region, tr.prot, expected_rows=1)
     if pic is None or not erase_missed.fits_title(pic.rows, source):
         return
+    if not erase_missed.one_coloured_line(tr.sub, pic.core):
+        return  # 고른 한 색이 아니거나 바탕과 비슷한 색: 영역이 그림 위에 잘못 놓여 그림 조각을 줄로 봤다
     tr.tm.core[:] = pic.core
     tr.tm.mask[:] = erase_missed.with_edges(pic.core, pic.rows[0]["box"]) & ~tr.prot
     tr.tm.glyph_px = pic.glyph_px
@@ -1409,7 +1416,8 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
         ok_px = ~prot if tr.inside is None else ~prot & tr.inside
         if tr.frame_px is not None:  # 일부러 남긴 네모 테두리
             ok_px = ok_px & ~tr.frame_px
-        left = erase_missed.remains(sub, filled, erase_missed.within(tm.core, lines), tr.src, ok_px, lb_region)
+        left = erase_missed.remains(sub, filled, erase_missed.within(tm.core, lines), tr.src, ok_px, lb_region,
+                                    tr.flipped)
     text_mask_meta[name] = {
         "mode": mode, "used": used, "background": erase_text.background_kind(sub, tm),
         "mask_ratio": round(float(changed.sum()) / wa, 4), "texture": round(tm.texture, 2),

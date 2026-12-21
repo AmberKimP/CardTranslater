@@ -860,6 +860,7 @@ def _letters_without_frame(sub: np.ndarray, tm, region_box: tuple[int, int, int,
     bx0, by0, bx1, by1 = x0[keep].min(), y0[keep].min(), x1[keep].max(), y1[keep].max()
     glyph = float(np.percentile(np.maximum(x1 - x0, y1 - y0)[keep], 75))
     inside = (mid[:, 0] >= bx0) & (mid[:, 0] <= bx1) & (mid[:, 1] >= by0) & (mid[:, 1] <= by1)
+    inside &= ~((x0 < bx0) & (x1 > bx1) & (y0 < by0) & (y1 > by1))  # 닫힌 테두리: 가운데가 글자 안이지만 글자를 둘러싼다
     if (inside & ~keep).any() or x0[~keep].min() >= bx0 or x1[~keep].max() <= bx1 \
             or (x1 - x0)[~keep].max() <= SURE_PIECE_WIDTH * glyph:
         return None
