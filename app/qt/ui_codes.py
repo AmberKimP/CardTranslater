@@ -135,17 +135,25 @@ def field_kind(w: QWidget) -> str | None:
     return kind
 
 
-def field_code(w: QWidget) -> str | None:
+def field_code(w: QWidget, memo: dict | None = None) -> str | None:
     """입력칸·목록·그림·칸 코드 ``창 번호-종류순번`` (예 9A-E01). 번호 있는 화면 밖이거나 그런 위젯이 아니면 None.
-    순번은 버튼처럼 위젯 나무 순서 (LATE·LAST 속성이면 뒤에)."""
+    순번은 버튼처럼 위젯 나무 순서 (LATE·LAST 속성이면 뒤에).
+    memo: 창 하나의 위젯에 딱지를 한꺼번에 붙일 때 넘기는 빈 dict. 화면·종류마다 순서 목록을 한 번만 만든다
+    (위젯마다 다시 만들면 위젯 수의 제곱: 큰 창을 열 때 0.5초 넘게 멈췄다)."""
     kind = field_kind(w)
     own = owner_of(w) if kind else None
     if own is None:
         return None
-    same = [x for x in own.findChildren(QWidget) if field_kind(x) == kind and owner_of(x) is own]
-    same = ([x for x in same if not x.property(LATE) and not x.property(LAST)]
-            + [x for x in same if x.property(LATE) and not x.property(LAST)]
-            + [x for x in same if x.property(LAST)])
+    hit = memo.get((id(own), kind)) if memo is not None else None
+    if hit is not None and hit[0] is own:
+        same = hit[1]
+    else:
+        same = [x for x in own.findChildren(QWidget) if field_kind(x) == kind and owner_of(x) is own]
+        same = ([x for x in same if not x.property(LATE) and not x.property(LAST)]
+                + [x for x in same if x.property(LATE) and not x.property(LAST)]
+                + [x for x in same if x.property(LAST)])
+        if memo is not None:
+            memo[(id(own), kind)] = (own, same)
     n = same.index(w) + 1 if w in same else 0
     return f"{code_of(own)}-{kind}{n:02d}"
 
@@ -229,8 +237,9 @@ class UiCodes(QObject):
         for top in QApplication.topLevelWidgets():
             for b in top.findChildren(QAbstractButton):
                 self._label(b) if self.debug else self._unlabel(b)
+            memo: dict = {}
             for w in [top] + top.findChildren(QWidget):
-                self._badge(w) if self.debug else self._unbadge(w)
+                self._badge(w, memo) if self.debug else self._unbadge(w)
         self._place_all()
         QToolTip.showText(QCursor.pos(), "디버깅 모드: 버튼·노란 딱지를 누르면 코드를 복사합니다 (Ctrl+D로 끄기)"
                           if self.debug else "디버깅 모드 끔")
@@ -240,10 +249,10 @@ class UiCodes(QObject):
     def _badge_of(w: QWidget) -> QLabel | None:
         return w.findChild(QLabel, BADGE, Qt.FindChildOption.FindDirectChildrenOnly)
 
-    def _badge(self, w: QWidget):
+    def _badge(self, w: QWidget, memo: dict | None = None):
         if not isinstance(w, QWidget) or self._badge_of(w) is not None:
             return
-        code = field_code(w)
+        code = field_code(w, memo)
         if not code:
             return
         lab = QLabel(code, w)
@@ -353,8 +362,9 @@ class UiCodes(QObject):
             if t == QEvent.Type.Show and self.debug and obj.objectName() != BADGE:
                 for b in ([obj] if isinstance(obj, QAbstractButton) else []) + obj.findChildren(QAbstractButton):
                     self._label(b)
+                memo: dict = {}
                 for w in [obj] + obj.findChildren(QWidget):
-                    self._badge(w)
+                    self._badge(w, memo)
                 self._later.start(0)
             return False
         if self.debug and obj.objectName() == BADGE:  # 딱지: 누르면 코드만 복사

@@ -144,6 +144,18 @@ def test_split_work_is_silent_while_another_job_runs(qapp, chimes, monkeypatch):
     assert chimes == [1]
 
 
+def test_quiet_screen_job_does_not_hold_back_sound_or_close(qapp, chimes, monkeypatch):
+    """조용한 작업(홈 목록의 다음 할 일 등 화면용 읽기)이 돌고 있어도 소리는 나고, 창을 닫을 때 ‘진행 중’으로 세지 않는다."""
+    from app.qt import worker
+
+    own = worker.Job(lambda: 1, with_progress=False)
+    quiet = worker.Job(lambda: 1, with_progress=False, quiet=True, chime=False)
+    monkeypatch.setattr(worker, "_running", {own, quiet})
+    worker.chime_all_done(0.0, own)
+    assert chimes == [1]
+    assert worker.running_count() == 2 and worker.running_count(quiet=False) == 1
+
+
 def test_play_done_silent_in_tests():
     from app.qt import sound
 

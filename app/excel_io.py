@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import io
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -468,6 +469,7 @@ def export_game(game: str, entries: list[dict], out_path: Path, keep: dict | Non
 
 _SHEET_VALUES: dict = {}  # {(경로, 크기, 수정 시각): {시트: [행 값 튜플]}} (최근 몇 개만)
 _SHEET_VALUES_KEEP = 4
+_SHEET_VALUES_LOCK = threading.Lock()
 
 
 def sheet_values(xlsx_path: Path) -> dict[str, list[tuple]]:
@@ -486,11 +488,12 @@ def sheet_values(xlsx_path: Path) -> dict[str, list[tuple]]:
         out = {name: [tuple(r) for r in wb[name].iter_rows(values_only=True)] for name in wb.sheetnames}
     finally:
         wb.close()  # 읽기 전용은 파일을 잡고 있으므로 꼭 닫는다 (Windows에서 엑셀 저장이 막힘)
-    for k in [k for k in _SHEET_VALUES if k[0] == key[0]]:  # 같은 파일의 예전 값
-        del _SHEET_VALUES[k]
-    while len(_SHEET_VALUES) >= _SHEET_VALUES_KEEP:  # 가장 먼저 넣은 것부터
-        del _SHEET_VALUES[next(iter(_SHEET_VALUES))]
-    _SHEET_VALUES[key] = out
+    with _SHEET_VALUES_LOCK:  # 홈 목록(작업 스레드)과 화면이 함께 부를 수 있다
+        for k in [k for k in _SHEET_VALUES if k[0] == key[0]]:  # 같은 파일의 예전 값
+            del _SHEET_VALUES[k]
+        while len(_SHEET_VALUES) >= _SHEET_VALUES_KEEP:  # 가장 먼저 넣은 것부터
+            del _SHEET_VALUES[next(iter(_SHEET_VALUES))]
+        _SHEET_VALUES[key] = out
     return out
 
 

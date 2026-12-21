@@ -63,12 +63,28 @@ def open_path(p: Path) -> None:
     QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
 
 
+def _next_steps(dirs: list, gen: int) -> tuple[int, dict[str, str]]:
+    """(작업 스레드) 프로젝트마다 ‘다음 할 일’ 글 {폴더: 글}. 요약을 못 읽은 프로젝트는 빈 글 (목록은 그대로 보인다)."""
+    out = {}
+    for d in dirs:
+        try:
+            out[str(d)] = service.project_overview(d, with_source_fix=False).get("next_step") or ""
+        except Exception:  # noqa: BLE001 - 요약을 못 읽어도 목록은 보인다
+            out[str(d)] = ""
+    return gen, out
+
+
 class HomePage(QWidget):
     """게임 > 프로젝트 목록. 용어집·아이콘 사전·검수 엑셀은 게임에 속하고, 프로젝트는 게임 안의 작업 한 건이다."""
 
     def __init__(self, win: "MainWindow"):
         super().__init__()
         self.win = win
+        self._next_gen = 0  # ‘다음 할 일’을 구하는 작업 차례 (늦게 끝난 예전 작업이 새 목록을 덮지 않게)
+        self._next_known: dict[str, str] = {}  # 프로젝트 폴더 -> 마지막으로 구한 ‘다음 할 일’
+        self._next_merged = 0  # _next_known에 넣은 가장 새 차례
+        self._next_job = None  # 돌고 있는 ‘다음 할 일’ 작업
+        self._next_dirs: list = []  # 지금 목록의 프로젝트 폴더
         self.tree = QTreeWidget()
         self.tree.setColumnCount(4)
         self.tree.setHeaderLabels(["게임 / 프로젝트", "상태", "다음 할 일", "게임 자료"])
@@ -184,10 +200,7 @@ class HomePage(QWidget):
                 gi.setForeground(c, QColor("#6E6E73"))
             gi.setData(0, Qt.ItemDataRole.UserRole, ("game", g))
             for p in ps:
-                try:
-                    nxt = service.project_overview(p["dir"], with_source_fix=False).get("next_step") or ""
-                except Exception:  # noqa: BLE001 - 요약을 못 읽어도 목록은 보인다
-                    nxt = ""
+                nxt = self._next_known.get(str(p["dir"]), "")  # 지난번 값을 먼저 보이고 작업 스레드가 새 값으로 바꾼다
                 pi = QTreeWidgetItem([p["name"], service.PROJECT_STATUS_LABEL.get(p["status"], p["status"]), nxt, ""])
                 pi.setData(0, Qt.ItemDataRole.UserRole, ("project", p))
                 pi.setForeground(1, QColor("#2F6B1F" if p["status"] == "translated" else "#0071E3"))
@@ -197,6 +210,41 @@ class HomePage(QWidget):
             self.tree.addTopLevelItem(gi)
             gi.setExpanded(True)
         self.body.setCurrentWidget(self.tree if self.games else self.empty)
+        self._start_next_steps([p["dir"] for p in self.projects])
+
+    # ---- ‘다음 할 일’ 열: 프로젝트마다 현황(검수 진행률 등)을 세야 해 화면 스레드에서 하면 0.4~1.2초 멈춘다
+    def _start_next_steps(self, dirs: list) -> None:
+        self._next_gen += 1
+        self._next_dirs = list(dirs)
+        if self._next_job is not None:  # 하나만 돌린다 (프로젝트 파일을 여럿이 함께 열지 않게): 끝나면 새 목록으로 한 번 더
+            return
+        if not dirs:
+            return
+        job = self._next_job = worker.Job(_next_steps, list(dirs), self._next_gen, with_progress=False, chime=False,
+                                          quiet=True)
+        job.signals.done.connect(self._next_steps_done)  # 화면이 먼저 닫히면 Qt가 연결을 끊는다
+        job.signals.failed.connect(self._next_steps_failed)
+        worker.start(job)
+
+    def _next_steps_failed(self, _msg: str = "") -> None:
+        self._next_job = None
+
+    def _next_steps_done(self, result) -> None:
+        self._next_job = None
+        gen, steps = result
+        if gen > self._next_merged:  # 늦게 끝난 예전 결과가 새 값을 덮지 않게
+            self._next_merged = gen
+            self._next_known.update(steps)
+        if gen != self._next_gen:  # 그 사이 다시 새로 고침: 새 목록으로 다시 구한다
+            self._start_next_steps(self._next_dirs)
+            return
+        for i in range(self.tree.topLevelItemCount()):
+            gi = self.tree.topLevelItem(i)
+            for j in range(gi.childCount()):
+                it = gi.child(j)
+                data = it.data(0, Qt.ItemDataRole.UserRole)
+                if data and data[0] == "project" and str(data[1]["dir"]) in steps:
+                    it.setText(2, steps[str(data[1]["dir"])])
 
     def selected(self):
         it = self.tree.currentItem()
@@ -1466,7 +1514,7 @@ class MainWindow(QMainWindow):
 
         if bg_import.running_count():
             out.append("뒤에서 파일 넣기")
-        if not out and worker.running_count():
+        if not out and worker.running_count(quiet=False):
             out.append("진행 중인 작업")
         return out
 

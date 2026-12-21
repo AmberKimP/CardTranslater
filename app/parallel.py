@@ -10,6 +10,7 @@
 - 작업 프로세스를 띄우지 못하면(아무 일도 못 하고 죽음) WorkersFailed: 부르는 쪽이 한 프로세스로 다시 한다.
   일하던 중에 죽으면(MuPDF 오류·메모리 부족) WorkerCrashed: 화면 프로세스에서 다시 하지 않는다 (앱이 같이 죽지 않게).
 - 합치기(merge_parts): 묶음 PDF를 순서대로 합치고, 합친 쪽이 묶음 쪽과 똑같이 그려지는지 낮은 해상도로 확인한다.
+  묶음 쪽 그림의 지문은 작업 프로세스가 미리 적어 둔다(write_part_digests): 화면 프로세스는 합친 쪽만 그린다.
 화면·print 없음.
 """
 
@@ -159,7 +160,8 @@ def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: 
         while pending:
             if cancel is not None:
                 cancel.check()
-            finished, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+            # 첫 알림 전에는 자주 본다: first_ms가 0.25초 단위로 뭉치지 않게 (예전 기록의 0.79·1.04·1.58초는 3·4·6번째 확인)
+            finished, pending = wait(pending, timeout=0.25 if counts else 0.05, return_when=FIRST_COMPLETED)
             drain()
             for f in finished:
                 results[futs[f]] = f.result()
@@ -182,9 +184,56 @@ def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: 
     return [results[k] for k in range(len(parts))]
 
 
-def merge_parts(run_dir, n_parts: int, out_pdf, check_dpi: int = 24) -> None:
+CHECK_DPI = 24  # 합친 쪽과 묶음 쪽을 견주는 해상도
+
+
+def _page_digest(page, dpi: int = CHECK_DPI) -> str:
+    import hashlib
+
+    return hashlib.blake2b(page.get_pixmap(dpi=dpi, alpha=False).samples, digest_size=16).hexdigest()
+
+
+def _digest_path(part_pdf):
+    from pathlib import Path
+
+    return Path(part_pdf).with_suffix(".digest")
+
+
+def write_part_digests(part_pdf) -> None:
+    """(작업 프로세스) 묶음 PDF의 쪽마다 낮은 해상도로 그린 그림의 지문을 옆 파일(.part-k.digest)에 적는다.
+    합치기(merge_parts)가 묶음 쪽을 화면 프로세스에서 다시 그리지 않게 (18쪽 지우기: 끝부분 약 0.7초).
+    못 적어도 괜찮다: 합치기가 묶음 쪽을 직접 그려 견준다."""
+    import json
+
+    import pymupdf
+
+    try:
+        with pymupdf.open(part_pdf) as d:
+            digests = [_page_digest(pg) for pg in d]
+        _digest_path(part_pdf).write_text(json.dumps(digests), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - 지문은 시간만 줄인다
+        try:
+            _digest_path(part_pdf).unlink(missing_ok=True)
+        except OSError:  # 지우지 못한 반쯤 쓴 지문은 merge_parts가 쪽 수·값을 보고 쓰지 않는다
+            pass
+
+
+def _read_digests(part_pdf, n_pages: int) -> list[str] | None:
+    import json
+
+    try:
+        got = json.loads(_digest_path(part_pdf).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, list) and len(got) == n_pages else None
+
+
+def merge_parts(run_dir, n_parts: int, out_pdf, check_dpi: int = CHECK_DPI,
+                on_page: Callable | None = None) -> None:
     """run_dir/.part-k.pdf (k=0..n-1)를 순서대로 out_pdf 하나로 합치고 묶음 파일은 지운다.
-    합친 쪽이 묶음의 쪽과 똑같이 그려지는지 낮은 해상도로 확인한다 (다르면 RuntimeError: 부르는 쪽이 한 프로세스로)."""
+    합친 쪽이 묶음의 쪽과 똑같이 그려지는지 낮은 해상도로 확인한다 (다르면 MergeMismatch: 부르는 쪽이 한 프로세스로).
+    묶음 쪽 그림은 작업 프로세스가 적어 둔 지문(write_part_digests)이 있으면 그것을 쓴다.
+    on_page(i, 묶음 문서, 묶음 안 쪽 번호, 합친 문서): 합친 i번째 쪽마다 (두 문서가 열려 있는 동안. 묶음 파일은 곧 지운다)."""
     from pathlib import Path
 
     import pymupdf
@@ -202,21 +251,25 @@ def merge_parts(run_dir, n_parts: int, out_pdf, check_dpi: int = 24) -> None:
             i = 0
             for pth in paths:
                 with pymupdf.open(pth) as d:
-                    for pg in d:
-                        a = pg.get_pixmap(dpi=check_dpi, alpha=False).samples
-                        b = merged[i].get_pixmap(dpi=check_dpi, alpha=False).samples
-                        if a != b:
+                    stored = _read_digests(pth, d.page_count) if check_dpi == CHECK_DPI else None
+                    for j, pg in enumerate(d):
+                        a = stored[j] if stored else _page_digest(pg, check_dpi)
+                        if a != _page_digest(merged[i], check_dpi):
                             raise MergeMismatch(f"합친 PDF의 {i + 1}번째 쪽이 묶음과 다르게 그려집니다")
+                        if on_page is not None:
+                            on_page(i, d, j, merged)
                         i += 1
     finally:
         cleanup_parts(run_dir)
 
 
 def cleanup_parts(run_dir) -> None:
+    """묶음 파일(.part-k.pdf)과 그 지문(.part-k.digest)을 지운다."""
     from pathlib import Path
 
-    for f in Path(run_dir).glob(".part-*.pdf"):
-        f.unlink(missing_ok=True)
+    for pattern in (".part-*.pdf", ".part-*.digest"):
+        for f in Path(run_dir).glob(pattern):
+            f.unlink(missing_ok=True)
 
 
 def run_or_fallback(parallel_fn: Callable, serial_fn: Callable, run_dir):

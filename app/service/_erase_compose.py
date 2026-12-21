@@ -381,10 +381,12 @@ def _erase_chunk_pages(project, pages, run_dir, pdf_name, progress, cancel) -> t
 def _erase_part(pages: list[int], k: int, project_root: str, run_dir: str) -> tuple[list, list]:
     """(작업 프로세스) 이어진 쪽 묶음 하나를 지워 run_dir/.part-k.pdf에 쓴다. 비교 이미지는 run_dir/compare에 바로.
     쪽마다 지우기(erase)·확인(verify) 단계를 알리고, 화면에서 취소하면 다음 쪽에서 멈춘다."""
-    from app.parallel import tick_progress, worker_cancel
+    from app.parallel import tick_progress, worker_cancel, write_part_digests
 
     project = load_project(Path(project_root))
-    return _erase_chunk(project, pages, Path(run_dir), f".part-{k:03d}.pdf", tick_progress(), worker_cancel())
+    out = _erase_chunk(project, pages, Path(run_dir), f".part-{k:03d}.pdf", tick_progress(), worker_cancel())
+    write_part_digests(Path(run_dir) / f".part-{k:03d}.pdf")  # 합칠 때 이 쪽들을 다시 그리지 않게
+    return out
 
 
 def _erase_parallel(project, pages, run_dir, pdf_name, workers, progress, cancel) -> tuple[list, list]:
@@ -415,16 +417,62 @@ def _erase_parallel(project, pages, run_dir, pdf_name, workers, progress, cancel
         box_checks += boxes
     out_pdf = run_dir / pdf_name
     ensure_not_source(out_pdf, project.source_pdf)
-    parallel.merge_parts(run_dir, len(parts), out_pdf)  # 합친 쪽이 묶음 쪽과 똑같이 그려지는지도 확인
-    src_doc = pymupdf.open(project.source_pdf)
-    check = pymupdf.open(out_pdf)
-    try:  # 합치면 PDF 안의 번호(xref)가 바뀐다: 배경·패치 스트림 정보를 합친 파일에서 다시 적는다
-        for i, (pno, m) in enumerate(zip(pages, page_metas)):
-            _stream_meta(src_doc, check, pno, i, m)
-    finally:
-        check.close()
-        src_doc.close()
+    # 합치면 PDF 안의 번호(xref)가 바뀐다: 배경·패치 그림의 번호를 합친 파일의 번호로 옮겨 적는다.
+    # 같은 바이트의 그림을 찾아 옮긴다 (그림 목록을 다시 구하면 그림마다 풀어 해시해 18쪽에 약 3.6초).
+    missed: list[int] = []
+
+    def remap(i, part_doc, j, merged):
+        if not _remap_stream_meta(page_metas[i], part_doc, merged, i):
+            missed.append(i)
+    parallel.merge_parts(run_dir, len(parts), out_pdf, on_page=remap)  # 합친 쪽이 묶음 쪽과 똑같이 그려지는지도 확인
+    if missed:  # 옮기지 못한 쪽만 예전 방법으로 (원본과 합친 파일에서 다시 찾는다)
+        src_doc = pymupdf.open(project.source_pdf)
+        check = pymupdf.open(out_pdf)
+        try:
+            for i in missed:
+                _stream_meta(src_doc, check, pages[i], i, page_metas[i])
+        finally:
+            check.close()
+            src_doc.close()
     return page_metas, box_checks
+
+
+def _remap_stream_meta(meta: dict, part_doc, merged, i: int) -> bool:
+    """묶음 파일에서 적은 배경·패치 그림의 xref·압축 방식을 합친 파일(merged의 i번째 쪽)의 것으로 바꾼다.
+    그림 스트림은 합쳐도 바이트가 그대로라 바이트 해시로 짝을 찾는다 (같은 바이트면 어느 쪽이어도 같은 그림).
+    짝을 못 찾은 그림이 있으면 meta를 바꾸지 않고 False (부르는 쪽이 _stream_meta로 다시 찾는다)."""
+    def sha(doc, xref):
+        return hashlib.sha256(doc.xref_stream_raw(xref)).hexdigest()
+
+    try:
+        by_sha: dict[str, int | None] = {}
+        for x in merged[i].get_images(full=True):
+            h = sha(merged, x[0])
+            # 같은 바이트인데 다른 그림 객체 둘 (설정이 달라 합쳐지지 않음): 어느 것인지 몰라 예전 방법(자리로 찾기)으로
+            by_sha[h] = x[0] if by_sha.get(h, x[0]) == x[0] else None
+        bgm = meta["background_image"]
+        olds = [] if bgm.get("virtual") else [bgm["output_xref"]]
+        olds += [pt["xref"] for pt in meta["patches"]]
+        new = {}
+        for old in olds:
+            h = sha(part_doc, old)
+            if by_sha.get(h) is None:
+                return False
+            new[old] = (by_sha[h], h)
+    except Exception:  # noqa: BLE001 - 모양이 다른 메타·그림: 예전 방법으로
+        return False
+    if not bgm.get("virtual"):
+        x, h = new[bgm["output_xref"]]
+        bgm["stream_sha256_output"] = h
+        bgm["stream_untouched"] = h == bgm.get("stream_sha256_source")
+        bgm["filter"] = merged.xref_get_key(x, "Filter")[1]
+        bgm["output_xref"] = x
+    for pt in meta["patches"]:
+        x, _h = new[pt["xref"]]
+        pt["xref"] = x
+        pt["filter"] = merged.xref_get_key(x, "Filter")[1]
+        pt["stream_bytes"] = len(merged.xref_stream_raw(x))
+    return True
 
 
 def _stream_meta(src_doc, check, pno: int, i: int, meta: dict, infos: tuple | None = None):

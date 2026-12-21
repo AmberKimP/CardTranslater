@@ -349,6 +349,81 @@ def test_merge_parts_detects_page_that_renders_differently(tmp_path, monkeypatch
     assert not list(tmp_path.glob(".part-*.pdf"))
 
 
+def test_merge_parts_uses_worker_digests_and_calls_on_page(tmp_path, monkeypatch):
+    """작업 프로세스가 적은 지문(.part-k.digest)이 있으면 묶음 쪽은 다시 그리지 않고 합친 쪽만 그린다.
+    on_page는 합친 쪽마다 (i, 묶음 문서, 묶음 안 쪽 번호, 합친 문서)로 불리고, 끝나면 지문 파일도 지운다."""
+    _part_pdf(tmp_path / ".part-000.pdf", "AAA")
+    _part_pdf(tmp_path / ".part-001.pdf", "BBB")
+    for k in range(2):
+        parallel.write_part_digests(tmp_path / f".part-{k:03d}.pdf")
+    assert sorted(p.name for p in tmp_path.glob(".part-*.digest")) == [".part-000.digest", ".part-001.digest"]
+    calls, seen = [], []
+    real = parallel._page_digest
+    monkeypatch.setattr(parallel, "_page_digest", lambda pg, *a: calls.append(1) or real(pg, *a))
+    parallel.merge_parts(tmp_path, 2, tmp_path / "merged.pdf",
+                         on_page=lambda i, d, j, m: seen.append((i, d[j].get_text().strip(), m[i].get_text().strip())))
+    assert len(calls) == 2  # 합친 쪽 둘만
+    assert seen == [(0, "AAA", "AAA"), (1, "BBB", "BBB")]
+    assert not list(tmp_path.glob(".part-*"))
+
+
+def test_merge_parts_detects_mismatch_against_worker_digest(tmp_path):
+    """적어 둔 지문과 합친 쪽이 다르면 MergeMismatch. 쪽 수가 맞지 않는 지문은 쓰지 않고 직접 그려 견준다."""
+    _part_pdf(tmp_path / ".part-000.pdf", "AAA")
+    _part_pdf(tmp_path / ".part-001.pdf", "BBB")
+    (tmp_path / ".part-000.digest").write_text('["0000"]', encoding="utf-8")
+    with pytest.raises(parallel.MergeMismatch):
+        parallel.merge_parts(tmp_path, 2, tmp_path / "merged.pdf")
+    _part_pdf(tmp_path / ".part-000.pdf", "AAA")
+    _part_pdf(tmp_path / ".part-001.pdf", "BBB")
+    (tmp_path / ".part-000.digest").write_text('["0000", "1111"]', encoding="utf-8")  # 쪽은 하나
+    parallel.merge_parts(tmp_path, 2, tmp_path / "merged.pdf")
+    assert not list(tmp_path.glob(".part-*"))
+
+
+def test_parallel_erase_stream_meta_matches_lookup_in_merged_file(tmp_path, monkeypatch):
+    """동시 처리 지우기가 합친 파일로 옮겨 적은 배경·패치 그림의 xref·압축·해시가, 합친 파일에서 다시 찾은 값
+    (예전 방법 _stream_meta)과 같다. 화면 프로세스는 예전 방법으로 돌아가지 않는다 (작업 프로세스는 따로 import)."""
+    import copy
+
+    from app.service import _erase_compose as ec
+    from tests.test_qt import _translated_project
+
+    _info, fd = _translated_project(tmp_path)
+    real = ec._stream_meta
+
+    def no_fallback(*_a, **_k):
+        raise AssertionError("합친 파일에서 그림을 다시 찾음 (옮겨 적기 실패)")
+    monkeypatch.setattr(ec, "_stream_meta", no_fallback)
+    r = service.erase(fd, "1-2", test=True, out_root=tmp_path / "e", workers=2)
+    monkeypatch.setattr(ec, "_stream_meta", real)
+    assert r.ok
+    src = pymupdf.open(next((fd / "source").glob("*.pdf")))
+    out = pymupdf.open(r.output_dir / "erased.pdf")
+    try:
+        for pno in (1, 2):
+            m = json.loads((r.output_dir / "meta" / f"page-{pno:03d}.json").read_text(encoding="utf-8"))
+            again = copy.deepcopy(m)
+            ec._stream_meta(src, out, pno, pno - 1, again)
+            assert m["background_image"] == again["background_image"]
+            assert m["patches"] == again["patches"]
+    finally:
+        out.close()
+        src.close()
+
+
+def test_remap_stream_meta_gives_up_when_picture_is_missing(tmp_path):
+    """합친 쪽에서 같은 바이트의 그림을 못 찾으면 meta를 바꾸지 않고 False (부르는 쪽이 예전 방법으로)."""
+    from app.service import _erase_compose as ec
+
+    _part_pdf(tmp_path / "a.pdf", "AAA")
+    meta = {"background_image": {"virtual": True}, "patches": [{"xref": 99999, "bbox_pt": [0, 0, 1, 1]}]}
+    before = json.dumps(meta)
+    with pymupdf.open(tmp_path / "a.pdf") as d:
+        assert ec._remap_stream_meta(meta, d, d, 0) is False
+    assert json.dumps(meta) == before
+
+
 def test_cleanup_parts_removes_only_part_files(tmp_path):
     """cleanup_parts는 .part-*.pdf만 지우고 다른 파일은 둔다. 지울 것이 없어도 괜찮다."""
     (tmp_path / ".part-000.pdf").write_bytes(b"x")

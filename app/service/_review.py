@@ -498,7 +498,15 @@ def _review_check(source, ko, terms: list[dict], ext: dict | None, icons: dict |
 
 
 def _review_file_rows(fd: Path) -> list[dict]:
-    """파일 하나의 검수 줄 (아래 review_rows의 줄 모양, same_source 빼고)."""
+    """파일 하나의 검수 줄 (아래 review_rows의 줄 모양, same_source 빼고).
+    칸마다 같은 용어집·아이콘 사전으로 검사하므로 아이콘 이름·원문 용어는 한 번만 구한다 (josa.same_inputs)."""
+    from app import josa
+
+    with josa.same_inputs():
+        return _review_file_rows_now(fd)
+
+
+def _review_file_rows_now(fd: Path) -> list[dict]:
     import hashlib
 
     from app import card_edits, review_marks, workspace
@@ -726,8 +734,9 @@ def review_progress(project_dir: Path | str) -> dict:
              mt(info.dir / "project.json"),  # 시험 모드(card_limit)가 바뀌면 칸 수가 바뀐다
              tuple((str(fd), mt(fd / "file.json"), _regions_sig(fd),
                     max([mt(p) for p in (fd / "extract").glob("**/page-*.json")] + [0.0])) for fd in fds))
-    if _REVIEW_PROGRESS.get("stamp") == stamp:
-        return _REVIEW_PROGRESS["value"]
+    hit = _REVIEW_PROGRESS.get("entry")  # (도장, 값)을 한 번에 읽고 쓴다: 홈 목록이 작업 스레드에서도 부른다
+    if hit is not None and hit[0] == stamp:
+        return hit[1]
     by_file = {}
     allrows: list[dict] = []
     for fd in fds:
@@ -738,7 +747,7 @@ def review_progress(project_dir: Path | str) -> dict:
         by_file[workspace.file_key(fd)] = _review_counts(rows)
         allrows += rows
     value = {**_review_counts(allrows), "by_file": by_file}
-    _REVIEW_PROGRESS.update(stamp=stamp, value=value)
+    _REVIEW_PROGRESS["entry"] = (stamp, value)
     return value
 
 

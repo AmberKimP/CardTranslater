@@ -176,8 +176,9 @@ def _translated_files(info) -> dict[str, bool]:
         stamp = (str(info.dir), mt(cache_path(info.dir)), mt(glossary.glossary_path(info)),
                  tuple((str(fd), max([mt(p) for p in (fd / "extract").glob("**/page-*.json")] + [mt(fd / "file.json")]))
                        for fd in fds))
-        if _TRANSLATED_CACHE.get("stamp") == stamp:
-            return _TRANSLATED_CACHE["value"]
+        hit = _TRANSLATED_CACHE.get("entry")  # (도장, 값)을 한 번에: 홈 목록이 작업 스레드에서도 부른다
+        if hit is not None and hit[0] == stamp:
+            return hit[1]
         cache = load_cache(info.dir)
         terms = glossary.load_glossary(info).get("terms", [])
         total: dict[str, int] = {}
@@ -189,7 +190,7 @@ def _translated_files(info) -> dict[str, bool]:
             if hit is not None and not (isinstance(s_.text, str) and _stale(hit, s_.text, terms)):
                 done[k] = done.get(k, 0) + 1
         value = {k: done.get(k, 0) >= n for k, n in total.items()}
-        _TRANSLATED_CACHE.update(stamp=stamp, value=value)
+        _TRANSLATED_CACHE["entry"] = (stamp, value)
         return value
     except Exception:  # noqa: BLE001 - 현황 표시는 못 해도 화면은 열린다
         return {}

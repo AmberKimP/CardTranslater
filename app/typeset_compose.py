@@ -1061,13 +1061,17 @@ def _compose_part(pages: list[int], k: int, project_dir: str, erase_run: str, me
     src_doc = pymupdf.open(stream=project.source_pdf.read_bytes(), filetype="pdf")
     er_doc = pymupdf.open(stream=erased_pdf_path(Path(erase_run)).read_bytes(), filetype="pdf")
     try:
-        return _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, Path(run_dir),
-                              Path(run_dir) / f".part-{k:03d}.pdf",
-                              lambda stage, d, t, msg, page=None: tick(ProgressEvent(stage, d, t, msg, page)),
-                              worker_cancel(), up_cfg)
+        out = _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, Path(run_dir),
+                             Path(run_dir) / f".part-{k:03d}.pdf",
+                             lambda stage, d, t, msg, page=None: tick(ProgressEvent(stage, d, t, msg, page)),
+                             worker_cancel(), up_cfg)
     finally:
         src_doc.close()
         er_doc.close()
+    from app.parallel import write_part_digests
+
+    write_part_digests(Path(run_dir) / f".part-{k:03d}.pdf")  # 합칠 때 이 쪽들을 다시 그리지 않게
+    return out
 
 
 def _compose_parallel(project_dir, erase_run, pages, metas, cards, run_dir, out_pdf, workers, _p, cancel,

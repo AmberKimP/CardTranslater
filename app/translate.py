@@ -76,7 +76,12 @@ def _schema() -> dict:
 # ---------------------------------------------------------------- 용어 검사
 def terms_in(text: str, glossary: list[dict]) -> list[dict]:
     """원문에 들어 있는 확정 용어 (긴 용어 우선). 짧은 용어가 더 긴 용어 안에만 들어 있으면 뺀다
-    (예: ガストラップドア 안의 トラップ — 이름 용어 '가스 트랩도어'를 따르므로 '함정'을 요구하지 않는다)."""
+    (예: ガストラップドア 안의 トラップ — 이름 용어 '가스 트랩도어'를 따르므로 '함정'을 요구하지 않는다).
+    josa.same_inputs() 안에서는 같은 원문·용어집이면 한 번만 찾는다."""
+    return list(josa.remembered("terms_in", (glossary,), text, lambda: _terms_in(text, glossary)))
+
+
+def _terms_in(text: str, glossary: list[dict]) -> list[dict]:
     from app.glossary import is_phrase, occurrences
 
     out = []

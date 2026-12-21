@@ -10,6 +10,39 @@
 from __future__ import annotations
 
 import re
+import threading
+from contextlib import contextmanager
+
+_SCOPE = threading.local()  # same_inputs() 안에서만 쓰는 계산 기억 (스레드마다 따로)
+
+
+@contextmanager
+def same_inputs():
+    """이 안에서는 같은 사전·용어집 객체로 구한 아이콘 이름(icon_words·_icon_endings)과 원문의 용어(translate.terms_in)를
+    다시 구하지 않는다. 검수 줄처럼 같은 사전·용어집으로 칸 수십 개를 검사할 때 쓴다 (칸마다 다시 구해 홈 화면이 0.7초 멈춤).
+    안에서 사전·용어집 객체를 고치면 안 된다 (객체가 같으면 같은 값으로 본다)."""
+    old = getattr(_SCOPE, "memo", None)
+    if old is None:
+        _SCOPE.memo = {}
+    try:
+        yield
+    finally:
+        if old is None:
+            _SCOPE.memo = None
+
+
+def remembered(kind: str, objs: tuple, extra, fn):
+    """same_inputs() 안이면 (kind, objs의 객체, extra)마다 fn()을 한 번만 부른다. 밖이면 늘 fn()."""
+    memo = getattr(_SCOPE, "memo", None)
+    if memo is None:
+        return fn()
+    key = (kind, tuple(map(id, objs)), extra)
+    hit = memo.get(key)
+    if hit is not None and all(a is b for a, b in zip(hit[0], objs)):
+        return hit[1]
+    value = fn()
+    memo[key] = (objs, value)  # 객체를 붙잡아 두어 같은 id가 다른 객체에 다시 쓰이지 않게
+    return value
 
 # 낱말 바로 뒤에 붙어도 낱말이 끝난 것으로 보는 조사 (긴 것 먼저). 이 밖의 한글이 붙으면 다른 낱말일 수 있다
 TERM_JOSA = ("으로서", "으로써", "에서", "에게", "까지", "부터", "보다", "처럼", "으로", "이다", "이며", "이고", "이나",
@@ -78,6 +111,10 @@ def josa_after(text: str, end: int) -> tuple[str, str | None]:
 def icon_words(icons: dict | None, terms: list[dict]) -> dict[str, str]:
     """아이콘의 한국어 이름 {아이콘: 이름}. 뜻(meaning)이 한글이면 그것, 아니면 뜻을 원문으로 하는 용어의 번역.
     그대로 없으면 뜻의 괄호 설명을 떼고 한 번 더 찾는다. 이름을 모르는 아이콘은 넣지 않는다."""
+    return dict(remembered("icon_words", (icons, terms), None, lambda: _icon_words(icons, terms)))
+
+
+def _icon_words(icons: dict | None, terms: list[dict]) -> dict[str, str]:
     by_source: dict[str, str] = {}
     for t in terms:
         for v in t.get("variants") or []:
@@ -103,6 +140,10 @@ def _is_wrong(word: str, josa: str, *, term: bool) -> bool:
 def _icon_endings(icons: dict | None, terms: list[dict]) -> dict[str, str]:
     """아이콘을 소리 내어 읽은 끝말 {아이콘: 말}: 이름(icon_words), 없으면 뜻의 끝에서 확실히 아는 것
     (数字3のカード -> カード의 번역, カード2枚 -> 장, 剣3 -> 삼). 둘 가운데 하나를 골라야 하는 자리에만 쓴다."""
+    return dict(remembered("icon_endings", (icons, terms), None, lambda: _icon_endings_of(icons, terms)))
+
+
+def _icon_endings_of(icons: dict | None, terms: list[dict]) -> dict[str, str]:
     out = icon_words(icons, terms)
     heads = {}
     for name, e in (icons or {}).items():

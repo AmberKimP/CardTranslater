@@ -1746,7 +1746,52 @@ def test_home_buttons_follow_selection(qapp, tmp_path):
     assert not home.b_open.isEnabled()
     home.tree.setCurrentItem(g.child(0))
     assert home.b_open.isEnabled() and home.b_delete.isEnabled() and home.b_delete.text() == "프로젝트 삭제…"
+    from PySide6.QtCore import QThreadPool
+
+    QThreadPool.globalInstance().waitForDone(10000)  # 다음 할 일 열은 작업 스레드가 채운다
+    qapp.processEvents()
     assert g.child(0).text(2)  # 다음 할 일 열
+    nxt = g.child(0).text(2)
+    home.refresh()  # 다시 새로 고치면 지난번 값을 먼저 보인다 (빈칸으로 깜빡이지 않게)
+    assert home.tree.topLevelItem(0).child(0).text(2) == nxt
+
+
+def test_home_next_steps_from_old_refresh_do_not_overwrite_new_list(qapp, tmp_path, monkeypatch):
+    """늦게 끝난 예전 새로 고침의 ‘다음 할 일’은 지금 목록에 쓰지도, 새 값 대신 기억하지도 않는다.
+    작업이 도는 동안 다시 새로 고치면 두 번째 작업을 겹쳐 띄우지 않고, 끝난 뒤 새 목록으로 한 번 더 구한다."""
+    from PySide6.QtCore import QThreadPool
+
+    from app.qt import worker as worker_mod
+    from app.qt.main import MainWindow
+
+    _project(tmp_path)
+    win = MainWindow(root=tmp_path)
+    home = win.home
+    QThreadPool.globalInstance().waitForDone(10000)
+    qapp.processEvents()
+    it = home.tree.topLevelItem(0).child(0)
+    from PySide6.QtCore import Qt
+
+    pdir = str(it.data(0, Qt.ItemDataRole.UserRole)[1]["dir"])
+    home._next_steps_done((home._next_gen + 1, {pdir: "새 값"}))  # 지금 차례보다 새 결과가 먼저 들어옴
+    QThreadPool.globalInstance().waitForDone(10000)  # 차례가 달라 다시 구한 작업
+    qapp.processEvents()
+    home._next_steps_done((home._next_gen - 1, {pdir: "예전 값"}))
+    QThreadPool.globalInstance().waitForDone(10000)
+    qapp.processEvents()
+    assert it.text(2) != "예전 값" and home._next_known[pdir] != "예전 값"
+
+    started = []
+    real_start = worker_mod.start
+    monkeypatch.setattr(worker_mod, "start", lambda job: started.append(job) or real_start(job))
+    home.refresh()
+    home.refresh()  # 첫 작업이 끝나기 전
+    assert len(started) == 1
+    QThreadPool.globalInstance().waitForDone(10000)
+    qapp.processEvents()
+    QThreadPool.globalInstance().waitForDone(10000)
+    qapp.processEvents()
+    assert len(started) == 2 and home._next_job is None  # 끝난 뒤 새 목록으로 한 번 더
 
 
 def test_region_editor_guide_form_hint_and_save_button(qapp, tmp_path):
@@ -2925,7 +2970,8 @@ def test_background_erase_starts_after_glossary_step_reerases_changed_and_boosts
     started = []
 
     def run_now(job):  # 작업 스레드 대신 바로 (테스트가 기다리지 않게)
-        started.append(job)
+        if not job.quiet:  # 홈 목록의 ‘다음 할 일’ 같은 조용한 화면용 작업은 세지 않는다
+            started.append(job)
         job.run()
         return job
     monkeypatch.setattr(bg_erase.worker, "start", run_now)

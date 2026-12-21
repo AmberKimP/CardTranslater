@@ -170,9 +170,10 @@ def _describe(args, kwargs) -> str:
 _running: set[Job] = set()  # 끝나기 전에 가비지 컬렉션되지 않게
 
 
-def running_count() -> int:
-    """지금 작업 스레드에서 도는(또는 줄 선) 작업 수."""
-    return len(_running)
+def running_count(quiet: bool = True) -> int:
+    """지금 작업 스레드에서 도는(또는 줄 선) 작업 수. quiet=False면 조용한 작업(화면용 짧은 읽기: 홈 목록의 다음 할 일,
+    미리 보기)은 세지 않는다 (창을 닫을 때 ‘진행 중인 작업’으로 묻지 않게)."""
+    return len(_running) if quiet else sum(1 for j in _running if not j.quiet)
 
 
 def start(job: Job) -> Job:
@@ -206,7 +207,7 @@ def chime_all_done(started: float, last: Job | None = None) -> None:
     """뒤에서 여러 작업으로 나눠 한 일(chime=False인 작업들)이 모두 끝남: started(time.monotonic())부터 오래 걸렸으면 소리 한 번.
     다른 작업(예: 화면의 번역)이 아직 돌고 있으면 내지 않는다: 그 작업이 끝난 것처럼 들린다.
     last: 방금 끝난 마지막 작업 (아직 _running에 남아 있을 수 있어 세지 않는다)."""
-    if any(j is not last for j in _running):
+    if any(j is not last and not j.quiet for j in _running):  # 조용한 작업(화면용 짧은 읽기)은 세지 않는다
         return
     _done_sound(time.monotonic() - started)
 
