@@ -268,7 +268,7 @@ def _environment() -> dict:
     from app.version import VERSION
 
     build = applog.build_info()
-    return {"version": VERSION, "commit": build.get("commit"), "os": platform.platform(),
+    return {"version": VERSION, "commit": build.get("commit"), "tree": build.get("tree"), "os": platform.platform(),
             "python": sys.version.split()[0], "frozen": bool(getattr(sys, "frozen", False)), "pid": os.getpid(),
             "cpus": os.cpu_count()}
 

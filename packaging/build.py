@@ -57,6 +57,24 @@ def stage_fonts(dst: Path, families: set[str] | None = None) -> int:
     return n
 
 
+def worktree_tree(work: Path) -> str | None:
+    """작업 트리(커밋하지 않은 수정·새 파일 포함, .gitignore 제외)의 git 트리 해시 (앞 12자). 실패하면 None.
+    commit이 ‘+수정’으로 남아도, 나중에 `git rev-parse <커밋>^{tree}`와 같으면 그 커밋과 같은 코드로 만든 것이다.
+    진짜 인덱스는 건드리지 않게 임시 인덱스 파일에 담아 계산한다."""
+    index = work / "build_tree.index"
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+    try:
+        index.unlink(missing_ok=True)
+        for cmd in (["git", "read-tree", "HEAD"], ["git", "add", "-A"]):
+            subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, check=True)
+        out = subprocess.run(["git", "write-tree"], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
+        return out.stdout.strip()[:12] or None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    finally:
+        index.unlink(missing_ok=True)
+
+
 def build() -> Path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import license_check  # 같은 폴더 (packaging/)
@@ -77,7 +95,8 @@ def build() -> Path:
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True)
     dirty = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     info.write_text(json.dumps({"version": VERSION, "built": time.strftime("%Y-%m-%d %H:%M"),
-                                "commit": commit.stdout.strip() + ("+수정" if dirty else "")}, ensure_ascii=False),
+                                "commit": commit.stdout.strip() + ("+수정" if dirty else ""),
+                                "tree": worktree_tree(work)}, ensure_ascii=False),
                     encoding="utf-8")
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed", "--name", NAME,
             "--distpath", str(work / "dist"), "--workpath", str(work / "pyi"), "--specpath", str(work),

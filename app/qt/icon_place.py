@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import functools
 import inspect
+import time
+
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
+
+from app.service import eventlog
 
 
 def busy(fn):
@@ -79,6 +83,8 @@ class IconPlaceView(QWidget):
         self._press = None  # 누른 화면 자리 (끌지 않고 뗐는지 보려고)
         self.zoom = 1.0
         self._pan = [0.0, 0.0]
+        self._win_size = None  # 지난 크기 바뀜 때의 창 크기 (_note_rescale)
+        self._rescale_at = 0.0
         self.setMinimumSize(300, 200)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setMouseTracking(True)
@@ -189,6 +195,34 @@ class IconPlaceView(QWidget):
     def resizeEvent(self, e):  # noqa: N802 - Qt 이름
         super().resizeEvent(e)
         self.place_float()
+        self._note_rescale(e.oldSize(), e.size())
+
+    def _note_rescale(self, old, new) -> None:
+        """창 크기는 그대로인데 그림 칸만 커지거나 작아져 보이는 배율이 바뀌면 이벤트 로그에 남긴다 (ui.rescale).
+        알림 글이 머리 줄을 높여 그림이 줄던 버그(0c818f4)가 다시 나는지 로그로 본다. 칸 나누기를 끄는 동안 쏟아지지
+        않게 1초에 한 번만. 크기·배율만 남긴다."""
+        win = self.window()
+        ws = (win.width(), win.height()) if win is not None else None
+        prev, self._win_size = self._win_size, ws
+        w, h = self._pm.width(), self._pm.height()
+        if prev is None or ws != prev or not w or not h or not old.isValid() or old == new:
+            return
+
+        def fit(sz) -> float:  # _base와 같은 식 (크기만 다르게)
+            return max(1e-3, min((sz.width() - 16) / w, (sz.height() - 16) / h, 3.0))
+
+        s0, s1 = fit(old) * self.zoom, fit(new) * self.zoom
+        now = time.monotonic()
+        if abs(s1 - s0) < 0.01 * s0 or now - self._rescale_at < 1.0:
+            return
+        self._rescale_at = now
+        try:
+            from app.qt import ui_codes  # 창 번호만 (ui_codes가 이 모듈을 부르지 않게 늦게)
+            eventlog.emit("ui.rescale", win=ui_codes.code_of(win), w_from=old.width(), h_from=old.height(),
+                          w_to=new.width(), h_to=new.height(), scale_from=round(s0 * 100, 1),
+                          scale_to=round(s1 * 100, 1), zoom=round(self.zoom * 100))
+        except Exception:  # noqa: BLE001 - 기록 때문에 화면이 멈추면 안 된다
+            pass
 
     # ------------------------------------------------------------ 그리기
     def paintEvent(self, _e):

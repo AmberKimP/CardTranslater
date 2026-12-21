@@ -756,6 +756,13 @@ def compose(project_dir: Path | str, *, excel: Path | str | None = None, cleared
     return res
 
 
+def _doubled_numbers(rep: dict) -> int | None:
+    """새로 넣은 쪽에서 아이콘 그림의 숫자와 겹쳐 뺀 글자 숫자의 수 (예전 결과를 그대로 쓴 쪽은 세지 않는다). 없으면 None."""
+    n = sum(int((r or {}).get("doubled_numbers") or 0) for pr in rep.get("pages_detail") or [] if not pr.get("reused")
+            for r in (pr.get("regions") or {}).values())
+    return n or None
+
+
 @eventlog.traced("file", lambda project, *a, test=False, **k: {
     "step": "compose", **eventlog.where(project.root), "test": test})
 def _compose_into_final(project, cleared_dir: Path, cards: dict | None, source: str, progress, cancel, *,
@@ -777,6 +784,7 @@ def _compose_into_final(project, cleared_dir: Path, cards: dict | None, source: 
                                     progress=progress, cancel=cancel, reuse_dir=reuse)
         rep = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
         summary = rep["status_summary"]
+        eventlog.add(doubled_numbers=_doubled_numbers(rep))
         if code:
             _discard(run_dir, final_dir)
             return ComposeResult("failed", final_dir, issues=issues, status_summary=summary, rows=rows,

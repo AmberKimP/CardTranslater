@@ -336,6 +336,7 @@ def _compose_text_region(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict,
     text = entry.get("ko")
     text, doubled = drop_doubled_numbers(text, style_d.get("icon_numbers"))
     if doubled:
+        rec["doubled_numbers"] = doubled  # 이벤트 로그에는 개수만 (service._doubled_numbers)
         rec["warnings"].append(f"아이콘 그림에 든 숫자가 옆 글자로도 있어 글자 쪽을 뺌 ({doubled}곳)")
     # ②에서 정한 문단 나눔 (문단마다 다른 글꼴 영역만, 번역문 줄 번호. extract.with_paragraph_breaks가 붙임)
     para_breaks = entry.get("paragraph_breaks") if style_d.get("font_mode") == "sentence" else None

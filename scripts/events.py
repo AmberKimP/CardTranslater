@@ -231,7 +231,7 @@ def cmd_runs(runs, args, live):
     for r in reversed(runs):
         ends = [o["end"] for o in r.ops.values() if o.get("end", {}).get("ev") == "job.end"]
         out.append({"run": r.id, "state": r.state(live), "start": r.info.get("ts"), "last": r.events[-1]["ts"],
-                    **_keep(r.info, "kind", "version", "commit", "pid"), **_keep(r.end or {}, "exit_code", "dropped"),
+                    **_keep(r.info, "kind", "version", "commit", "tree", "pid"), **_keep(r.end or {}, "exit_code", "dropped"),
                     "jobs": dict(Counter(e["outcome"] for e in ends)),
                     "open_ops": sum("end" not in o for o in r.ops.values()), "files": r.files})
     return out
@@ -420,7 +420,7 @@ def cmd_ui(runs, args, live):
         last = r.events[-1]["mono"]
         jobs = [_span(o, last) for o in r.ops.values() if (o.get("end") or o["start"])["ev"].startswith("job.")]
         for e in r.events:
-            if not e["ev"].startswith("ui.") or e["ev"] == "ui.stall":
+            if not e["ev"].startswith("ui.") or e["ev"] in ("ui.stall", "ui.rescale"):  # 창 표가 아님 (stalls·recent로 본다)
                 continue
             w = win[(e["win"], e.get("by") if e["win"] == "0Z" else None)]
             if e["ev"] == "ui.open":

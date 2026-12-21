@@ -1408,3 +1408,35 @@ def test_dragging_a_box_keeps_picture_size_and_zoom(qapp, tmp_path, size):
     v.flash_label.setText("다른 글")  # flash() 밖에서 바꾸면 옛 알림을 그리지 않는다
     assert not v.flash_label._plain
     v.close()
+
+
+def test_picture_shrinking_inside_same_window_is_logged(qapp, monkeypatch):
+    """창 크기는 그대로인데 그림 칸만 줄어 보이는 배율이 바뀌면 ui.rescale을 남긴다 (0c818f4 같은 버그를 로그로 본다).
+    창째 크기가 바뀌면 남기지 않고, 1초 안에 거듭 줄면 한 번만."""
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from app.qt import icon_place
+
+    got = []
+    monkeypatch.setattr(icon_place.eventlog, "emit", lambda ev, **f: got.append((ev, f)))
+    win = QWidget()
+    lay = QVBoxLayout(win)
+    view = _view_with_marks(qapp)
+    lay.addWidget(view)
+    win.resize(500, 400)
+    win.show()
+    QTest.qWaitForWindowExposed(win)
+    QTest.qWait(20)
+    got.clear()
+    win.resize(600, 500)  # 창째: 남기지 않음
+    QTest.qWait(20)
+    assert got == []
+    view.setMaximumHeight(view.height() - 100)  # 창은 그대로, 그림 칸만 줄어듦
+    QTest.qWait(20)
+    assert [ev for ev, _ in got] == ["ui.rescale"]
+    f = got[0][1]
+    assert f["h_to"] < f["h_from"] and f["scale_to"] < f["scale_from"] and f["zoom"] == 100
+    assert set(f) == {"win", "w_from", "h_from", "w_to", "h_to", "scale_from", "scale_to", "zoom"}  # 크기·배율만
+    view.setMaximumHeight(view.height() - 50)  # 1초 안: 다시 남기지 않음
+    QTest.qWait(20)
+    assert len(got) == 1
+    win.close()

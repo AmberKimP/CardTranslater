@@ -664,3 +664,17 @@ def test_other_commands(events, capsys):
     assert [e["ev"] for e in ask(capsys, "recent", "--limit", "2")["items"]] == ["job.end", "ai.end"]
     assert len(ask(capsys, "recent", "--ev", "file.")["items"]) == 4
     assert ask(capsys, "runs")["items"][0]["state"] == "running"  # 이 프로세스가 아직 돌고 있다
+
+
+def test_compose_counts_doubled_icon_numbers_only_on_new_pages():
+    """한글 넣기 끝 줄의 doubled_numbers: 아이콘 숫자와 겹쳐 뺀 글자 숫자의 수 (예전 결과를 그대로 쓴 쪽은 빼고)."""
+    from app.service._erase_compose import _doubled_numbers
+
+    rep = {"pages_detail": [
+        {"page": 1, "regions": {"본문": {"doubled_numbers": 2}, "이름": {}}},
+        {"page": 2, "regions": {"본문": {"doubled_numbers": 1}}},
+        {"page": 3, "reused": True, "regions": {"본문": {"doubled_numbers": 5}}},
+    ]}
+    assert _doubled_numbers(rep) == 3
+    assert _doubled_numbers({"pages_detail": [{"page": 1, "regions": {"본문": {}}}]}) is None
+    assert _doubled_numbers({}) is None
