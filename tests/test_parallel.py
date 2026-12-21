@@ -395,3 +395,22 @@ def test_run_or_fallback_does_not_hide_worker_crash_or_cancel(tmp_path):
         parallel.run_or_fallback(crashed, serial, tmp_path)
     with pytest.raises(service.Cancelled):
         parallel.run_or_fallback(cancelled, serial, tmp_path)
+
+
+def test_erase_region_detail_images_only_when_asked(tmp_path, monkeypatch):
+    """영역별 4줄 비교 그림·600dpi 이음새 그림은 앱이 읽지 않는 디버깅용: 환경 변수를 켤 때만 (카드 비교 그림은 늘)."""
+    from app.service import _erase_compose
+    from tests.test_qt import _translated_project
+
+    _info, fd = _translated_project(tmp_path)
+    monkeypatch.delenv(_erase_compose.DETAIL_ENV, raising=False)
+    plain = service.erase(fd, "1", test=True, out_root=tmp_path / "plain", workers=1)
+    monkeypatch.setenv(_erase_compose.DETAIL_ENV, "1")
+    detail = service.erase(fd, "1", test=True, out_root=tmp_path / "detail", workers=1)
+    assert plain.ok and detail.ok
+    names = sorted(p.name for p in (plain.output_dir / "compare").glob("*.png"))
+    assert names == ["p001_card.png"]
+    meta = json.loads((plain.output_dir / "meta" / "page-001.json").read_text(encoding="utf-8"))
+    assert not any(m.get("compare_png") for m in meta["regions"]) and meta["compare_card_png"].endswith("p001_card.png")
+    more = sorted(p.name for p in (detail.output_dir / "compare").glob("*.png"))
+    assert "p001_card.png" in more and len(more) > 1

@@ -88,8 +88,28 @@ def style_for_compose(file_dir: Path) -> dict:
     if info is None:
         return {}
     d = load_dictionary(info)
-    return {"icons_dir": str(icons_dir(info)),
-            "icon_scales": {n: float(e.get("scale", DEFAULT_SCALE)) for n, e in d["icons"].items()}}
+    out = {"icons_dir": str(icons_dir(info)),
+           "icon_scales": {n: float(e.get("scale", DEFAULT_SCALE)) for n, e in d["icons"].items()}}
+    nums = {n: num for n, e in d["icons"].items() if (num := entry_number(e))}
+    if nums:  # 없으면 키를 넣지 않는다 (서식이 같으면 한글 넣기 결과를 다시 쓰는 지문이 바뀌지 않게)
+        out["icon_numbers"] = nums
+    return out
+
+
+def drop_doubled_numbers(text: str, numbers: dict[str, str] | None) -> tuple[str, int]:
+    """그림에 숫자를 넣은 아이콘(사전 number) 바로 옆에 같은 숫자가 글자로도 있으면 글자 쪽을 뺀다 ("3 [[별_3]]" → "[[별_3]]").
+    확정 때 원문에서 숫자를 빼지 못했거나 번역이 숫자를 남긴 경우 숫자가 두 번 찍혔다 ("3 3✦"). 뺀 수를 함께 돌려준다."""
+    if not text or not numbers:
+        return text, 0
+    count = 0
+    for name, num in numbers.items():
+        tok = re.escape(f"[[{name}]]")
+        n = re.escape(num)
+        pats = (rf"(?<![\w.,]){n}[ \u00a0]*(?={tok})", rf"(?<={tok})[ \u00a0]*{n}(?![\w,]|\.\d)")
+        for pat in pats:
+            text, k = re.subn(pat, "", text)
+            count += k
+    return text, count
 
 
 # ---------------------------------------------------------------- 이미지

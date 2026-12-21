@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
@@ -32,6 +33,15 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8").stdout
 
 
+def _active(state: Path) -> bool:
+    """끝난(`active: false`) 상태 파일은 다른 세션이 남긴 것이라 막지 않는다 (1.61.3·1.63.1에서 여기서 멈춤).
+    읽지 못하면 막는 쪽으로."""
+    try:
+        return json.loads(state.read_text(encoding="utf-8")).get("active", True) is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
 def checks() -> list[str]:
     """멈춰야 할 문제 목록 (비면 통과)."""
     v, bad = version(), []
@@ -44,7 +54,7 @@ def checks() -> list[str]:
         bad.append(f"태그 v{v}가 이미 있음: 버전을 올리세요 (태그 붙은 버전에는 덧붙이지 않는다)")
     if any(line[3:].startswith("Samples/") for line in git("status", "--porcelain").splitlines() if line[0] not in " ?"):
         bad.append("Samples/(사용자 스캔)가 스테이지에 있음: git restore --staged Samples")
-    states = list((ROOT / ".omc" / "state").glob("**/autopilot-state.json"))
+    states = [p for p in (ROOT / ".omc" / "state").glob("**/autopilot-state.json") if _active(p)]
     if states:
         # cancel만 하면 그 실행에서 배운 것이 사라진다 (12-03·12-08 세 번 closeout 없이 끝남)
         bad.append("autopilot 상태가 남아 있어 git push가 막힘: 먼저 .omc/notepads/autopilot/problems.md에 이번 실행에서 "

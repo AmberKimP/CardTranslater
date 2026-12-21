@@ -191,6 +191,8 @@ def test_crash_fails_closed_when_python_is_in_the_command(monkeypatch, capsys):
         payload = json.dumps({"tool_input": {"command": command}}).encode("utf-8")
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8"))
         assert hook.main() == code, command
+    # 스레드 안 오류가 ‘시간 초과’가 아니라 그 오류 이름으로 알려진다 (스레드에서 처리 안 된 예외 경고도 없음)
+    assert "ValueError: 시험용 오류" in capsys.readouterr().err
 
 
 def _run(command: str) -> subprocess.CompletedProcess:

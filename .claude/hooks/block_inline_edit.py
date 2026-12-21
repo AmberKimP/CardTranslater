@@ -266,11 +266,21 @@ def main() -> int:
         if len(command) > MAX_LEN:
             raise ValueError(f"명령이 {len(command)}자로 너무 깁니다 (한도 {MAX_LEN})")
         box: list = []
-        th = threading.Thread(target=lambda: box.append(blocked(command)), daemon=True)
+
+        def run() -> None:
+            # 스레드 안 예외는 main의 except에 닿지 않고 ‘시간 초과’로 보였다: 받아서 넘긴다
+            try:
+                box.append(blocked(command))
+            except Exception as e:  # noqa: BLE001
+                box.append(e)
+
+        th = threading.Thread(target=run, daemon=True)
         th.start()
         th.join(TIME_LIMIT)
         if not box:
             raise TimeoutError(f"{TIME_LIMIT:.0f}초 안에 다 읽지 못함")
+        if isinstance(box[0], Exception):
+            raise box[0]
         hit = box[0]
     except Exception as e:  # noqa: BLE001 - 훅이 죽으면(종료 코드 1) 명령이 그냥 돈다: 파이썬이 보이면 막는 쪽으로
         if not _HAS_PY.search(command):

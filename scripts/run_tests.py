@@ -46,7 +46,7 @@ GROUPS: dict[str, list[str]] = {
                "reset_pause", "test_runs", "glossary", "upscale", "region_text_only", "llm_local", "fill_icon_names_rows"],
     "log": ["applog*", "eventlog", "log_insights", "ui_log", "ui_usage_script", "qt_worker", "cancel_claude", "cli"],
     "cli": ["cli", "llm_local", "eventlog", "formats"],
-    "tools": ["hook_*", "regress", "release_notes", "ui_usage_script", "local_read_script", "log_insights", "eventlog",
+    "tools": ["hook_*", "regress", "release_notes", "release_checks", "ui_usage_script", "local_read_script", "log_insights", "eventlog",
               "run_tests_script", "font_pack"],
 }
 

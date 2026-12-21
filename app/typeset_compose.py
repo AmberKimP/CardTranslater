@@ -23,6 +23,7 @@ import pymupdf
 
 from app.jsonio import write_json
 from app import report
+from app.icons import drop_doubled_numbers
 from app.icons import style_for_compose as icon_style_for
 from app.project import ensure_not_source, load_project, parse_page_spec, sha256_file
 from app.typeset_layout import wrap_sentence_fonts
@@ -333,6 +334,9 @@ def _compose_text_region(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict,
                          base_dir: Path, region_erase: dict | None, sentence_fonts: dict | None, rec: dict) -> None:
     """이름·본문 영역: 원문 줄 자리대로, 안 되면 영역 전체에 넣는다. 기록은 rec에."""
     text = entry.get("ko")
+    text, doubled = drop_doubled_numbers(text, style_d.get("icon_numbers"))
+    if doubled:
+        rec["warnings"].append(f"아이콘 그림에 든 숫자가 옆 글자로도 있어 글자 쪽을 뺌 ({doubled}곳)")
     # ②에서 정한 문단 나눔 (문단마다 다른 글꼴 영역만, 번역문 줄 번호. extract.with_paragraph_breaks가 붙임)
     para_breaks = entry.get("paragraph_breaks") if style_d.get("font_mode") == "sentence" else None
     if not isinstance(para_breaks, list):

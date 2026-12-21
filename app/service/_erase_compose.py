@@ -473,6 +473,14 @@ def _verify(pymupdf, project, pages, page_metas, results, src_doc, check, run_di
 
 PNG_PENDING = 3  # 프로세스마다 기다리는 비교 그림 수 (한 장이 수십 MB: 작업 프로세스 수 × 이만큼이 메모리에 쌓인다)
 
+# 영역별 비교 그림(원본·결과·그림 층·마스크 4줄을 2배로, 쪽마다 약 30MB)과 600dpi 이음새 그림은 앱이 읽지 않는 디버깅용이라
+# 이 환경 변수가 켜져 있을 때만 만든다 (12-21 사용자 결정: 확인 단계에서 가장 큰 비용). 카드 전체 비교 그림은 늘 만든다.
+DETAIL_ENV = "CARDTRANSLATER_ERASE_DETAIL"
+
+
+def detail_images() -> bool:
+    return os.environ.get(DETAIL_ENV, "").strip() not in ("", "0")
+
 
 def _verify_pages(pymupdf, pages, page_metas, results, src_doc, check, run_dir, progress, cancel, bs) -> list:
     n = len(pages)
@@ -540,8 +548,9 @@ def _verify_pages(pymupdf, pages, page_metas, results, src_doc, check, run_dir, 
         }
 
         region_names = [m["name"] for m in page_metas[i]["regions"]]
+        detail = detail_images()
         # 다른 해상도(600dpi)에서 패치 경계 확인용 확대
-        for pt in page_metas[i]["patches"]:
+        for pt in page_metas[i]["patches"] if detail else []:
             r = pymupdf.Rect(pt["bbox_pt"])
             clip = pymupdf.Rect(r.x0 - 4, r.y0 - 4, min(r.x0 + 60, r.x1 + 4), r.y1 + 4) & sp.rect
             a = sp.get_pixmap(dpi=600, clip=clip, alpha=False)
@@ -557,7 +566,7 @@ def _verify_pages(pymupdf, pages, page_metas, results, src_doc, check, run_dir, 
         tag = f"p{pno:03d}"
         bs.save(report.side_by_side(before, after), pdir / f"{tag}_card.png")
         res = results[i]
-        if vector and res.clean is None:  # 벡터 쪽: 영역마다 원본·결과 렌더를 나란히
+        if detail and vector and res.clean is None:  # 벡터 쪽: 영역마다 원본·결과 렌더를 나란히
             for ri, m in enumerate(page_metas[i]["regions"]):
                 if not m.get("work_rect_px"):
                     continue
@@ -568,7 +577,7 @@ def _verify_pages(pymupdf, pages, page_metas, results, src_doc, check, run_dir, 
                 img = report.stacked([("ORIGINAL (rendered)", before[y0:y1, x0:x1]),
                                       ("RESULT (rendered, vector page)", after[y0:y1, x0:x1])], scale=2)
                 m["compare_png"] = str(bs.save(img, pdir / f"{tag}_{safe_name(m['name'], ri)}.png"))
-        if res.clean is None:  # 지울 영역이 없는 쪽 (아이콘만 있는 칸만 있었음): 카드 비교 그림만
+        if res.clean is None or not detail:  # 지울 영역이 없는 쪽(아이콘만 있는 칸만) 또는 디버깅 그림 끔: 카드 비교 그림만
             page_metas[i]["compare_card_png"] = str(pdir / f"{tag}_card.png")
             page_metas[i].setdefault("timing", {})["verify_s"] = round(time.monotonic() - t_page, 3)
             continue
