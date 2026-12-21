@@ -61,3 +61,62 @@ def save(img: Image.Image, path: Path) -> Path:
     else:
         img.save(path)
     return path
+
+
+class BackgroundSaver:
+    """비교 그림을 뒤에서 쓴다 (save와 같은 파일). Pillow는 PNG를 압축하는 동안 GIL을 놓으므로 다음 쪽 일과 겹쳐 돈다:
+    지우기 확인 단계 시간의 절반 이상이 이 압축이었다 (쪽마다 수천만 화소).
+
+        with report.BackgroundSaver() as bs:
+            p = bs.save(img, path)   # 경로는 바로 돌려준다 (파일은 with를 나올 때까지 다 쓴다)
+
+    with를 나올 때 모두 다 쓸 때까지 기다리고, 쓰다가 난 첫 오류를 낸다 (with 안에서 오류가 났으면 그 오류를 그대로 둔다).
+    기다리는 그림이 max_pending장을 넘으면 save가 기다린다 (큰 그림을 메모리에 쌓지 않게)."""
+
+    def __init__(self, workers: int = 3, max_pending: int = 8):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        self._pool = ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="png")
+        self._slots = threading.BoundedSemaphore(max(1, max_pending))
+        self._futures: list = []
+
+    def save(self, img: Image.Image, path: Path) -> Path:
+        self._slots.acquire()
+        try:
+            fut = self._pool.submit(save, img, path)
+        except BaseException:
+            self._slots.release()
+            raise
+        fut.add_done_callback(lambda _f: self._slots.release())
+        self._futures.append(fut)
+        return path
+
+    def wait(self) -> None:
+        """지금까지 맡긴 그림을 다 쓸 때까지 기다린다. 실패한 것이 있으면 첫 오류를 낸다."""
+        futures, self._futures = self._futures, []
+        first = None
+        for f in futures:
+            e = f.exception()
+            if e is not None and first is None:
+                first = e
+        if first is not None:
+            raise first
+
+    def __enter__(self) -> BackgroundSaver:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            if exc_type is None:
+                self.wait()
+            else:  # 이미 오류(취소 포함)가 났다: 아직 시작하지 않은 그림은 버리고, 쓰는 중인 것만 마저 쓴 뒤
+                # (반쯤 쓴 파일 없이, 부른 쪽이 작업 폴더를 지운 뒤에 파일이 생기지 않게) 그 오류만 올린다
+                for f in self._futures:
+                    f.cancel()
+                for f in self._futures:
+                    if not f.cancelled():
+                        f.exception()
+                self._futures = []
+        finally:
+            self._pool.shutdown(wait=True)

@@ -24,6 +24,15 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+def _drain(qapp):
+    """작업 스레드에서 그리는 미리 보기가 끝나고 결과 신호가 화면 스레드에 처리될 때까지."""
+    from PySide6.QtCore import QThreadPool
+
+    for _ in range(5):
+        QThreadPool.globalInstance().waitForDone(5000)
+        qapp.processEvents()
+
+
 # ---------------------------------------------------------------- 9A: 글자 위치 옮기기
 def test_result_viewer_moves_text_offset(qapp, tmp_path, monkeypatch):
     from app.qt import bg_erase
@@ -67,6 +76,7 @@ def test_result_viewer_nudge_buttons_show_arrows_and_preview_live(qapp, tmp_path
     monkeypatch.setattr(service, "card_preview", lambda *a, **k: (seen.append(k.get("offset")), real(*a, **k))[1])
     v.nudge_text(1, 0)
     v._offset_timer.timeout.emit()  # (기다리지 않고 바로)
+    _drain(qapp)
     assert seen and seen[-1] == (1.0, 0.0)
     png = real(fd, v._edit["page"], v._edit["region"], None, None, offset=(5.0, 0.0))
     assert png  # 옮긴 자리로도 그려진다
@@ -95,14 +105,17 @@ def test_result_viewer_preview_and_reset_keep_picture_size(qapp, tmp_path):
 
     assert ui_codes.button_code(v.preview_btn) == "9A-13"
     v.preview_btn.click()
+    _drain(qapp)
     same_size()
     v.nudge_text(1, 0)
     v._offset_timer.timeout.emit()  # 글을 옮겨도 칸 안이면 담는 자리는 그대로
+    _drain(qapp)
     same_size()
     reset = next(b for b in v.findChildren(type(v.preview_btn)) if ui_codes.button_code(b) == "9A-12")
     reset.click()
     assert v._offset() == (0.0, 0.0) and v._offset_timer.isActive()
     v._offset_timer.timeout.emit()
+    _drain(qapp)
     same_size()
     v.close()
 
@@ -127,7 +140,9 @@ def test_result_viewer_reset_redraws_preview_only_when_previewing(qapp, tmp_path
     assert drawn == [] and v._img_path is not None
     v.edit_text.setPlainText("바꾼 글")
     v.preview_btn.click()
+    _drain(qapp)
     v.reset_btn.click()
+    _drain(qapp)
     assert v.edit_text.toPlainText() == base and drawn == ["바꾼 글", base]
     v.close()
 
@@ -150,6 +165,7 @@ def test_result_viewer_live_preview_failure_does_not_pop_dialog(qapp, tmp_path, 
     monkeypatch.setattr(service, "card_preview", lambda *a, **k: None)
     v.nudge_text(1, 0)
     v._offset_timer.timeout.emit()
+    _drain(qapp)
     assert not popped and "미리 보기를 만들지 못했습니다" in v.edit_note.text()
 
     def boom(*a, **k):
@@ -157,10 +173,179 @@ def test_result_viewer_live_preview_failure_does_not_pop_dialog(qapp, tmp_path, 
 
     monkeypatch.setattr(service, "card_preview", boom)
     v._offset_timer.timeout.emit()
+    _drain(qapp)
     assert not popped and "깨짐" in v.edit_note.text()
     v.preview_btn.click()  # 사람이 누른 미리 보기는 창으로 알린다
+    _drain(qapp)
     assert popped == ["미리 보기를 만들지 못했습니다"]
     v.close()
+
+
+def _gated_preview(monkeypatch, png):
+    """card_preview 대신: 부를 때마다 (글, 겹침 수)를 적고 gate가 열릴 때까지 기다린다."""
+    import threading
+
+    gate, calls, running, overlap = threading.Event(), [], [0], [0]
+
+    def fake(fd, page, region, text, *a, **k):
+        running[0] += 1
+        overlap[0] = max(overlap[0], running[0])
+        calls.append(text)
+        gate.wait(5)
+        running[0] -= 1
+        return png
+
+    monkeypatch.setattr(service, "card_preview", fake)
+    return gate, calls, overlap
+
+
+def _viewer_for_preview(qapp, tmp_path):
+    from app.qt.results import ResultViewer
+    from tests.test_qt import _translated_project
+
+    info, fd = _translated_project(tmp_path)
+    service.erase_project(info.dir)
+    service.compose_project(info.dir)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.regions.setCurrentRow(1)
+    return v, fd
+
+
+def test_result_viewer_preview_is_single_flight_with_latest_follow_up(qapp, tmp_path, monkeypatch):
+    """그리는 중에 온 요청은 겹쳐 돌리지 않고, 끝난 뒤 최신 입력으로 딱 한 번 더 그린다. 닫으면 다시 시작하지 않는다."""
+    from PySide6.QtTest import QTest
+
+    v, fd = _viewer_for_preview(qapp, tmp_path)
+    real = service.card_preview
+    png = real(fd, v._edit["page"], v._edit["region"], None, None)
+    gate, calls, overlap = _gated_preview(monkeypatch, png)
+    v.edit_text.setPlainText("첫째")
+    v.preview_edit(silent=True)
+    for t in ("둘째", "셋째", "넷째"):
+        v.edit_text.setPlainText(t)
+        v.preview_edit(silent=True)
+    for _ in range(200):  # 작업 스레드가 첫 요청을 집을 때까지
+        if calls:
+            break
+        QTest.qWait(10)
+    assert v._pv_busy and v._pv_pending == (True, v._edit) and calls == ["첫째"]
+    gate.set()
+    _drain(qapp)
+    assert calls == ["첫째", "넷째"] and overlap[0] == 1 and not v._pv_busy and v._pv_pending is None
+    assert v._img_path is None  # 마지막 결과가 보임
+
+    gate.clear()
+    v.edit_text.setPlainText("다섯째")
+    v.preview_edit(silent=True)
+    v.preview_edit(silent=True)
+    monkeypatch.setattr(v, "_dirty", lambda: False)  # (저장 여부를 묻지 않고 닫기)
+    v.done(0)  # 닫으면 기다리던 요청은 없어진다
+    assert v._pv_pending is None
+    gate.set()
+    _drain(qapp)
+    assert calls == ["첫째", "넷째", "다섯째"]
+
+
+def test_result_viewer_reset_during_preview_redraws_with_reset_text(qapp, tmp_path, monkeypatch):
+    v, fd = _viewer_for_preview(qapp, tmp_path)
+    png = service.card_preview(fd, v._edit["page"], v._edit["region"], None, None)
+    gate, calls, _ = _gated_preview(monkeypatch, png)
+    base = v.edit_text.toPlainText()
+    v.edit_text.setPlainText("바꾼 글")
+    v.preview_edit(silent=True)  # 그리는 중 (아직 저장된 그림이 보임)
+    assert v._img_path is not None and v._pv_busy
+    gen = v._pv_gen
+    v.reset_btn.click()
+    assert v._pv_gen > gen and v._pv_pending == (True, v._edit)  # 옛 결과는 버리고 되돌린 글로 다시
+    gate.set()
+    _drain(qapp)
+    assert calls == ["바꾼 글", base] and v._img_path is None
+    v.close()
+
+
+def test_result_viewer_pending_preview_is_dropped_when_the_cell_changes(qapp, tmp_path, monkeypatch):
+    """그리는 사이 쌓인 요청은 그 칸의 것: 다른 칸으로 옮기면 그 칸에 묻지 않은 미리 보기를 그리지 않는다."""
+    from PySide6.QtTest import QTest
+
+    v, fd = _viewer_for_preview(qapp, tmp_path)
+    png = service.card_preview(fd, v._edit["page"], v._edit["region"], None, None)
+    gate, calls, _ = _gated_preview(monkeypatch, png)
+    v.edit_text.setPlainText("첫째")
+    v.preview_edit(silent=True)
+    v.edit_text.setPlainText("둘째")
+    v.preview_edit()  # 단추로 한 요청이 쌓임
+    for _ in range(200):
+        if calls:
+            break
+        QTest.qWait(10)
+    first = v._edit
+    monkeypatch.setattr(v, "_dirty", lambda: False)  # (저장 여부를 묻지 않고 옮기기)
+    v.regions.setCurrentRow(0)
+    assert v._edit is not first and v._pv_pending is not None
+    gate.set()
+    _drain(qapp)
+    assert calls == ["첫째"] and v._pv_pending is None and not v._pv_busy
+    v.close()
+
+
+def test_quiet_job_skips_event_log_and_stack(qapp, monkeypatch, caplog):
+    import logging
+
+    from PySide6.QtCore import QThreadPool
+
+    from app.qt import worker
+
+    opened = []
+    monkeypatch.setattr(worker.eventlog, "job", lambda *a, **k: opened.append(a) or (_ for _ in ()).throw(AssertionError))
+    got = []
+    ok = worker.Job(lambda t: t + "!", "비밀글", with_progress=False, chime=False, quiet=True)
+    ok.signals.done.connect(got.append)
+    bad = worker.Job(lambda t: 1 / 0, "비밀글", with_progress=False, chime=False, quiet=True)
+    bad.signals.failed.connect(got.append)
+    with caplog.at_level(logging.DEBUG, logger="cardtranslater.job"):
+        worker.start(ok)
+        worker.start(bad)
+        for _ in range(5):
+            QThreadPool.globalInstance().waitForDone(5000)
+            qapp.processEvents()
+    assert not opened and "비밀글!" in got and any("division" in str(g) for g in got)
+    assert all(r.levelno <= logging.DEBUG and not r.exc_info and "비밀글" not in r.getMessage() for r in caplog.records
+               if r.name == "cardtranslater.job")
+
+
+def test_result_viewer_preview_renders_off_the_ui_thread_and_drops_stale(qapp, tmp_path, monkeypatch):
+    """미리 보기는 작업 스레드에서 그리고(화면이 멈추지 않음), 새 요청·칸 바꿈·창 닫기 뒤에 온 옛 결과는 버린다."""
+    import threading
+
+    from app.qt.results import ResultViewer
+    from tests.test_qt import _translated_project
+
+    info, fd = _translated_project(tmp_path)
+    service.erase_project(info.dir)
+    service.compose_project(info.dir)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.regions.setCurrentRow(1)
+    ui, seen = threading.get_ident(), []
+    real = service.card_preview
+    monkeypatch.setattr(service, "card_preview", lambda *a, **k: (seen.append(threading.get_ident()), real(*a, **k))[1])
+    v.preview_btn.click()
+    assert "그리는 중" in v.edit_note.text() and v._img_path is not None  # 아직 저장된 그림
+    _drain(qapp)
+    assert seen and seen[0] != ui and v._img_path is None and "저장 전 미리 보기" in v.edit_note.text()
+
+    e, gen = v._edit, v._pv_gen
+    v.preview_edit(silent=True)
+    assert v._pv_gen == gen + 1
+    v._preview_done(gen, e, True, None, "옛 오류")  # 옛 번호
+    assert "옛 오류" not in v.edit_note.text()
+    v._preview_done(v._pv_gen, {}, True, None, "다른 칸")  # 다른 칸
+    assert "다른 칸" not in v.edit_note.text()
+    _drain(qapp)
+    before = v._pv_gen
+    v.done(0)
+    assert v._pv_gen == before + 1
+    v._preview_done(before, e, True, b"", None)  # 닫은 뒤에 온 옛 결과: 버리고, 죽지 않는다
+    assert "그려 볼 수 없습니다" not in v.edit_note.text()
 
 
 def _r9a_project(tmp_path, monkeypatch):

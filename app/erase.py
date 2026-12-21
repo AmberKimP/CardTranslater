@@ -44,7 +44,7 @@ from app.regions import (
 )
 
 from app.erase_fill import (  # noqa: F401 - 나눈 모듈의 이름도 예전처럼 app.erase.이름으로 쓴다
-    CleanParams, CleanResult, _deviation, _disk, clean_area, dark_ink, estimate_background, fill_background,
+    CleanParams, CleanResult, _deviation, _disk, channel_max, clean_area, dark_ink, estimate_background, fill_background,
     fill_box, luminance, non_paper_mask, normalized_blur, pushpull_fill, smooth_background, tall_ink_mask,
     text_ink_box, transfer_texture,
 )
@@ -149,21 +149,27 @@ class BackgroundImage:
 NO_BACKGROUND_MSG = "배경 이미지를 찾지 못했습니다 (순수 벡터 페이지는 아직 지원하지 않음)"
 
 
-def find_background_image_or_none(page) -> BackgroundImage | None:
+def find_background_image_or_none(page, infos: list | None = None) -> BackgroundImage | None:
     """find_background_image와 같되, 쪽을 덮는 배경 이미지가 없으면(벡터 인쇄 PDF) None."""
     try:
-        return find_background_image(page)
+        return find_background_image(page, infos)
     except RuntimeError as e:
         if str(e) != NO_BACKGROUND_MSG:
             raise
         return None
 
 
-def find_background_image(page) -> BackgroundImage:
-    """페이지 대부분을 덮는 가장 큰 이미지(xref 있는 것)."""
+def image_infos(page) -> list[dict]:
+    """쪽에 놓인 그림 목록 (page.get_image_info(xrefs=True)). xref를 맞추려고 그림마다 풀어 해시를 내므로 느리다
+    (300dpi 스캔 쪽 하나에 0.05~0.1초): 쪽을 바꾸지 않는 동안은 한 번 구해 find_background_image 등에 넘긴다."""
+    return page.get_image_info(xrefs=True)
+
+
+def find_background_image(page, infos: list | None = None) -> BackgroundImage:
+    """페이지 대부분을 덮는 가장 큰 이미지(xref 있는 것). infos: 이미 구한 image_infos(page) (바뀌지 않은 같은 쪽)."""
     prect = tuple(page.rect)
     best = None
-    for info in page.get_image_info(xrefs=True):
+    for info in (image_infos(page) if infos is None else infos):
         xref = info.get("xref", 0)
         bbox = tuple(info["bbox"])
         if xref <= 0:
@@ -611,6 +617,7 @@ class _PageCtx:
     forced_pt: list = field(default_factory=list)
     span_forced_pt: list = field(default_factory=list)
     mask_regions: dict = field(default_factory=dict)  # 글자 모양만 지울 영역 -> 방식
+    image_infos: list | None = None  # 바뀌기 전 쪽의 image_infos (배경 그림을 찾을 때 구한 것을 다시 쓴다)
 
     def to_px(self, b: Box) -> Box:
         return self.bg.pt_to_px(b)
@@ -655,7 +662,8 @@ def erase_page(page, template: RegionTemplate, sample: dict | None = None, seed:
     laps = Laps()
     doc = page.parent
     prect: Box = tuple(page.rect)
-    bg = find_background_image_or_none(page)
+    infos = image_infos(page)  # 레드랙션 전까지 쪽이 바뀌지 않는다: 영역 모으기(작은 인라인 그림)에서도 쓴다
+    bg = find_background_image_or_none(page, infos)
     if bg is None:  # 배경 스캔 이미지가 없는 벡터 인쇄 PDF: 텍스트 레이어 글자만 지운다 (app.erase_vector)
         from app.erase_vector import erase_vector_page
 
@@ -676,7 +684,7 @@ def erase_page(page, template: RegionTemplate, sample: dict | None = None, seed:
 
     laps.lap("render")
     protect_pt = [ratio_to_pt(p.rect, prect) for p in template.protect]
-    ctx = _PageCtx(page, template, bg, raw, before, size, prect, protect_pt, warnings)
+    ctx = _PageCtx(page, template, bg, raw, before, size, prect, protect_pt, warnings, image_infos=infos)
     # ---- 1. 영역마다 지울 글자·라벨·작업 범위 모으기
     _erase_collect_regions(ctx, sample, modes)
     # ---- 2. 레드랙션 (텍스트만)
@@ -729,7 +737,7 @@ def _erase_collect_regions(ctx: _PageCtx, sample: dict | None, modes: dict | Non
     page, bg = ctx.page, ctx.bg
     spans = page_spans(page)
     small_images = [
-        tuple(i["bbox"]) for i in page.get_image_info(xrefs=True)
+        tuple(i["bbox"]) for i in (image_infos(page) if ctx.image_infos is None else ctx.image_infos)
         if not (i.get("xref", 0) == bg.xref) and area(tuple(i["bbox"])) < 400
     ]
     used_spans: set[int] = set()
@@ -938,7 +946,7 @@ def _erase_clean_image(ctx: _PageCtx, params: CleanParams | None, seed: int, kee
     # 무조건 지울 픽셀: 텍스트 레이어가 실제로 칠한 픽셀(렌더 - 이미지 차이; 글자 모양 그대로)
     # + 태그 라벨 bbox + 인라인 이미지. span bbox 전체를 칠하지 않는 이유: bbox 안의 깨끗한
     # 종이 픽셀이 배경 추정에 필요하다.
-    glyph_m = np.abs(ctx.before[cy0:cy1, cx0:cx1].astype(np.int16) - raw[cy0:cy1, cx0:cx1].astype(np.int16)).max(axis=2) > 10
+    glyph_m = channel_max(np.abs(ctx.before[cy0:cy1, cx0:cx1].astype(np.int16) - raw[cy0:cy1, cx0:cx1].astype(np.int16))) > 10
     span_box_m = np.zeros((ch, cw), bool)
     for b in ctx.span_forced_pt:
         fill_box(span_box_m, local(px_box_outer(to_px(b), size)))

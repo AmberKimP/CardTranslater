@@ -158,6 +158,24 @@ def test_erase_stage_times_reach_the_file_event(events, caplog):
     assert sum("거의 못 찾음" in r.getMessage() for r in caplog.records) == 1
 
 
+def test_png_wait_is_a_stage_not_page_time(events):
+    """비교 그림을 마저 쓴 시간(묶음마다 마지막 쪽의 png_wait_s)은 단계 합에 더하고, 느린 쪽·쪽 일 시간에는 넣지 않는다."""
+    from app import runlog
+
+    def meta(p, wait=None):
+        t = {"erase_s": 1.0, "verify_s": 0.5, "stages_s": {"text": 1.0}}
+        if wait is not None:
+            t["png_wait_s"] = wait
+        return {"source_page": p, "timing": t}
+
+    metas = [meta(1), meta(2, 4.0), meta(3), meta(4, 2.5)]  # 묶음 둘 (2쪽·4쪽이 각 묶음의 끝)
+    with eventlog.op("file", step="erase"):
+        runlog.log_erase("p", metas, 5.0, 2)
+    end = events("file.end")[0]
+    assert end["stages_ms"] == {"text": 4000, "verify": 2000, "png_wait": 6500}
+    assert end["page_work_ms"] == 6000 and {s["ms"] for s in end["slowest"]} == {1500}
+
+
 def test_progress_keeps_every_page_but_not_every_tick(events):
     with eventlog.job("j", "cli"):
         for page in (1, 1, 2, None, None, None):

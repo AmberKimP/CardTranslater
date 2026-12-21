@@ -57,6 +57,34 @@ def test_ink_icon_draws_only_ink_at_measured_height(tmp_path):
     assert abs(ink.width / ink.height - 82 / 102) < 0.02 and abs(plain.width / plain.height - 110 / 133) < 0.02
 
 
+def test_icon_size_reads_the_picture_once_until_it_changes(tmp_path, monkeypatch):
+    """줄을 나눌 때 글자마다 폭을 잰다: 아이콘 그림을 매번 열면 한 칸에 1~2초가 걸렸다 (1.62.0 stalls)."""
+    import os
+
+    from app import typeset
+
+    p = _icon(tmp_path)
+    opened = []
+    class Counting(typeset.pymupdf.Pixmap):  # 다른 곳의 isinstance(…, Pixmap)도 그대로 되게 갈래로
+        def __init__(self, *a):
+            opened.append(a)
+            super().__init__(*a)
+
+    monkeypatch.setattr(typeset.pymupdf, "Pixmap", Counting)
+    m = typeset.FontMeasurer(TextStyle(font_file="fonts/notosanskr/NotoSansKR-Regular.ttf", icons_dir=str(tmp_path),
+                                       fixed_size_pt=6))
+    w, h = m.icon_size("hat", 6)
+    for _ in range(50):
+        assert m.icon_size("hat", 6) == (w, h)
+    assert len(opened) == 1 and abs(w / h - 110 / 133) < 1e-6
+    Image.new("RGBA", (40, 20), (0, 0, 0, 255)).save(p)  # 그림을 바꾸면 다시 잰다
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    w, h = m.icon_size("hat", 6)
+    assert len(opened) == 2 and abs(w / h - 2) < 1e-6
+    assert m.icon_size("nothing", 6)[0] == m.icon_size("nothing", 6)[1]  # 없는 그림은 정사각형
+
+
 def _line(box, src, gh=4.08):
     return {"bbox_pt": list(box), "glyph_h_pt": gh, "_src": src}
 

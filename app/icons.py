@@ -20,11 +20,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import shutil
+import threading
 import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -144,14 +147,39 @@ def region_box_to_pt(page_rect, region, box) -> list[float] | None:
     return None
 
 
-def _ink(img: np.ndarray, em_px: float) -> np.ndarray:
-    """글자·아이콘 잉크: 주변 종이보다 어두운 픽셀, 또는 채도가 높고 조금이라도 어두운 픽셀(색 아이콘)."""
-    from app.erase_fill import ink_depth
+_INK_CACHE: OrderedDict = OrderedDict()  # (그림 내용 해시, 모양, bg_px) -> 잉크. 같은 영역 그림을 아이콘마다 다시 재지 않게
+_INK_CACHE_MAX = 8
+_INK_LOCK = threading.Lock()  # 화면의 작업 스레드 여럿이 함께 쓸 수 있다
 
+
+def _ink(img: np.ndarray, em_px: float) -> np.ndarray:
+    """글자·아이콘 잉크: 주변 종이보다 어두운 픽셀, 또는 채도가 높고 조금이라도 어두운 픽셀(색 아이콘).
+
+    locate는 원문의 아이콘마다 같은 영역 그림으로 불려 이 계산을 되풀이했다 (지우기 글자 찾기 단계의 큰 몫):
+    그림 내용(바이트 해시)과 창 크기가 같으면 전에 잰 것의 사본을 돌려준다. 내용으로 맞추므로 그림이 바뀌면 다시 잰다."""
     bg_px = int(max(31, em_px * 2.2)) | 1  # 속이 찬 아이콘보다 커야 그 안까지 잉크로 잡힌다
+    a = np.ascontiguousarray(img)
+    key = (hashlib.blake2b(a.data, digest_size=16).digest(), a.shape, a.dtype.str, bg_px)
+    with _INK_LOCK:
+        hit = _INK_CACHE.get(key)
+        if hit is not None:
+            _INK_CACHE.move_to_end(key)
+            return hit.copy()
+    out = _ink_uncached(a, bg_px)
+    with _INK_LOCK:
+        _INK_CACHE[key] = out.copy()
+        while len(_INK_CACHE) > _INK_CACHE_MAX:
+            _INK_CACHE.popitem(last=False)
+    return out
+
+
+def _ink_uncached(img: np.ndarray, bg_px: int) -> np.ndarray:
+    from app.erase_fill import channel_max, channel_min, ink_depth
+
     depth = ink_depth(img, bg_px)
-    f = img.astype(np.float32) / 255.0
-    mx, mn = f.max(axis=2), f.min(axis=2)
+    # 채널 최대·최소를 먼저 고른 뒤 float로 바꿔 나눈다: 바꾸기·나누기는 값의 순서를 지키므로 바꾼 뒤 고르는 것과 같다
+    mx = channel_max(img).astype(np.float32) / 255.0
+    mn = channel_min(img).astype(np.float32) / 255.0
     sat = (mx - mn) / np.maximum(mx, 1e-6)
     return (depth > 50.0) | ((sat > 0.35) & (depth > 20.0))
 

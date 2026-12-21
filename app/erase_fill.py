@@ -152,6 +152,23 @@ def _deviation(img: np.ndarray, bg: np.ndarray) -> np.ndarray:
     return cv2.blur(d, (3, 3))
 
 
+def channel_max(a: np.ndarray) -> np.ndarray:
+    """a.max(axis=-1)와 똑같은 값 (색 채널 최대). 채널이 셋뿐이면 numpy의 마지막 축 줄이기는 느려
+    (900×800 그림에 17ms) 채널끼리 np.maximum으로 견준다 (2ms). 지우기 글자 찾기가 영역마다 여러 번 쓴다."""
+    out = a[..., 0]
+    for c in range(1, a.shape[-1]):
+        out = np.maximum(out, a[..., c])
+    return out.copy() if a.shape[-1] == 1 else out
+
+
+def channel_min(a: np.ndarray) -> np.ndarray:
+    """a.min(axis=-1)와 똑같은 값 (색 채널 최소, channel_max 참고)."""
+    out = a[..., 0]
+    for c in range(1, a.shape[-1]):
+        out = np.minimum(out, a[..., c])
+    return out.copy() if a.shape[-1] == 1 else out
+
+
 def _disk(r: int) -> np.ndarray:
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
 

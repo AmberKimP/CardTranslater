@@ -36,8 +36,11 @@ class Job(QRunnable):
     source = "gui"  # 이벤트 로그: 어디서 시작한 작업인가
 
     def __init__(self, fn: Callable, *args, with_progress: bool = True, secret_args: bool = False, chime: bool = True,
-                 **kwargs):
+                 quiet: bool = False, **kwargs):
         super().__init__()
+        if quiet and with_progress:  # 조용한 길은 progress·cancel을 넘기지 않는다: 섞으면 TypeError가 숨는다
+            raise ValueError("quiet=True는 with_progress=False인 작업에만 씁니다")
+        self.quiet = quiet  # True면 이벤트 로그 작업 기록·INFO 줄·오류 스택을 남기지 않는다 (글을 고칠 때마다 저절로 그리는 짧은 일)
         self.fn, self.args, self.kwargs = fn, args, kwargs
         self.with_progress = with_progress
         self.secret_args = secret_args
@@ -51,6 +54,9 @@ class Job(QRunnable):
     def run(self) -> None:
         name = getattr(self.fn, "__name__", str(self.fn))
         t0 = time.monotonic()
+        if self.quiet:
+            self._run_quiet(name)
+            return
         log.info("작업 시작: %s %s", name, self._describe())
         last = [""]
 
@@ -82,6 +88,18 @@ class Job(QRunnable):
             return
         log.info("작업 끝: %s (%.1f초) → %s", name, time.monotonic() - t0, _brief(result, hide=self.secret_args))
         service.log_job_time(name, time.monotonic() - t0, _state_of(result))
+        self.signals.done.emit(result)
+
+    def _run_quiet(self, name: str) -> None:
+        """조용한 실행: 인자(카드 글이 들어 있을 수 있음)와 스택은 남기지 않고 DEBUG에 이름·시간만."""
+        t0 = time.monotonic()
+        try:
+            result = self.fn(*self.args, **self.kwargs)
+        except Exception as e:  # noqa: BLE001 - 화면이 알린다
+            log.debug("조용한 작업 실패: %s (%.1f초) %s", name, time.monotonic() - t0, type(e).__name__)
+            self.signals.failed.emit(f"{e}")
+            return
+        log.debug("조용한 작업 끝: %s (%.1f초)", name, time.monotonic() - t0)
         self.signals.done.emit(result)
 
     def cancel(self) -> None:

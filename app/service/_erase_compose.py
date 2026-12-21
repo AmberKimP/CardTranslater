@@ -16,7 +16,8 @@ import numpy as np
 
 from app.jsonio import write_json
 from app import applog, eventlog, report
-from app.erase import erase_page, find_background_image, load_image_rgb, render_on_image_grid
+from app.erase import erase_page, find_background_image, image_infos, load_image_rgb, render_on_image_grid
+from app.erase_fill import channel_max
 from app.project import ensure_not_source, load_project, parse_page_spec, sha256_file
 from app.typeset_compose import safe_name
 from app.service import _base
@@ -426,14 +427,16 @@ def _erase_parallel(project, pages, run_dir, pdf_name, workers, progress, cancel
     return page_metas, box_checks
 
 
-def _stream_meta(src_doc, check, pno: int, i: int, meta: dict):
-    """원본 배경 이미지 스트림이 바이트 그대로인지와 패치 이미지의 xref·압축 방식을 meta에 적는다. (bg_o, 패치 정보)."""
+def _stream_meta(src_doc, check, pno: int, i: int, meta: dict, infos: tuple | None = None):
+    """원본 배경 이미지 스트림이 바이트 그대로인지와 패치 이미지의 xref·압축 방식을 meta에 적는다. (bg_o, 패치 정보).
+    infos: 이미 구한 (원본 쪽, 결과 쪽)의 image_infos (구하는 데 오래 걸린다: 확인 단계가 한 번 구해 넘긴다)."""
     sp, op = src_doc[pno - 1], check[i]
+    s_infos, o_infos = infos or (None, None)
     if meta["background_image"].get("virtual"):  # 벡터 쪽: 배경 스캔 이미지가 없다. 그림 방식 패치만 다시 찾는다
-        _patch_meta(check, op, meta, ())
+        _patch_meta(check, op, meta, (), o_infos)
         return
-    bg = find_background_image(sp)
-    bg_o = find_background_image(op)
+    bg = find_background_image(sp, s_infos)
+    bg_o = find_background_image(op, o_infos)
     s_raw = src_doc.xref_stream_raw(bg.xref)
     o_raw = check.xref_stream_raw(bg_o.xref)
     bgm = meta["background_image"]
@@ -442,12 +445,12 @@ def _stream_meta(src_doc, check, pno: int, i: int, meta: dict):
     bgm["stream_untouched"] = s_raw == o_raw
     bgm["filter"] = check.xref_get_key(bg_o.xref, "Filter")[1]
     bgm["output_xref"] = bg_o.xref
-    _patch_meta(check, op, meta, (bg_o.xref,))
+    _patch_meta(check, op, meta, (bg_o.xref,), o_infos)
 
 
-def _patch_meta(check, op, meta: dict, skip: tuple) -> None:
-    """패치: 저장 뒤 xref·압축 방식 다시 확인 (garbage 정리로 번호가 바뀔 수 있음)."""
-    infos = [x for x in op.get_image_info(xrefs=True) if x.get("xref", 0) not in (0, *skip)]
+def _patch_meta(check, op, meta: dict, skip: tuple, o_infos: list | None = None) -> None:
+    """패치: 저장 뒤 xref·압축 방식 다시 확인 (garbage 정리로 번호가 바뀔 수 있음). o_infos: 이미 구한 image_infos(op)."""
+    infos = [x for x in (image_infos(op) if o_infos is None else o_infos) if x.get("xref", 0) not in (0, *skip)]
     for pt in meta["patches"]:
         match = min(infos, key=lambda x: sum(abs(a - b) for a, b in zip(x["bbox"], pt["bbox_pt"])))
         pt["xref"] = match["xref"]
@@ -456,6 +459,22 @@ def _patch_meta(check, op, meta: dict, skip: tuple) -> None:
 
 
 def _verify(pymupdf, project, pages, page_metas, results, src_doc, check, run_dir, progress, cancel) -> list:
+    """쪽마다 결과를 원본과 견주고 비교 그림(run_dir/compare)을 만든다. 그림은 뒤에서 쓰고(report.BackgroundSaver)
+    끝에서 다 쓸 때까지 기다린다. 기다린 시간은 쪽의 확인 시간(verify_s)에 넣지 않고 이 묶음 마지막 쪽 timing의
+    png_wait_s에 따로 적는다 (verify_s에 넣으면 묶음마다 마지막 쪽이 가장 느린 쪽으로 보인다: runlog가 묶음들의 값을 더한다)."""
+    with report.BackgroundSaver(max_pending=PNG_PENDING) as bs:
+        box_checks = _verify_pages(pymupdf, pages, page_metas, results, src_doc, check, run_dir, progress, cancel, bs)
+        t_wait = time.monotonic()
+        bs.wait()
+    if page_metas:
+        page_metas[-1].setdefault("timing", {})["png_wait_s"] = round(time.monotonic() - t_wait, 3)
+    return box_checks
+
+
+PNG_PENDING = 3  # 프로세스마다 기다리는 비교 그림 수 (한 장이 수십 MB: 작업 프로세스 수 × 이만큼이 메모리에 쌓인다)
+
+
+def _verify_pages(pymupdf, pages, page_metas, results, src_doc, check, run_dir, progress, cancel, bs) -> list:
     n = len(pages)
     box_checks = []
     for i, pno in enumerate(pages):
@@ -468,6 +487,9 @@ def _verify(pymupdf, project, pages, page_metas, results, src_doc, check, run_di
         box_checks.append({"source_page": pno, "same": sb == ob, "source": sb, "output": ob})
 
         vector = bool(page_metas[i]["background_image"].get("virtual"))
+        # 쪽의 그림 목록은 쪽마다 한 번만 구한다 (그림마다 풀어 해시를 내 오래 걸린다. 두 쪽 모두 읽기만 한다)
+        s_infos = None if vector else image_infos(sp)
+        o_infos = image_infos(op)
         if vector:  # 벡터 쪽 (배경 스캔 이미지 없음): 같은 렌더링 격자로 원본·결과를 견준다
             from app.erase_vector import render_page
 
@@ -477,16 +499,17 @@ def _verify(pymupdf, project, pages, page_metas, results, src_doc, check, run_di
                 page_metas[i]["warnings"].append(f"렌더 크기가 바뀜 {before.shape} -> {after.shape}")
                 after = cv2.resize(after, (before.shape[1], before.shape[0]))
         else:
-            bg = find_background_image(sp)
+            bg = find_background_image(sp, s_infos)
             raw = load_image_rgb(src_doc, bg.xref)
             before, _ = render_on_image_grid(sp, bg, raw)
-            bg_o = find_background_image(op)
+            bg_o = find_background_image(op, o_infos)
             raw_o = load_image_rgb(check, bg_o.xref)
             after, _ = render_on_image_grid(op, bg_o, raw_o)
             if raw_o.shape != raw.shape:
                 page_metas[i]["warnings"].append(f"이미지 크기가 바뀜 {raw.shape} -> {raw_o.shape}")
 
-        _stream_meta(src_doc, check, pno, i, page_metas[i])  # 원본 배경 스트림 그대로인지, 패치 xref·압축
+        # 원본 배경 스트림 그대로인지, 패치 xref·압축
+        _stream_meta(src_doc, check, pno, i, page_metas[i], (s_infos, o_infos))
         outside = np.ones(raw.shape[:2], bool)
         for pt in page_metas[i]["patches"]:
             x0, y0, x1, y1 = pt["bbox_px"]
@@ -498,7 +521,7 @@ def _verify(pymupdf, project, pages, page_metas, results, src_doc, check, run_di
             k_ = raw.shape[1] / max(1e-6, sp.rect.width)  # 지운 글자 그림자·광선 효과 자리도 바뀐 곳이다
             for e in page_metas[i].get("removed_text_effects_pt") or []:
                 outside[max(0, int(e[1] * k_) - 2):int(e[3] * k_) + 3, max(0, int(e[0] * k_) - 2):int(e[2] * k_) + 3] = False
-        diff = np.abs(after.astype(int) - before.astype(int)).max(axis=2)
+        diff = channel_max(np.abs(after.astype(int) - before.astype(int)))
         page_metas[i]["verify"] = {
             "outside_patches_changed_px_at_image_grid": int((diff[outside] > 0).sum()),
             "outside_patches_max_diff": int(diff[outside].max()) if outside.any() else 0,
@@ -527,12 +550,12 @@ def _verify(pymupdf, project, pages, page_metas, results, src_doc, check, run_di
             B = np.frombuffer(b.samples, np.uint8).reshape(b.h, b.w, 3)
             safe_r = safe_name(pt["region"], region_names.index(pt["region"]))
             pth = run_dir / "compare" / f"p{pno:03d}_seam600_{safe_r}.png"
-            report.save(report.stacked([("ORIGINAL 600dpi (left edge of patch)", A), ("RESULT 600dpi", B)], scale=1), pth)
+            bs.save(report.stacked([("ORIGINAL 600dpi (left edge of patch)", A), ("RESULT 600dpi", B)], scale=1), pth)
             pt["seam_png_600dpi"] = str(pth)
 
         pdir = run_dir / "compare"
         tag = f"p{pno:03d}"
-        report.save(report.side_by_side(before, after), pdir / f"{tag}_card.png")
+        bs.save(report.side_by_side(before, after), pdir / f"{tag}_card.png")
         res = results[i]
         if vector and res.clean is None:  # 벡터 쪽: 영역마다 원본·결과 렌더를 나란히
             for ri, m in enumerate(page_metas[i]["regions"]):
@@ -544,7 +567,7 @@ def _verify(pymupdf, project, pages, page_metas, results, src_doc, check, run_di
                 x1, y1 = min(raw.shape[1], x1 + pad), min(raw.shape[0], y1 + pad)
                 img = report.stacked([("ORIGINAL (rendered)", before[y0:y1, x0:x1]),
                                       ("RESULT (rendered, vector page)", after[y0:y1, x0:x1])], scale=2)
-                m["compare_png"] = str(report.save(img, pdir / f"{tag}_{safe_name(m['name'], ri)}.png"))
+                m["compare_png"] = str(bs.save(img, pdir / f"{tag}_{safe_name(m['name'], ri)}.png"))
         if res.clean is None:  # 지울 영역이 없는 쪽 (아이콘만 있는 칸만 있었음): 카드 비교 그림만
             page_metas[i]["compare_card_png"] = str(pdir / f"{tag}_card.png")
             page_metas[i].setdefault("timing", {})["verify_s"] = round(time.monotonic() - t_page, 3)
@@ -568,7 +591,7 @@ def _verify(pymupdf, project, pages, page_metas, results, src_doc, check, run_di
                 ],
                 scale=2,
             )
-            path = report.save(img, pdir / f"{tag}_{safe_name(m['name'], ri)}.png")
+            path = bs.save(img, pdir / f"{tag}_{safe_name(m['name'], ri)}.png")
             m["compare_png"] = str(path)
         page_metas[i]["compare_card_png"] = str(pdir / f"{tag}_card.png")
         page_metas[i].setdefault("timing", {})["verify_s"] = round(time.monotonic() - t_page, 3)

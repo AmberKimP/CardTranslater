@@ -29,7 +29,7 @@ GROUPS: dict[str, list[str]] = {
     "extract": ["extract", "api_*", "cancel_claude", "reread_settle", "region_text_only", "local_read_script", "llm_local",
                 "source_check*", "big_icon_lines", "safe_results", "icon_reread_*", "claude_setup"],
     "icons": ["icon*", "source_check*", "big_icon_lines", "card_*", "fill_icon_names_rows", "keep_paragraphs",
-              "compose_*icon*", "reread_settle"],
+              "compose_*icon*", "reread_settle", "erase_speed"],
     "translate": ["translate", "glossary", "josa", "excel_io", "term_changes", "project_steps", "game_scope", "review_dialog_qt",
                   "llm_local", "api_cost", "api_errors"],
     "erase": ["erase_*", "visible_defects", "compose_*", "layout_compose", "upscale", "parallel", "service", "project_steps",

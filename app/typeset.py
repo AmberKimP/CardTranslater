@@ -183,6 +183,19 @@ def _icon_ink_png(path: str, _mtime: int) -> tuple[bytes | None, float]:
         return buf.getvalue(), (box[2] - box[0]) / (box[3] - box[1])
 
 
+@lru_cache(maxsize=256)
+def _icon_aspect(path: str, _mtime: int, ink: bool) -> float:
+    """아이콘 그림의 가로세로 비 (ink: 잉크 상자로). 줄을 나눌 때 글자마다 폭을 재므로 그림을 매번 열지 않게 재 둔다
+    (그림을 바꾸면 파일 시각이 바뀌어 다시 잰다)."""
+    if ink:
+        try:
+            return _icon_ink_png(path, _mtime)[1]
+        except Exception:  # noqa: BLE001 - 잉크 상자를 못 재면 그림 전체 비로
+            pass
+    pm = pymupdf.Pixmap(path)
+    return pm.width / pm.height
+
+
 @lru_cache(maxsize=64)
 def _bold_variant(path: str) -> str | None:
     p = Path(path)
@@ -247,13 +260,10 @@ class FontMeasurer:
         h = self.icon_height(name, size)
         aspect = 1.0
         path = self.icon_path(name)
-        if path and path.exists():
+        if path:
             try:
-                pm = pymupdf.Pixmap(str(path))
-                aspect = pm.width / pm.height
-                if name in self.style.ink_icons:
-                    aspect = icon_ink_png(str(path))[1]
-            except Exception:  # noqa: BLE001
+                aspect = _icon_aspect(str(path), path.stat().st_mtime_ns, name in self.style.ink_icons)
+            except Exception:  # noqa: BLE001 - 없거나 못 읽는 그림은 정사각형으로
                 pass
         return h * aspect, h
 

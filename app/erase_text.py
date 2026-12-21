@@ -34,7 +34,7 @@ import re
 import cv2
 import numpy as np
 
-from app.erase_fill import _disk
+from app.erase_fill import _disk, channel_max
 
 MODES = ("auto", "solid", "pattern", "rect_avg", "inpaint")
 MODE_LABELS = {
@@ -90,7 +90,8 @@ def label_panel(img: np.ndarray, box: tuple[int, int, int, int]) -> tuple[int, i
     paper = np.median(sub[light], axis=0)
     if float(_lum(paper[None, :])[0]) < PANEL_MIN_LUM:
         return box  # 어두운 띠(흰 글자) 등: 그대로
-    near = (np.abs(sub - paper).max(axis=2) < PANEL_COLOR_TOL).astype(np.uint8)
+    near_raw = channel_max(np.abs(sub - paper)) < PANEL_COLOR_TOL  # 아래 가장자리 줄 넓히기에서도 쓴다
+    near = near_raw.astype(np.uint8)
     k = max(3, int(min(h, w) * 0.08)) | 1  # 글자 사이 틈을 잇는다 (상자 밖 그림과는 잇지 않을 만큼)
     near = cv2.morphologyEx(near, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
     n, lab, st, _c = cv2.connectedComponentsWithStats(near, connectivity=4)
@@ -123,7 +124,6 @@ def label_panel(img: np.ndarray, box: tuple[int, int, int, int]) -> tuple[int, i
         return box
     px0, py0, px1, py1 = cols[0], rows[0], cols[1], rows[1]
     # 상자 위·아래 끝에 붙은 글자 줄은 구멍이 닫히지 않아 몸통에서 빠질 수 있다: 상자색이 절반 넘는 줄까지 넓힌다
-    near_raw = np.abs(sub - paper).max(axis=2) < PANEL_COLOR_TOL
     row_paper = np.convolve(near_raw[:, px0:px1].mean(axis=1), np.ones(3) / 3, mode="same")  # 3줄 평균 (굵은 글자 한 줄에서 멈추지 않게)
     ny0, ny1 = py0, py1
     while ny0 > 0 and row_paper[ny0 - 1] >= PANEL_EDGE_ROW:
@@ -255,9 +255,9 @@ def text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndarr
     I = img.astype(np.float32)
     k = int(max(31, min(81, bh * 0.6))) | 1  # 글자 획보다 넓은 창
     med = np.dstack([cv2.medianBlur(np.ascontiguousarray(img[..., c]), k) for c in range(3)]).astype(np.float32)
-    D = np.abs(I - med).max(axis=2)
+    D = channel_max(np.abs(I - med))
     bands = _band_backgrounds(I, med, D, bw, bh)  # med의 띠 안을 띠 색으로 바꾼다
-    D = np.abs(I - med).max(axis=2)
+    D = channel_max(np.abs(I - med))
     lum, lmed = _lum(I), _lum(med)
     inbox = np.zeros((H, W), bool)
     inbox[max(0, y0):y1, max(0, x0):x1] = True
@@ -483,7 +483,7 @@ def _keep_paper_glyphs(I: np.ndarray, cands: list, glyph: float, near: np.ndarra
     kept = [c for c, t in kept if not _thin_edge(c, t, glyph, pieces)]
     dropped = [(c, t) for c, t in dropped if not _thin_edge(c, t, glyph, pieces)]
     # 종이 위 글자는 둘레가 종이색이다. 둘레가 그림(유리 조각·테두리)인 조각은 빼다
-    paper = np.median(I[sel], axis=0) if sel.sum() > 50 else None
+    paper = paper0  # 위에서 잰 종이색과 같다 (같은 픽셀의 중앙값: 두 번 재지 않는다)
     free = ~cv2.dilate(strong_all.astype(np.uint8), _disk(2)).astype(bool) & inbox
 
     def on_paper(c) -> bool:
@@ -502,10 +502,19 @@ def _keep_paper_glyphs(I: np.ndarray, cands: list, glyph: float, near: np.ndarra
     if kept:  # 획이 빽빽한 글자는 주변이 바빠 보인다: 주요 글자색이고 가장자리에 닿지 않으면 되살린다
         tot = sum(c.area for c in kept)
         main = []
+        # 같은 색 덩어리 넓이 합: 덩어리 수천 개끼리 하나씩 견주면 느려 한 번에 견준다. 색이 모두 같은 자료형일 때만
+        # (섞이면 numpy가 넓은 형으로 바꿔 빼기 결과가 하나씩 견줄 때와 달라질 수 있다: 그때는 예전처럼 하나씩)
+        cols = np.array([d.color for d in kept])
+        areas = np.array([d.area for d in kept], np.int64)
+        same_type = all(isinstance(d.color, np.ndarray) and d.color.dtype == cols.dtype for d in kept)
         for c in sorted(kept, key=lambda c: -c.area):
             if any(np.abs(m - c.color).max() < COLOR_TOL for m in main):
                 continue
-            if sum(d.area for d in kept if np.abs(d.color - c.color).max() < COLOR_TOL) / tot >= 0.2:
+            if same_type:
+                near_area = int(areas[channel_max(np.abs(cols - c.color)) < COLOR_TOL].sum())
+            else:
+                near_area = sum(d.area for d in kept if np.abs(d.color - c.color).max() < COLOR_TOL)
+            if near_area / tot >= 0.2:
                 main.append(c.color)
         # 위·아래에만 닿은 것도 글자 크기면 되살린다 (빽빽한 글자 ‘殻城’의 밑동이 빠듯한 영역 끝에 닿은 경우)
         kept += [c for c, t in dropped if (not t or (t == "tb" and glyph and c.size <= 2.0 * glyph))
@@ -623,7 +632,7 @@ def word_frames(img: np.ndarray, core: np.ndarray, line: dict) -> list[tuple[lis
     ax0, ay0, ax1, ay1 = max(0, x0 - 2 * gh), max(0, y0 - gh), min(W, x1 + 2 * gh), min(H, y1 + gh)
     I = img[ay0:ay1, ax0:ax1].astype(np.float32)
     ink = core[ay0:ay1, ax0:ax1]
-    strong = np.abs(I - np.median(I.reshape(-1, 3), axis=0)).max(axis=2) > STRONG
+    strong = channel_max(np.abs(I - np.median(I.reshape(-1, 3), axis=0))) > STRONG
     out: list = []
     for dark, least in ((strong & ~ink, 1.0), (strong & ink, FRAME_AS_TEXT)):
         n, lab, st, _ = cv2.connectedComponentsWithStats(dark.astype(np.uint8), connectivity=8)
@@ -860,6 +869,19 @@ def _seg_height(m: np.ndarray) -> float | None:
     return float(np.percentile(hs, 75)) if hs else float(bh)
 
 
+def _comp_color(I: np.ndarray, lab: np.ndarray, st: np.ndarray, i: int) -> np.ndarray:
+    """덩어리 i(connectedComponentsWithStats의 lab·st)의 색: 1px 깎은 속의 중앙값 (깎아 4px 미만이면 덩어리 전체).
+    덩어리 상자 + 1px(깎기 반지름)만 본다: 그림 전체를 덩어리마다 훑으면 줄 재기가 지우기 시간의 큰 몫이었다.
+    상자 밖은 이 덩어리가 아니므로 깎기 결과·고른 픽셀이 그림 전체로 잴 때와 같다 (그림 끝에서는 둘 다 그림 끝)."""
+    H, W = lab.shape
+    x, y, w, h = (int(v) for v in st[i, :4])
+    win = np.s_[max(0, y - 1):min(H, y + h + 1), max(0, x - 1):min(W, x + w + 1)]
+    cm = lab[win] == i
+    e = cv2.erode(cm.astype(np.uint8), _disk(1)).astype(bool)
+    Iw = I[win]
+    return np.median(Iw[e] if e.sum() >= 4 else Iw[cm], axis=0)
+
+
 def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -> dict:
     """지운 글자의 줄 모양: 줄마다 위치·대표 글자 높이·글자색·테두리색·굵기·정렬, 다른 색 낱말, 구분선.
 
@@ -893,9 +915,7 @@ def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -
         n, lab, st, _ = cv2.connectedComponentsWithStats(sub.astype(np.uint8), connectivity=8)
         comps = []
         for i in range(1, n):
-            cm = lab == i
-            e = cv2.erode(cm.astype(np.uint8), _disk(1)).astype(bool)
-            col = np.median(I[e] if e.sum() >= 4 else I[cm], axis=0)
+            col = _comp_color(I, lab, st, i)
             comps.append((col, int(st[i, 4]), int(st[i, 0]), int(st[i, 0] + st[i, 2])))
         groups: list[dict] = []
         for col, area, cx0, cx1 in sorted(comps, key=lambda c: -c[1]):
@@ -925,7 +945,7 @@ def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -
             far_bg = bg is None or tm.busy or np.abs(rmed - bg).max() >= 70
             if coherent >= 0.55 and far_fill and far_bg:
                 stroke = rmed
-                near = (np.abs(I - rmed).max(axis=2) < COLOR_TOL) & ~sub
+                near = (channel_max(np.abs(I - rmed)) < COLOR_TOL) & ~sub
                 dist = cv2.distanceTransform((~sub).astype(np.uint8), cv2.DIST_L2, 3)
                 d = dist[near & (dist <= 4 * r) & inbox]
                 stroke_px = float(np.median(d)) if len(d) else float(r)

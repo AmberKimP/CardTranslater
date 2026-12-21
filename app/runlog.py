@@ -51,7 +51,10 @@ def log_erase(name: str, page_metas: list[dict], wall: float, workers: int) -> N
         p = m.get("source_page")
         t = m.get("timing") or {}
         erase_t[p], verify_t[p] = float(t.get("erase_s") or 0), float(t.get("verify_s") or 0)
-        for k, s in {**(t.get("stages_s") or {}), "verify": verify_t[p]}.items():
+        # png_wait: 비교 그림을 뒤에서 다 쓸 때까지 기다린 시간 (묶음마다 마지막 쪽에만 있다). 단계 합에만 넣고
+        # 쪽 시간(느린 쪽·page_work_ms)에는 넣지 않는다
+        for k, s in {**(t.get("stages_s") or {}), "verify": verify_t[p],
+                     "png_wait": float(t.get("png_wait_s") or 0)}.items():
             stages[k] = stages.get(k, 0.0) + float(s)
         for w in m.get("warnings") or []:
             if lines < MAX_LINES:
@@ -72,6 +75,7 @@ def log_erase(name: str, page_metas: list[dict], wall: float, workers: int) -> N
     parts = [f"쪽 {len(page_metas)}", f"동시 {workers}" if workers > 1 else "",
              f"지우기 {_sum(erase_t)}" if any(erase_t.values()) else "",
              f"확인·비교 이미지 {_sum(verify_t)}" if any(verify_t.values()) else "",
+             f"비교 그림 마저 쓰기 {stages['png_wait']:.1f}초" if stages.get("png_wait") else "",
              f"느린 쪽 {_slowest({p: erase_t[p] + verify_t.get(p, 0) for p in erase_t})}"]
     tlog.info("%s 글자 지우기 [%s] %.1f초 | %s", TIME_TAG, name, wall, " | ".join(x for x in parts if x))
 

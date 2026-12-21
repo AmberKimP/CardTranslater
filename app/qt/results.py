@@ -412,6 +412,9 @@ class ResultViewer(QDialog):
     def _init_edit_state(self) -> None:
         """고치는 칸 상태와 ‘저장 안 한 고침’ 표시 신호."""
         self._edit = None  # 고치는 칸: {"page", "region", "info", "erase", "erase_ok"}
+        self._pv_gen = 0  # 미리 보기 요청 번호 (새 요청·창 닫기마다 올려 옛 결과를 버린다)
+        self._pv_busy = False  # 미리 보기 작업이 도는 중 (한 번에 하나)
+        self._pv_pending = None  # 도는 사이 온 새 요청: None(없음) 또는 (silent, 요청한 칸)
         self._sel = (-1, -1)  # 저장 안 한 고침이 있을 때 되돌릴 (쪽 줄, 영역 줄)
         self.edit_text.textChanged.connect(self._mark_dirty)
         self.edit_text.textChanged.connect(lambda: self._para_timer.start())
@@ -715,6 +718,8 @@ class ResultViewer(QDialog):
         """닫기·Esc·X: 저장 안 한 고침이 있으면 묻는다 (저장 / 버리기 / 취소). 닫을 때 타이머를 멈춘다."""
         if not self._leave_ok(closing=True):
             return
+        self._pv_gen += 1  # 그리는 중이던 미리 보기는 버리고 뒤에 기다리던 요청도 없앤다
+        self._pv_pending = None
         for t in (self._offset_timer, self._para_timer):
             t.stop()
         super().done(r)
@@ -1026,7 +1031,9 @@ class ResultViewer(QDialog):
         e = self._edit
         if not e:
             return
-        previewing = self._img_path is None and self._raw_pm is not None
+        # 미리 보기를 보는 중이거나 그리는 중(또는 기다리는 중)이면 되돌린 값으로 다시 그린다. 그리던 옛 결과는 버린다
+        previewing = (self._img_path is None and self._raw_pm is not None) or self._pv_busy or self._pv_pending is not None
+        self._pv_gen += 1
         base = e["info"]["base"]
         self.edit_text.setPlainText(service.mark_paragraphs(base, e["info"].get("base_paragraph_breaks"))
                                     if self._para_on() else base)
@@ -1046,33 +1053,70 @@ class ResultViewer(QDialog):
 
     def preview_edit(self, silent: bool = False):
         """저장 전 미리 보기. silent: 위치를 옮길 때 저절로 하는 미리 보기 — 못 만들면 알림 창 대신 아래 글로만 알린다."""
+        if not (self._edit and self.file_dir()):
+            return
+        self._pv_gen += 1  # 늦게 온 옛 결과는 버린다
+        if self._pv_busy:  # 한 번에 하나만 그린다 (글꼴 캐시를 두 스레드가 함께 쓰지 않게): 끝나면 최신 입력으로 한 번 더
+            if self._pv_pending is not None and self._pv_pending[1] is self._edit:
+                silent = self._pv_pending[0] and silent  # 단추로 한 요청이 섞이면 알림 창도 그대로
+            self._pv_pending = (silent, self._edit)  # 어느 칸의 요청인지도: 그 사이 칸을 옮기면 버린다
+            return
+        self.edit_note.setText("미리 보기를 그리는 중…")
+        self._pv_launch(silent)
+
+    def _pv_launch(self, silent: bool) -> None:
         e, fd = self._edit, self.file_dir()
         if not (e and fd):
             return
-        try:
+        try:  # 입력은 화면 스레드에서 모두 모은다 (작업 스레드는 위젯을 만지지 않는다)
             text, br = self._box()  # [====]는 그리지 않고 나눔으로
-            png = service.card_preview(fd, e["page"], e["region"], text,
-                                       self.edit_font.currentData() or None, self._size_value(),
-                                       self.edit_align.currentData() or "",
-                                       self._para_fonts() if e["info"]["paragraph_mode"] else None,
-                                       offset=self._offset(), paragraph_breaks=br, compare=True)
+            args = (fd, e["page"], e["region"], text, self.edit_font.currentData() or None, self._size_value(),
+                    self.edit_align.currentData() or "",
+                    self._para_fonts() if e["info"]["paragraph_mode"] else None)
+            kwargs = {"offset": self._offset(), "paragraph_breaks": br, "compare": True}
         except Exception as ex:  # noqa: BLE001
-            if silent:
-                self.edit_note.setText(f"미리 보기를 만들지 못했습니다: {ex}")
-            else:
-                show_error(self, "미리 보기를 만들지 못했습니다", ex)
+            self._preview_failed(silent, ex)
             return
-        if not png:
-            why = "이 칸은 그려 볼 수 없습니다 (번역이 비었거나 지운 결과가 없음)."
-            if silent:
-                self.edit_note.setText(f"미리 보기를 만들지 못했습니다: {why}")
-            else:
-                show_problem(self, "미리 보기를 만들지 못했습니다", why)
+        gen = self._pv_gen
+        self._pv_busy = True
+        job = worker.Job(service.card_preview, *args, with_progress=False, chime=False, quiet=True, **kwargs)
+        job.signals.done.connect(lambda png, g=gen, ed=e, s=silent: self._preview_done(g, ed, s, png))
+        job.signals.failed.connect(lambda m, g=gen, ed=e, s=silent: self._preview_done(g, ed, s, None, m))
+        worker.start(job)
+
+    def _preview_failed(self, silent: bool, why) -> None:
+        if silent:
+            self.edit_note.setText(f"미리 보기를 만들지 못했습니다: {why}")
+        else:
+            show_error(self, "미리 보기를 만들지 못했습니다", why)
+
+    def _preview_done(self, gen: int, e: dict, silent: bool, png, error: str | None = None) -> None:
+        """작업 스레드에서 그린 미리 보기가 왔다. 그 사이 새 요청이 있었거나 칸·쪽을 옮겼거나 창을 닫았으면 버린다."""
+        try:
+            self._pv_busy = False
+            if self._pv_pending is not None:  # 그리는 사이 새 요청이 왔다: 이 결과는 버리고 최신 입력으로 한 번 더
+                (silent_next, asked), self._pv_pending = self._pv_pending, None
+                if asked is self._edit:  # 다른 칸으로 옮겼으면 그 칸에 묻지 않은 미리 보기를 그리지 않는다
+                    self._pv_launch(silent_next)
+                return
+            if gen != self._pv_gen or self._edit is not e:
+                return
+            if error is not None:
+                self._preview_failed(silent, error.split("\n\n", 1)[0])
+                return
+            if not png:
+                why = "이 칸은 그려 볼 수 없습니다 (번역이 비었거나 지운 결과가 없음)."
+                if silent:
+                    self.edit_note.setText(f"미리 보기를 만들지 못했습니다: {why}")
+                else:
+                    show_problem(self, "미리 보기를 만들지 못했습니다", why)
+                return
+            pm = QPixmap()
+            pm.loadFromData(png, "PNG")
+            self._set_pixmap(pm)
+            self.edit_note.setText("위 그림은 원본 | 저장 전 미리 보기입니다 (지우기 방식을 바꾼 것은 저장해야 보입니다)")
+        except RuntimeError:  # 창이 이미 닫혀 지워짐 (Internal C++ object already deleted)
             return
-        pm = QPixmap()
-        pm.loadFromData(png, "PNG")
-        self._set_pixmap(pm)
-        self.edit_note.setText("위 그림은 원본 | 저장 전 미리 보기입니다 (지우기 방식을 바꾼 것은 저장해야 보입니다)")
 
     def _advance_to_next_problem(self, page: int) -> None:
         """다시 넣은 뒤: page 뒤쪽에서 문제 있는 첫 쪽으로 (없으면 알린다). ‘문제 쪽만’ 보기에서 고친 쪽이 빠져도 맞게 센다."""
