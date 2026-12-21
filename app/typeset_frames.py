@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from app.josa import _DOUBLED, TERM_JOSA, is_hangul
 from app.typeset_layout import ICON_RE, TAG_RE, close_tags_per_line, strip_tags
 
 FRAME_IOU = 0.4  # 어림한 낱말 자리와 테두리가 이만큼 겹쳐야 그 낱말 (겹친 폭 / 합친 폭)
@@ -67,14 +68,30 @@ def _source_word(line: dict, frame, terms: list[list[str]]) -> tuple[str, str, i
     return best[1] if best else None
 
 
+_ANY_TAGS = re.compile(r"(?:</?[a-z0-9]+>)*")
+# 낱말 뒤에 붙는 것: 복수 ‘들’과 조사 여럿 (공격들을·공격에는·공격으로는·공격만을)
+_PARTICLES = re.compile("들?(?:" + "|".join(sorted(TERM_JOSA, key=len, reverse=True)) + ")*")
+
+
+def _ends_word(text: str, b: int) -> bool:
+    """번역 줄의 b 자리에서 낱말이 끝나는가: 줄 끝·띄어쓰기·부호·닫는 괄호 앞이거나, 조사(‘들’, 이어진 조사, 을/를)만
+    붙었다. 다른 한글·글자가 붙으면 더 긴 낱말의 앞부분이다 (공격 -> 공격력을). 서식 태그는 건너뛰고 본다."""
+    i = _ANY_TAGS.match(text, b).end()
+    if _DOUBLED.match(text, i):  # 공격을/를
+        return True
+    j = _ANY_TAGS.match(text, _PARTICLES.match(text, i).end()).end()
+    nxt = text[j:j + 1]
+    return not (is_hangul(nxt) or nxt.isalnum())
+
+
 def _ko_words(text: str, word: str) -> list[tuple[int, int]]:
-    """번역 줄에서 어절 처음에 나오는 word의 (시작, 끝). 바로 둘레의 괄호는 낱말에 넣는다."""
+    """번역 줄에서 한 낱말로 나오는 word의 (시작, 끝). 바로 둘레의 괄호는 낱말에 넣는다."""
     icons = [m.span() for m in ICON_RE.finditer(text)]
     out = []
     for a in _starts(text, word):
         b = a + len(word)
         before = strip_tags(text[:a])[-1:]
-        if any(s < b and a < e for s, e in icons) or before.isalnum():
+        if any(s < b and a < e for s, e in icons) or before.isalnum() or not _ends_word(text, b):
             continue
         if a and text[a - 1] in _OPEN and text[b:b + 1] == _CLOSE[_OPEN.index(text[a - 1])]:
             a, b = a - 1, b + 1

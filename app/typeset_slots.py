@@ -25,7 +25,7 @@ from app.typeset_frames import frames_on_line, split_at_frames
 from app.typeset_segments import (JUSTIFIED_FULL, LEAD_ICON, PIN_GAP, PIN_INDENT, _SENTENCE_END, block_center_shift,
                                   erased_clusters, kept_lead_icon, segment_layout, sentence_blocks, split_segments,
                                   text_left_edge, with_edge_icons)
-from app.typeset_source import free_bottom, source_icon_heights
+from app.typeset_source import free_bottom, good_line_indices, source_icon_heights
 
 
 STATUS_MISSING_LINE = "읽지 못한 줄 있음 (지운 줄이 원문보다 많음)"
@@ -122,10 +122,7 @@ def _layout_good_lines(layout: dict, source_text: str | None, turned: bool = Fal
     """잡음 줄을 뺀 원문 줄 (색 강조·원문 줄·앞뒤 아이콘을 붙여서). 남는 줄이 없으면 None.
     turned: 거꾸로 인쇄된 영역. 쪽 맨 아래 줄이 원문의 첫 줄이라 그 차례로 원문과 맞춘다."""
     # 잡음 줄(테두리 조각 등 아주 낮은 줄)은 빼고, 남는 줄이 없으면 None (영역 전체 배치로)
-    good = [ln for ln in layout["lines"] if ln["glyph_h_pt"] >= 2.5]
-    if good:
-        gmax = max(ln["glyph_h_pt"] for ln in good)
-        good = [ln for ln in good if ln["glyph_h_pt"] >= 0.3 * gmax]
+    good = [layout["lines"][i] for i in good_line_indices(layout["lines"])]
     if not good:
         return None
     # 아이콘 자리에서 잰 색은 <cN> 색이 아니다 (돌리기 전 페이지 좌표에서 아이콘 상자와 견준다)
@@ -883,7 +880,9 @@ def _wrap_to_keep_size(ctx: _LayoutCtx, sec: dict, ko: str, r: pymupdf.Rect, st,
     if d.size and d.size >= start - 1e-6 and not d.overflow_text:
         return r, st
     low = max(ln["bbox_pt"][3] for ln in sec["lines"])
-    r2 = pymupdf.Rect(r.x0, r.y0, r.x1, max(low, free_bottom(ctx.page, r.x0, r.x1, low + 0.5, r.y1, others, ctx.pivot)))
+    # (원문 줄이 칸 아래 끝에 닿으면 free_bottom이 칸 밖(low + 0.5)을 돌려준다: 칸 밖으로 늘리지 않는다)
+    bottom = min(r.y1, max(low, free_bottom(ctx.page, r.x0, r.x1, low + 0.5, r.y1, others, ctx.pivot)))
+    r2 = pymupdf.Rect(r.x0, r.y0, r.x1, bottom)
     st2 = replace(st, respect_manual=False)
     d2 = typeset_region(ctx.page, r2, ko, st2, top_anchor=top, draw=False)
     if d2.overflow_text or not d2.size or (d.size and not d.overflow_text and d2.size <= d.size * 1.02):

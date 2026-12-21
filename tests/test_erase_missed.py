@@ -198,6 +198,28 @@ def test_art_stuck_to_a_letter_and_rules_beside_a_full_title_are_kept():
     assert not tm.core[blob].any()
 
 
+@pytest.mark.parametrize("draw", [
+    lambda img: cv2.circle(img, (186, 46), 4, INK, -1),  # 오른쪽 •
+    lambda img: cv2.circle(img, (86, 46), 4, INK, -1),  # 왼쪽 •
+    lambda img: cv2.polylines(img, [np.array([[188, 36], [196, 46], [188, 56], [180, 46]])], True, INK, 2),  # ◇
+    lambda img: (cv2.line(img, (180, 46), (196, 46), INK, 2), cv2.line(img, (188, 38), (188, 54), INK, 2)),  # +
+])
+def test_spaced_ornaments_beside_a_full_title_are_kept(draw):
+    img, parts = _title()
+    draw(img)
+    tm = _tm(parts)
+    assert em.recover(img, tm, "가나", ALL, REGION) == 0
+    after = img.copy()
+    after[np.any(parts, axis=0)] = PLATE
+    assert not em.remains(img, after, np.any(parts, axis=0), "가나", ALL, REGION)
+
+
+def test_stroke_right_next_to_a_full_title_is_still_a_letter():
+    img, parts = _title([(172, 30, 176, 62)])  # 줄 끝에 붙은 세로획 (틈 4px)
+    tm = _tm(parts[:6])
+    assert em.recover(img, tm, "가나", ALL, REGION) > 0 and tm.core[parts[6]].all()
+
+
 def test_frame_around_the_title_is_not_a_letter():
     """글자를 감싼 같은 색 테두리는 지우지도, 남은 글자로 알리지도 않는다."""
     img, parts = _title()

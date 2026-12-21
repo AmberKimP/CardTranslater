@@ -53,6 +53,9 @@ def test_is_latin_source():
     assert not is_latin_source("카드 draw two")
     assert not is_latin_source("[[gem]] +2")
     assert not is_latin_source(None)
+    assert is_latin_source("Draw 2 cards・Gain 1")  # 가운뎃점·장음 부호는 일본어 글자가 아니다
+    assert is_latin_source("Score ー 3 points")
+    assert not is_latin_source("カード・draw two")
 
 
 def test_line_profile_body_and_tall():
@@ -255,6 +258,48 @@ def test_upside_down_region_keeps_size_and_loses_no_text(ko):
         assert len(rec["overflow_text"]) <= len(old["overflow_text"])
 
 
+@pytest.mark.parametrize("keep", [False, True])
+def test_upright_region_retries_erase_sizes_before_giving_up(monkeypatch, keep):
+    """바로 선 칸도 다시 잰 크기로 넘치면 지우기가 잰 크기로 한 번 더 해 본다 (영역 전체에 넣거나 넘친 채 그리기 전에)."""
+    from app import typeset_compose as tc
+
+    ko = LONG + " 푸른 새가 높이 날면 카드를 두 장 뽑는다." * 8
+    s, c, lay = _pages(SRC)
+    if keep:
+        lay["keep_paragraphs"] = [1]  # 원본 그대로 둔 문단이 있는 칸: 영역 전체에 넣을 수 없다
+    seen = []
+    real = tc.compose_layout_region
+    monkeypatch.setattr(tc, "compose_layout_region",
+                        lambda *a, **k: seen.append(bool(a[4].get("source_sized"))) or real(*a, **k))
+    reg = {"name": "본문", "rect_pt": [8, 12, 140, H - 12], "text_layout": lay}
+    rec = {"warnings": []}
+    tc._compose_text_region(c, s, {"regions": [reg]}, reg, "본문", {"ko": ko, "source": "\n".join(SRC)},
+                            {"font": {"file": FONT}}, pymupdf.Rect(reg["rect_pt"]), None, {}, ROOT, None, None, rec)
+    assert seen[0] and False in seen[1:]
+
+
+def test_whole_region_fit_keeps_the_source_sizes_when_both_overflow(monkeypatch):
+    """두 크기로 다 넘치면 영역 전체에 넣을 때 다시 잰 크기(원본 글자·아이콘 크기)를 쓴다 (지우기가 잰 크기로 돌아가지 않는다)."""
+    from app import typeset_compose as tc
+
+    ko = LONG + " 푸른 새가 높이 날면 카드를 두 장 뽑는다." * 8
+    s, c, lay = _pages(SRC)
+    got = []
+    real = tc.compose_layout_region
+
+    def overflowing(*a, **k):  # 미리 해 보면 두 크기 다 넘친다
+        r = real(*a, **k)
+        return {**r, "overflow_text": "넘친 글"} if r is not None and k.get("draw") is False else r
+
+    monkeypatch.setattr(tc, "compose_layout_region", overflowing)
+    monkeypatch.setattr(tc, "fit_whole_region", lambda *a, **k: got.append(bool(a[4].get("source_sized"))))
+    reg = {"name": "본문", "rect_pt": [8, 12, 140, H - 12], "text_layout": lay}
+    tc._compose_text_region(c, s, {"regions": [reg]}, reg, "본문", {"ko": ko, "source": "\n".join(SRC)},
+                            {"font": {"file": FONT}}, pymupdf.Rect(reg["rect_pt"]), None, {}, ROOT, None, None,
+                            {"warnings": []})
+    assert got == [True]
+
+
 def test_icons_of_other_sources_keep_their_source_height():
     s, c, lay = _pages(["Blue birds fly"], icon=(120, 15, 132, 27))
     got = with_source_sizes(c, s, lay, "青い鳥が飛ぶ [[gem]]")
@@ -293,6 +338,30 @@ def test_font_preview_uses_the_height_compose_uses(tmp_path, monkeypatch):
     assert got["glyph_h_pt"] == pytest.approx(np.median([ln["glyph_h_pt"] for ln in want]), abs=0.05)
 
 
+def test_font_preview_survives_a_failed_remeasure(tmp_path, monkeypatch):
+    """원본에서 다시 재다 실패해도 미리 보기는 지우기가 잰 글자 높이로 나온다."""
+    from types import SimpleNamespace as NS
+
+    from app import font_plan, project, typeset_source
+
+    s, c, lay = _pages(SRC)
+    s.parent.save(tmp_path / "src.pdf")
+    (tmp_path / "cleared").mkdir()
+    c.parent.save(tmp_path / "cleared" / "cleared.pdf")
+    reg = {"name": "본문", "rect_pt": [8, 12, 190, 60], "text_layout": lay, "_out_idx": 0}
+    monkeypatch.setattr(font_plan, "_region_meta", lambda *a: reg)
+    monkeypatch.setattr(font_plan, "_raw_cards", lambda fd: {1: {"본문": {"source": "\n".join(SRC), "ko": LONG}}})
+    monkeypatch.setattr(project, "load_project", lambda fd: NS(source_pdf=tmp_path / "src.pdf", template=NS(regions=[])))
+
+    def boom(*a, **k):
+        raise ValueError("재기 실패")
+
+    monkeypatch.setattr(typeset_source, "with_source_sizes", boom)
+    got = font_plan.preview_source(tmp_path, 1, "본문")
+    assert got is not None
+    assert got["glyph_h_pt"] == pytest.approx(np.median([ln["glyph_h_pt"] for ln in lay["lines"]]))
+
+
 def test_no_free_room_shrinks_and_says_so():
     r = _compose(extra=(0, 45, W, 46))  # 원문 글 바로 아래에 구분선
     assert r["size_pt"] < r["start_size_pt"]
@@ -306,3 +375,42 @@ def test_turned_region_matches_source_lines_in_reading_order():
     _s, _c, lay = _upside_down(*_pages(SRC))
     got = sorted(_layout_good_lines(lay, "\n".join(SRC), turned=True), key=lambda ln: -ln["bbox_pt"][3])
     assert [ln["_src"] for ln in got] == SRC
+
+
+def test_wrap_to_keep_size_never_grows_below_the_region(monkeypatch):
+    """원문 줄이 칸 아래 끝까지 닿아도 줄을 나눠 넣을 자리가 칸 밖으로 늘어나지 않는다."""
+    from types import SimpleNamespace as NS
+
+    from app import typeset_slots as ts
+
+    _s, c, _lay = _pages(["Blue"])
+    rects = []
+
+    def fake(page, r, ko, st, **kw):
+        rects.append(pymupdf.Rect(r))
+        return NS(size=5.0 if len(rects) == 1 else 9.0, overflow_text="")
+
+    monkeypatch.setattr(ts, "typeset_region", fake)
+    r = pymupdf.Rect(10, 10, 100, 40)
+    st = TextStyle(str(ROOT / FONT), size_pt=10)
+    sec = {"lines": [{"bbox_pt": [10, 30, 90, 40.2]}]}  # 원문 줄 아래 끝이 칸보다 조금 아래
+    r2, _st2 = ts._wrap_to_keep_size(NS(page=c, pivot=None), sec, "푸른 새", r, st, 10, [], [])
+    assert r2.y1 <= r.y1 and rects[-1].y1 <= r.y1
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_noise_line_does_not_unpair_source_lines(monkeypatch, turned):
+    """잡음 줄(테두리 조각 등 아주 낮은 줄)이 섞여도 원문 줄을 넣을 때처럼 맞춘다."""
+    from app import typeset_source as tsrc
+
+    s, c, lay = _pages(SRC)
+    lay["lines"].insert(1, {**lay["lines"][0], "bbox_pt": [10, 30, 150, 31], "glyph_h_pt": 1.0})
+    pivot = None
+    if turned:
+        s, c, lay = _upside_down(s, c, lay)
+        pivot = (W / 2, H / 2)
+    seen = []
+    real = tsrc.same_size_heights
+    monkeypatch.setattr(tsrc, "same_size_heights", lambda rows: seen.append([r["src"] for r in rows]) or real(rows))
+    with_source_sizes(c, s, lay, "\n".join(SRC), pivot)
+    assert sorted(seen[0]) == sorted(SRC) and (turned or seen[0] == SRC)

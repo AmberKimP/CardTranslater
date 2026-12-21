@@ -47,6 +47,32 @@ def test_word_must_be_where_the_frame_is():
     assert split_at_frames(ln, [MID], "그 후 탐색을 해도 된다", []) is None
 
 
+@pytest.mark.parametrize("ko, want", [
+    ("공격력을 1 얻는다", None),  # 더 긴 낱말의 앞부분: 테두리에 ‘공격’만 넣으면 안 된다
+    ("공격하여 1 얻는다", None),
+    ("공격을 1 얻는다", ["공격", "을 1 얻는다"]),  # 조사만 붙었다
+    ("1 공격. 얻는다", ["1", "공격", ". 얻는다"]),
+])
+def test_framed_word_is_not_the_front_of_a_longer_word(ko, want):
+    ln = _line(39, 133, src="Gain 1 Attack now")
+    assert _texts(split_at_frames(ln, [[77, 108, 111, 118]], ko, [["Attack", "공격"]])) == want
+
+
+@pytest.mark.parametrize("ko", ["공격들을 1 얻는다", "공격에는 1 얻는다", "공격으로는 1 얻는다", "공격만을 1 얻는다",
+                                "공격을/를 1 얻는다", "공격</b>을 1 얻는다", "공격 1 얻는다"])
+def test_particles_after_a_framed_word_still_end_it(ko):
+    from app.typeset_frames import _ends_word
+
+    assert _ends_word(ko, 2)
+
+
+@pytest.mark.parametrize("ko", ["공격력을 1", "공격하여 1", "공격<b>력</b> 1", "공격1"])
+def test_longer_word_does_not_end_at_the_framed_word(ko):
+    from app.typeset_frames import _ends_word
+
+    assert not _ends_word(ko, 2)
+
+
 def test_icon_name_is_not_a_word():
     ln = _line(39, 133, src="その後 HP探 を行ってもよい")
     assert split_at_frames(ln, [MID], "그 후 [[HP]]을 한다", [["HP探", "HP"]]) is None

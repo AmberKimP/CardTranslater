@@ -945,9 +945,12 @@ def preview_source(file_dir: Path | str, page: int, region: str) -> dict | None:
         glyph = None
         if lines and rot in (0, 180) and isinstance(source, str):  # 한글 넣기가 쓰는 글자 높이로
             # (아이콘 자리를 함께 넘겨야 아이콘을 글자로 재지 않는다)
-            sized = with_source_sizes(cpg, sp, layout, source,
-                                      ((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2) if rot else None)
-            lines = [ln for ln in sized["lines"] if ln.get("glyph_h_pt", 0) >= 2.5]
+            try:
+                sized = with_source_sizes(cpg, sp, layout, source,
+                                          ((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2) if rot else None)
+                lines = [ln for ln in sized["lines"] if ln.get("glyph_h_pt", 0) >= 2.5]
+            except Exception:  # noqa: BLE001 - 다시 못 재면 지우기가 잰 글자 높이로 보여 준다
+                log.debug("미리 보기 원문 크기 다시 재기 실패", exc_info=True)
         if lines:
             glyph = float(np.median([ln["glyph_h_pt"] for ln in lines]))
         elif reg.get("kind") == "tag_pills":

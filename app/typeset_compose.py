@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from pathlib import Path
@@ -48,6 +49,7 @@ from app.typeset_slots import (  # noqa: F401 - 옮긴 모듈의 이름도 예�
 )
 from app.typeset_source import with_source_sizes
 
+log = logging.getLogger("cardtranslater.compose")
 _NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)"
 _TOKEN = re.compile(rf"{_NUM}|[A-Za-z*'\"]+")
 
@@ -251,14 +253,16 @@ def _compose_by_layout(page: pymupdf.Page, src_page: pymupdf.Page, rect: pymupdf
     # (넘친 글자를 버리면 카드에서 내용이 사라진다)
     dry = compose_layout_region(page, rect, text, style_d, layout, base_dir, entry.get("source"), draw=False,
                                 src_page=src_page, para_breaks=para_breaks)
-    if dry is not None and dry.get("overflow_text") and layout.get("unsized"):
-        layout = layout["unsized"]
-        dry = compose_layout_region(page, rect, text, style_d, layout, base_dir, entry.get("source"), draw=False,
-                                    src_page=src_page, para_breaks=para_breaks)
-    fb = None
     # (아이콘 문단만 원본 그대로인 칸은 영역 전체에 줄여 넣지 않는다: 남긴 문단 위에 겹친다)
-    if (dry is not None and dry.get("overflow_text") and int(style_d.get("rotate", 0)) % 360 == 0
-            and not partial_keep):
+    whole_ok = int(style_d.get("rotate", 0)) % 360 == 0 and not partial_keep
+    if dry is not None and dry.get("overflow_text") and layout.get("unsized"):
+        old = compose_layout_region(page, rect, text, style_d, layout["unsized"], base_dir, entry.get("source"),
+                                    draw=False, src_page=src_page, para_breaks=para_breaks)
+        # 지우기가 잰 크기로 들어가면 그것으로. 그래도 넘치면 영역 전체에 넣을 수 있는 칸은 다시 잰 크기로 맞춘다
+        if old is not None and (not old.get("overflow_text") or not whole_ok):
+            layout, dry = layout["unsized"], old
+    fb = None
+    if dry is not None and dry.get("overflow_text") and whole_ok:
         fb = fit_whole_region(page, rect, text, style_d, layout, base_dir, entry.get("source"))
     if fb is not None:
         rec["warnings"] += fb.pop("warnings")
@@ -350,10 +354,15 @@ def _compose_text_region(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict,
         # 영문 원문: 줄마다 다르게 재진 글자 높이를 원본에서 다시 잰다 (같은 크기 본문은 같은 크기로). 아이콘은 모든 원문에서
         turned = int(style_d.get("rotate", 0)) % 360 == 180
         before = layout
-        layout = with_source_sizes(page, src_page, layout, entry.get("source"),
-                                   ((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2) if turned else None)
-        if turned and layout is not before:
-            layout["unsized"] = before  # 돌린 칸은 넘칠 때 영역 전체에 줄여 넣을 수 없다: 지우기가 잰 크기로 돌아간다
+        try:
+            layout = with_source_sizes(page, src_page, layout, entry.get("source"),
+                                       ((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2) if turned else None)
+        except Exception:  # 다시 재지 못하면 지우기가 잰 크기로 (글꼴 창 미리 보기와 같게)
+            log.debug("원문 크기 다시 재기 실패: %s", reg.get("name"), exc_info=True)
+        if layout is not before:
+            # 다시 잰 크기로 넘치면 지우기가 잰 크기로 한 번 더 해 본다 (영역 전체에 줄여 넣거나 넘친 채 두기 전에.
+            # 돌린 칸·원본 그대로 둔 문단이 있는 칸은 영역 전체에 넣을 수 없어 넘친 글이 사라진다)
+            layout["unsized"] = before
         if layout.get("source_sized"):
             if isinstance(entry.get("paragraph_breaks"), list):  # 줄을 다시 나눌 때 문단끼리 잇지 않게
                 layout["ko_breaks"] = [int(i) for i in entry["paragraph_breaks"]]

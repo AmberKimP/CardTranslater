@@ -24,7 +24,8 @@ INK_DIFF = 40  # 원본과 지운 쪽의 밝기 차이가 이보다 크면 지�
 SAME_BODY = 0.12  # 소문자 몸통 높이의 차이가 이 안이면 같은 크기의 글
 FLAT = 1.3  # 줄 잉크 높이가 몸통 높이의 이 배도 안 되면 높은 글자를 못 잰 줄 (t·i처럼 조금만 높은 글자뿐이거나 높은 글자가 적다)
 MIN_RATIO, MAX_RATIO = 1.3, 2.0  # 대문자·올림 획 높이 ÷ 몸통 높이로 믿을 범위
-_CJK = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+# (가운뎃점 ・ U+30FB·길게 늘이는 ー U+30FC는 영문 카드에도 쓰는 부호라 글자로 치지 않는다)
+_CJK = re.compile(r"[\u1100-\u11ff\u3040-\u30fa\u30fd-\u30ff\u3130-\u318f\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 INK_TRIM = (0.6, 0.93)  # 아이콘의 실제 잉크 높이 ÷ 상자 높이가 이 사이면 상자에 빈 곳이 붙은 것
 UPPER_MAX =0.35  # 대문자가 글자의 이 몫보다 적으면 소문자 줄
 SHORT_LETTERS = 6  # 글자가 이보다 적은 줄은 몸통 높이를 믿지 않는다
@@ -154,6 +155,17 @@ def _measure(page, src_page, lines: list[dict], icons: list[dict], pivot=None) -
     return out
 
 
+NOISE_PT = 2.5  # 글자 높이가 이보다 낮은 줄은 잡음 (테두리 조각 등)
+NOISE_SHARE = 0.3  # 가장 큰 줄 글자 높이의 이 몫보다 낮은 줄도
+
+
+def good_line_indices(lines: list[dict]) -> list[int]:
+    """잡음 줄을 뺀 줄 번호 (넣을 때 원문 줄과 맞추는 줄들)."""
+    good = [i for i, ln in enumerate(lines) if ln["glyph_h_pt"] >= NOISE_PT]
+    gmax = max((lines[i]["glyph_h_pt"] for i in good), default=0)
+    return [i for i in good if lines[i]["glyph_h_pt"] >= NOISE_SHARE * gmax]
+
+
 def with_source_sizes(page: pymupdf.Page, src_page: pymupdf.Page | None, layout: dict, source: str | None,
                       pivot: tuple[float, float] | None = None) -> dict:
     """원본 그림에서 다시 잰 크기로 바꾼 layout 사본. 잴 것이 없으면 layout 그대로.
@@ -183,8 +195,10 @@ def with_source_sizes(page: pymupdf.Page, src_page: pymupdf.Page | None, layout:
             mid = (bx[1] + bx[3]) / 2
             ic["bbox_pt"] = [bx[0], mid - h / 2, bx[2], mid + h / 2]
     icons = [turned(ic) for ic in icons]
-    order = sorted(range(len(lines)), key=lambda i: -lines[i]["bbox_pt"][3]) if pivot else list(range(len(lines)))
-    src_lines = _source_lines_for(lines, source)
+    # 원문 줄은 잡음 줄을 뺀 줄에 맞춘다 (넣을 때 _layout_good_lines와 같게: 줄 수가 달라 맞추지 못하면 줄마다 원문을 잃는다)
+    good = good_line_indices(lines)
+    order = sorted(good, key=lambda i: -lines[i]["bbox_pt"][3]) if pivot else good
+    src_lines = _source_lines_for([lines[i] for i in order], source)
     src_of = dict(zip(order, src_lines)) if src_lines else {}  # 원문 줄은 읽는 차례다
     ok = [(i, {**g, "src": src_of.get(i, "")}) for i, g in zip(use, got) if g]
     for (i, g), h in zip(ok, same_size_heights([g for _, g in ok])):

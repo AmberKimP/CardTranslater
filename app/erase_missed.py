@@ -23,6 +23,7 @@ MIN_SIZE = 0.2  # 조각의 긴 쪽이 줄 높이의 이만큼은 되어야 한�
 MAX_STROKE = 0.17  # 획 굵기의 절반 ÷ 줄 높이. 더 두꺼우면 글자가 아니라 그림 덩어리
 INSIDE_H = 0.2  # 새로 더할 조각의 높이 가운데 영역 안에 들어야 하는 비율 (아래 끝에 걸친 받침은 절반 넘게 밖에 있다)
 NEAR = 1.0  # 옆 글자와의 가로 틈 한도 (줄 높이 배)
+TIGHT = 0.25  # 줄 폭이 이미 원문과 맞을 때 줄 밖 조각의 가로 틈 한도: 글자 사이 틈만 (띄어 놓은 •·◆ 장식은 빼기)
 MAX_CHAR_W = 1.5  # 되살린 뒤의 줄 폭 ÷ (글자 수 × 줄 높이) 한도
 MIN_CHAR_W = 0.5
 FULL_W = 0.8  # 줄 폭 ÷ (글자 수 × 줄 높이)가 이만큼이면 원문 글자가 다 들어 있다고 본다
@@ -154,7 +155,12 @@ def _pieces(img: np.ndarray, color: np.ndarray, box: tuple, tm, source, region: 
         if c[5] and (x >= x1 and last not in FLAT_ENDS or x + w <= x0 and first not in FLAT_ENDS):
             return False
         width = max(x1, x + w) - min(x0, x)
-        return max(x - x1, x0 - (x + w)) <= NEAR * gh and (width == x1 - x0 or width <= MAX_CHAR_W * units * gh)
+        gap = max(x - x1, x0 - (x + w))
+        # 줄 폭이 다 찼으면 줄 밖 조각은 바로 옆 획만 (띄어 놓은 •·◆ 장식 빼기). 그쪽 원문 끝이 한 칸 글자(한글·가나·한자)일
+        # 때만: 영문은 글자 폭을 반 칸으로 세어 글자가 남았어도 다 찼다고 재지고, 낱말 사이 띄어쓰기도 줄 높이의 절반쯤이다
+        end = last if x >= x1 else first
+        tight = full and gap > 0 and end and ord(end) >= 0x2E80
+        return gap <= (TIGHT if tight else NEAR) * gh and (width == x1 - x0 or width <= MAX_CHAR_W * units * gh)
 
     grew = True
     while grew:  # 되살린 글자도 다음 글자의 이웃이다: 줄이 더 길어지지 않을 때까지
