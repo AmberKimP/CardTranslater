@@ -454,7 +454,7 @@ def export_logs(dest: Path) -> Path:
 
 
 def set_engine(engine: str) -> None:
-    """로그인 방식(엔진)만 바꾼다: claude-code(Claude 구독) | api(API 키)."""
+    """로그인 방식(엔진)만 바꾼다: claude-code(Claude 구독) | api(API 키) | gemini(Gemini API 키)."""
     from app import settings
 
     s = settings.load()

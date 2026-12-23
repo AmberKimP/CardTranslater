@@ -110,13 +110,14 @@ def cmd_extract(args: argparse.Namespace) -> int:
             if r.engine == "claude-code" else f"쓴 비용 약 ${r.spent_usd:.3f}")
     print(f"[extract] 읽음 {len(r.done_pages)}장, 남음 {len(r.remaining_pages)}장, 실패 {len(r.failed)}장, {cost}")
     if r.recheck_cells:
-        print(f"[extract] 두 번 확인: {r.recheck_cells}칸을 Opus로 다시 읽음 -> 같음 {r.recheck_agreed}칸(확인 필요 해제), "
+        print(f"[extract] 두 번 확인: {r.recheck_cells}칸을 정밀 읽기로 다시 읽음 -> 같음 {r.recheck_agreed}칸(확인 필요 해제), "
               f"다름 {r.recheck_disagreed}칸(확인 필요 유지)")
     for pno, why in sorted(r.failed.items()):
         print(f"  [실패] p{pno}: {why}  (--retry-failed로 다시)")
     if r.state == "blocked":
-        hint = ("Claude Code에 로그인되어 있는지 확인하세요 (`claude` 실행 후 /login)." if r.engine == "claude-code"
-                else ".env에 ANTHROPIC_API_KEY=... 를 넣거나 `ant auth login` 후 다시 실행하세요.")
+        hint = {"claude-code": "Claude Code에 로그인되어 있는지 확인하세요 (`claude` 실행 후 /login).",
+                "gemini": "환경 변수나 .env에 GEMINI_API_KEY=... 를 넣거나 앱의 로그인 방식에서 키를 저장하세요."}.get(
+            r.engine, ".env에 ANTHROPIC_API_KEY=... 를 넣거나 `ant auth login` 후 다시 실행하세요.")
         print(f"[extract] {r.reason}\n  {hint}", file=sys.stderr)
         return 1
     if r.state == "paused":
@@ -478,9 +479,10 @@ def main(argv: list[str] | None = None, *, log_events: bool = False) -> int:
     t = sub.add_parser("extract", help="3단계(파일 하나): 영역 원문을 Claude로 읽기 (끊기면 다시 실행해 이어 감)")
     t.add_argument("--project", required=True)
     t.add_argument("--pages", help="기본: 전체 쪽")
-    t.add_argument("--engine", default="claude-code", choices=["claude-code", "api"],
+    t.add_argument("--engine", default="claude-code", choices=["claude-code", "api", "gemini"],
                    help="claude-code(기본: 로그인된 Claude Code 요금제, 키 불필요) | "
-                        "api(API 키 또는 ant auth login, 사용료 별도)")
+                        "api(API 키 또는 ant auth login, 사용료 별도) | "
+                        "gemini(GEMINI_API_KEY, 사용료 별도: 보통 읽기는 설정의 Gemini 모델, 정밀 읽기는 Pro 미리 보기)")
     t.add_argument("--batch", action="store_true",
                    help="[api 엔진] 일괄 처리(50%% 할인, 결과는 보통 1시간 안). 다시 실행해 결과를 받음")
     t.add_argument("--budget", type=float, help="[api 엔진] 이번 프로젝트 추출에 쓸 최대 비용(달러). 닿으면 일시 정지")
@@ -535,7 +537,7 @@ def main(argv: list[str] | None = None, *, log_events: bool = False) -> int:
     ep.add_argument("--project", required=True)
     ep.add_argument("--group")
     ep.add_argument("--mode", default="double-check", choices=["double-check", "opus"])
-    ep.add_argument("--engine", default="claude-code", choices=["claude-code", "api"])
+    ep.add_argument("--engine", default="claude-code", choices=["claude-code", "api", "gemini"])
     ep.add_argument("--limit", type=int, help="시험 모드: 파일마다 앞 X장만 추출·번역·검수 (0이면 끄고 전체). 프로젝트에 저장됨")
     ep.set_defaults(func=cmd_extract_project)
     fx = sub.add_parser("finish-extraction", help="‘추출 완료’: 모은 원문으로 용어집 후보 -> 용어집_검증.xlsx")
@@ -571,7 +573,7 @@ def main(argv: list[str] | None = None, *, log_events: bool = False) -> int:
     tr.set_defaults(func=cmd_translate)
     fi = sub.add_parser("find-icons", help="이름 없는 아이콘 [[?]] 찾기 -> 아이콘_검증.xlsx")
     fi.add_argument("--project", required=True)
-    fi.add_argument("--engine", default="claude-code", choices=["claude-code", "api"])
+    fi.add_argument("--engine", default="claude-code", choices=["claude-code", "api", "gemini"])
     fi.add_argument("--no-suggest", action="store_true", help="모델에게 이름 제안을 받지 않음")
     fi.set_defaults(func=cmd_find_icons)
     ii = sub.add_parser("import-icons", help="아이콘 검증 엑셀을 가져와 게임 아이콘 사전에 넣고 [[?]]를 바꿈")

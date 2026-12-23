@@ -746,6 +746,15 @@ def classify_error(e: Exception) -> Paused | None:
 # 로컬 서버는 GPU 하나로 돌므로 한 번에 하나만
 # Gemini는 한도를 프로젝트 단위로 세고 무료 등급의 분당 요청 수가 낮아 둘만
 EXTRACT_WORKERS = {"api": 4, "claude-code": 2, "local": 1, "gemini": 2}
+# 카드 한 장씩 client.prepare_card·run_card로 읽는 엔진 (Anthropic API는 build_params·send_message)
+CARD_BY_CARD_ENGINES = ("claude-code", "gemini")
+ENGINE_NAMES = {"claude-code": "Claude Code", "gemini": "Gemini", "api": "Claude"}  # 진행 글·시간 기록에 쓰는 이름
+
+
+def actual_model(client, model: str) -> str:
+    """client가 실제로 쓸 모델 (Gemini는 Claude 모델 ID를 자기 모델로 바꾼다: app.llm_gemini.GeminiClient.model_for)."""
+    f = getattr(client, "model_for", None)
+    return f(model) if callable(f) else model
 
 
 def extract_workers(engine: str) -> int:
@@ -885,8 +894,8 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
         st.save(spath)
         from app.applog import safe
 
-        safe(_log_run, tm, state, st, failed0, len(done - done0), len(remaining()), engine, model, batch,
-             spent0, equiv0, project)
+        safe(_log_run, tm, state, st, failed0, len(done - done0), len(remaining()), engine,
+             actual_model(client, model), batch, spent0, equiv0, project)
         return ExtractRunResult(state, sorted(p for p in pages if p in done), remaining(), dict(st.failed),
                                 round(st.spent_usd, 4), st.reason, st.retry_after, (st.batch or {}).get("id"),
                                 model, base, engine, round(st.equiv_usd, 4))
@@ -894,7 +903,7 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
     st.status, st.reason, st.retry_after = "running", "", None
     st.save(spath)
     try:
-        if engine == "claude-code":
+        if engine in CARD_BY_CARD_ENGINES:
             return _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, remaining, result,
                                     progress, cancel, model, base, tm)
         if batch:
@@ -1065,7 +1074,8 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
 
 def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, remaining, result,
                      progress, cancel, model, base, tm=None):
-    """Claude Code 요금제 엔진. 한 장씩 `claude -p`로 읽는다."""
+    """한 장씩 client.prepare_card·run_card로 읽는 엔진: Claude Code 요금제(`claude -p`)와 Gemini API 키.
+    Gemini는 답(GeminiReply)에 실제로 쓴 비용(spent_usd)이 있다 (Claude Code는 요금제 환산 cost_equiv_usd만)."""
     from app.extract_cc import CardError
     from app.progress import ProgressEvent
 
@@ -1075,10 +1085,12 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
     todo = remaining()
     tags_of: dict[int, dict] = {}
     can_split = hasattr(client, "prepare_card") and hasattr(client, "run_card")
+    engine = getattr(client, "engine", "claude-code")
+    who = ENGINE_NAMES.get(engine, engine)
 
     def before(i, pno):
         if progress:
-            progress(ProgressEvent("extract", i, len(todo), f"{pno}쪽 글자 읽는 중 (Claude Code)", pno))
+            progress(ProgressEvent("extract", i, len(todo), f"{pno}쪽 글자 읽는 중 ({who})", pno))
 
     def prepare(pno):  # 주 스레드: 영역 이미지 만들기 (PyMuPDF)
         if not project.template.has_regions(pno):
@@ -1097,10 +1109,10 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
         if can_split:
             with tm.part("영역 이미지 만들기"):
                 prepared = client.prepare_card(*args)
-            return tm.timed("Claude Code 요청", eventlog.labelled(
+            return tm.timed(f"{who} 요청", eventlog.labelled(
                 lambda: client.run_card(prepared), purpose="extract", page=pno, cells=len(to_read)))
         try:  # 나눠 부를 수 없는 클라이언트: 여기(주 스레드)서 읽는다
-            with tm.part("Claude Code 요청"):
+            with tm.part(f"{who} 요청"):
                 reply = client.read_card(*args)
         except CardError as e:
             def fail(e=e):
@@ -1114,30 +1126,34 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
             if isinstance(exc, CardError):
                 st.failed[pno] = str(exc)
                 st.equiv_usd += exc.equiv_usd
+                st.spent_usd += exc.spent_usd  # Gemini: 답이 깨져도 청구된다
                 st.save(spath)
                 return
             if isinstance(exc, Paused):
                 log.warning("%d쪽에서 멈춤: %s", pno, exc.reason)
             raise exc  # Paused·NotAvailable 등: 멈춘다
+        spent = float(getattr(reply, "spent_usd", 0.0) or 0.0)
         try:
             regions = {**regions_from_json(reply.regions_json, kinds, no_icon_names(project, pno)), **color_tags}
         except (KeyError, TypeError, ValueError) as e:
             st.failed[pno] = f"응답 오류: {e}"
             st.equiv_usd += reply.cost_equiv_usd
+            st.spent_usd += spent
             st.save(spath)
             return
         rec = {
-            "page": pno, "engine": "claude-code", "model": reply.model, "batch": False, "regions": regions,
-            "usage": reply.usage, "cost_usd": 0.0, "cost_equiv_usd": round(reply.cost_equiv_usd, 6),
+            "page": pno, "engine": engine, "model": reply.model, "batch": False, "regions": regions,
+            "usage": reply.usage, "cost_usd": round(spent, 6), "cost_equiv_usd": round(reply.cost_equiv_usd, 6),
             "extracted_at": time.strftime("%Y-%m-%d %H:%M:%S"), formats.KEY: formats.PAGE,
         }
         f = page_file(base, pno)
         formats.write_page(f, rec)
         st.equiv_usd += reply.cost_equiv_usd
+        st.spent_usd += spent
         done.add(pno)
         st.save(spath)
 
-    _pipelined(todo, prepare, finish, extract_workers("claude-code"), cancel, before)
+    _pipelined(todo, prepare, finish, extract_workers(engine), cancel, before)
     return result("done")
 
 
@@ -1485,7 +1501,7 @@ def _prepare_read(client, project, pno, src_doc, model, base, regions):
 
     kinds = {r.name: r.kind for r in project.template.regions}
     no_icons = {r.name for r in regions if text_only(r)}
-    if getattr(client, "engine", "api") == "claude-code":
+    if getattr(client, "engine", "api") in CARD_BY_CARD_ENGINES:
         args = (project, pno, src_doc, model, base, output_schema(regions), regions)
         if hasattr(client, "prepare_card") and hasattr(client, "run_card"):
             prepared = client.prepare_card(*args)
@@ -1496,10 +1512,11 @@ def _prepare_read(client, project, pno, src_doc, model, base, regions):
 
         def run_cc():
             reply = call()
+            spent = float(getattr(reply, "spent_usd", 0.0) or 0.0)  # Gemini만 (Claude Code는 요금제 환산뿐)
             try:
-                return regions_from_json(reply.regions_json, kinds, no_icons), 0.0, reply.cost_equiv_usd
+                return regions_from_json(reply.regions_json, kinds, no_icons), spent, reply.cost_equiv_usd
             except (KeyError, TypeError, ValueError) as e:
-                raise CardError(f"응답 오류: {e}", equiv_usd=reply.cost_equiv_usd) from e
+                raise CardError(f"응답 오류: {e}", spent_usd=spent, equiv_usd=reply.cost_equiv_usd) from e
         return run_cc
     params = build_params(project, pno, src_doc, model, regions)
 
@@ -1738,7 +1755,8 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
     src_doc = pymupdf.open(stream=project.source_pdf.read_bytes(), filetype="pdf")
     from app.applog import Timings
 
-    tm = Timings(f"두 번째 확인 [{project.root.name}] {check_model}")
+    used = actual_model(client, check_model)  # 기록에 남길 이름 (Gemini는 Claude ID를 자기 모델로 바꿔 읽는다)
+    tm = Timings(f"두 번째 확인 [{project.root.name}] {used}")
 
     def before(i, item):
         pno, _f, _rec, names = item
@@ -1752,7 +1770,8 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
         try:
             with tm.part("원본 자르기·요청 준비"):  # 나눠 부를 수 없는 클라이언트는 여기서 읽기까지 한다
                 job = _prepare_read(client, project, pno, src_doc, check_model, base, regs)
-            return tm.timed("Claude 요청", eventlog.labelled(job, purpose="recheck", page=pno, cells=len(regs)))
+            who = ENGINE_NAMES.get(getattr(client, "engine", "api"), "Claude")
+            return tm.timed(f"{who} 요청", eventlog.labelled(job, purpose="recheck", page=pno, cells=len(regs)))
         except CardError as e:
             def fail(e=e):
                 raise e
@@ -1775,7 +1794,7 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
                 return
             if isinstance(exc, CardError):
                 log.warning("%d쪽 다시 읽기 실패 (%s): %s", pno, ", ".join(names), exc)
-                rec["recheck"] = {"model": check_model, "error": str(exc), "cost_usd": round(c, 6),
+                rec["recheck"] = {"model": used, "error": str(exc), "cost_usd": round(c, 6),
                                   "cost_equiv_usd": round(eq, 6), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
                 _set_pending(rec, [n for n in rec.get("recheck_pending") or [] if n not in names])
                 formats.write_page(f, rec, mkdir=False)
@@ -1795,12 +1814,12 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
                 done.append(n)
                 out.checked_cells += 1
                 readings = [{"model": first_model, "source": a["source"]},
-                            {"model": check_model, "source": b["source"]}]
+                            {"model": used, "source": b["source"]}]
                 # 문장 부호(、/，·。/．)만 다르면 같게 읽은 것으로 보고, 원문은 ‘，’·‘．’ 쪽을 쓴다 (B6)
                 same = _agree_norm(a["source"]) == _agree_norm(b["source"])
                 if same and not b.get("uncertain"):
                     rec["regions"][n] = {**a, "source": prefer_punct(a["source"], b["source"]), "uncertain": False,
-                                         "note": f"{check_model}로 다시 읽어 같음", "readings": readings}
+                                         "note": f"{used}로 다시 읽어 같음", "readings": readings}
                     out.agreed += 1
                 else:
                     head = ("두 모델이 같게 읽었지만 다시 읽은 모델도 확실하지 않음" if same
@@ -1808,10 +1827,10 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
                     # 정밀 읽기가 건너뛴 큰 아이콘 줄은 보통 읽기에서 되살린다 (확인 필요는 그대로: 사람이 본다)
                     rec["regions"][n] = {"source": keep_icon_lines(b["source"], a["source"]), "uncertain": True,
                                          "note": f"{head} ({first_model}: {a['source']} / "
-                                                 f"{check_model}: {b['source']}). {b.get('note', '')}".strip(),
+                                                 f"{used}: {b['source']}). {b.get('note', '')}".strip(),
                                          "readings": readings,
                                          # 원문이 된 글을 읽은 모델 (쪽의 model은 1차). 같게 읽었으면 1차 그대로
-                                         **({"read_by": check_model} if not same
+                                         **({"read_by": used} if not same
                                             else {"read_by": a["read_by"]} if a.get("read_by") else {}),
                                          **({"rereads": a["rereads"]} if a.get("rereads") else {})}
                     out.disagreed += 1
@@ -1821,7 +1840,7 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
             left += [n for n in names if n not in done and n not in left
                      and ((rec["regions"].get(n) or {}).get("uncertain"))]
             _set_pending(rec, left)
-            rec["recheck"] = {"model": check_model, "regions": done, "cost_usd": round(c, 6),
+            rec["recheck"] = {"model": used, "regions": done, "cost_usd": round(c, 6),
                               "cost_equiv_usd": round(eq, 6), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
             formats.write_page(f, rec, mkdir=False)
 

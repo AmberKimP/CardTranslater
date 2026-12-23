@@ -843,7 +843,7 @@ class ProjectPage(QWidget):
         from app.qt.step_common import usd
 
         # 설정은 구독이어도 ① 추출 창에서 이번만 API 키를 골랐으면 보인다
-        self.cost_row.setVisible(service.uses_api() or self.steps.extract_engine == "api")
+        self.cost_row.setVisible(service.uses_api() or self.steps.extract_engine in ("api", "gemini"))
         self.cost_label.setText(f"API 사용료: 지금까지 약 {usd(c['spent_usd'])} · 예산 "
                                 + (usd(c["budget_usd"]) if c["budget_usd"] else "없음"))
 

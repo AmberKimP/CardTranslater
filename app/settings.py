@@ -17,9 +17,12 @@ from pathlib import Path
 from app.jsonio import write_json
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-EXTRACT_ENGINES = ("claude-code", "api")  # 그림을 보는 요청(글자 추출·아이콘 이름·다시 읽기)을 할 수 있는 엔진
-TEXT_ONLY_ENGINES = ("local", "gemini")  # 글자 요청만 (③ 용어 후보·④ 번역). 설정의 모델 하나로 번역한다
-# local: 내 PC의 OpenAI 호환 서버, gemini: Google Gemini API 키 (사용한 만큼 요금)
+# 그림을 보는 요청(글자 추출·아이콘 이름·다시 읽기·글꼴 추천)을 할 수 있는 엔진 = 로그인 방식
+# gemini: Google Gemini API 키 (사용한 만큼 요금. 보통 읽기는 설정의 모델, 정밀 읽기는 Pro 미리 보기)
+EXTRACT_ENGINES = ("claude-code", "api", "gemini")
+TEXT_ONLY_ENGINES = ("local",)  # 글자 요청만 (③ 용어 후보·④ 번역): 내 PC의 OpenAI 호환 서버
+# 번역을 설정의 모델 하나로 하는 엔진 (Claude 모델 고르기 없음). 번역 엔진으로 골라도 아이콘 이름 제안은 로그인 방식으로
+SETTINGS_MODEL_ENGINES = ("local", "gemini")
 ENGINES = (*EXTRACT_ENGINES, *TEXT_ONLY_ENGINES)
 
 
@@ -83,7 +86,7 @@ def load() -> Settings:
 
 def save(s: Settings) -> Path:
     if s.engine not in EXTRACT_ENGINES:
-        raise ValueError(f"모르는 엔진: {s.engine}")  # local은 그림을 볼 수 없어 추출 엔진이 될 수 없다
+        raise ValueError(f"모르는 엔진: {s.engine}")  # local은 그림을 볼 수 없어 로그인 방식이 될 수 없다
     if s.translate_engine and s.translate_engine not in ENGINES:
         raise ValueError(f"모르는 번역 엔진: {s.translate_engine}")
     if not (isinstance(s.local_timeout_s, (int, float)) and s.local_timeout_s > 0):

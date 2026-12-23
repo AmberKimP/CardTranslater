@@ -3,6 +3,7 @@
 attach(client, 폴더)로 client에 프로젝트를 달아 두면, 요청이 모두 지나는 app.extract.send_message가 보내기 전에
 check(예산에 닿았으면 Paused), 받은 뒤에 add를 부른다. 스레드·작업 종류와 상관없이 한 곳에서 센다.
 Claude Code·로컬 엔진은 send_message를 지나지 않으므로 세지 않는다 (따로 청구되지 않는다).
+Gemini 엔진(app.llm_gemini)은 send_message를 지나지 않지만 모든 요청이 지나는 GeminiClient._ask에서 같게 센다.
 
 파일을 잠깐 읽거나 쓰지 못해도 누적·예산을 0으로 덮어쓰지 않는다: 못 적은 몫은 _pending에 두었다가 다음에 함께 적는다.
 """

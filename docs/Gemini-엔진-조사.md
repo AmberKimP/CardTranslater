@@ -3,7 +3,10 @@
 Claude 말고 Gemini로도 AI 요청을 보낼 수 있게 하려면 무엇이 필요한지 조사한 기록이다.
 
 **진행 (1.64.0, 이슈 #29):** A 방식으로 ③ 용어 후보·④ 번역을 구현했다 (`app/llm_gemini.py`, 3장 1~4·6·7).
-카드 읽기(3장 5), 일괄 처리, 다른 모델로 넘기기(4장 표 셋째 줄), 시작 전 예상 사용료는 아직 하지 않았다.
+**진행 (1.65.0, 이슈 #30):** 카드 읽기(3장 5)를 구현했다. 로그인 방식(`EXTRACT_ENGINES`)에 gemini를 넣어 글자 추출·두 번째 확인·
+칸 다시 읽기·아이콘 이름 제안·글꼴 추천이 Gemini로 간다 (`app.service._settings.ai_client`). 부르는 쪽은 Claude 모델 ID를
+그대로 넘기고 `GeminiClient.model_for`가 바꾼다: Opus 자리 → `STRONG_MODEL`(gemini-3.1-pro-preview), 나머지 → 설정의 모델.
+일괄 처리, 다른 모델로 넘기기(4장 표 셋째 줄), 시작 전 예상 사용료는 아직 하지 않았다.
 
 **공식 문서로 확인한 것 (2026-12-23, ai.google.dev → aistudio.google.com/docs):**
 - 한도는 키가 아니라 **프로젝트** 단위다 (“Rate limits are applied per project, not per API key”). RPM·TPM·RPD로 세고,

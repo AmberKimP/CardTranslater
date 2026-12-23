@@ -1,4 +1,4 @@
-"""시작할 때 로그인 방식 고르기: Claude 구독(Claude Code)으로 로그인 / API 키 사용."""
+"""시작할 때 로그인 방식 고르기: Claude 구독(Claude Code)으로 로그인 / API 키 사용 / Gemini API 키 사용."""
 
 from __future__ import annotations
 
@@ -48,7 +48,8 @@ class LoginDialog(QDialog):
         self.group = QButtonGroup(self)
         self.r_claude = QRadioButton("Claude로 로그인 (Claude 구독 · Claude Code)")
         self.r_api = QRadioButton("API 키 사용 (Anthropic API · 사용한 만큼 요금)")
-        for r in (self.r_claude, self.r_api):
+        self.r_gemini = QRadioButton("Gemini API 키 사용 (Google · 사용한 만큼 요금)")
+        for r in (self.r_claude, self.r_api, self.r_gemini):
             f = r.font()
             f.setBold(True)
             r.setFont(f)
@@ -91,6 +92,26 @@ class LoginDialog(QDialog):
         note.setStyleSheet("color: #6E6E73")
         note.setWordWrap(True)
 
+        # ---- Gemini API 키 (새 단추·칸은 맨 뒤에 센다: 기존 단추 번호를 밀지 않게)
+        self.g_key = QLineEdit()
+        self.g_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.g_key.setPlaceholderText("Google AI Studio에서 만든 API 키 (붙여 넣기)")
+        self.b_g_save = QPushButton("확인하고 저장")
+        self.b_g_save.clicked.connect(self.save_gemini_key)
+        self.g_status = QLabel()
+        self.g_status.setWordWrap(True)
+        for w in (self.r_gemini, self.g_key, self.b_g_save):
+            w.setProperty("ui_code_last", True)  # ui_codes.LAST
+        grow = QHBoxLayout()
+        grow.addWidget(self.g_key, 1)
+        grow.addWidget(self.b_g_save)
+        g_note = QLabel("글자 추출·다시 읽기·아이콘 이름·글꼴 추천을 Gemini로 합니다. 보통 읽기는 설정의 Gemini 모델"
+                        "(기본 gemini-3.8-flash), 정밀 읽기는 Pro 미리 보기입니다. 결제를 연결하지 않은 무료 등급은 구글이 "
+                        "보낸 카드로 제품을 개선하고 검토자가 읽을 수 있습니다. 지시문이 Claude에 맞춰져 있어 읽기 품질이 "
+                        "다를 수 있습니다.")
+        g_note.setStyleSheet("color: #6E6E73")
+        g_note.setWordWrap(True)
+
         def box(*widgets_or_layouts):
             return card(*widgets_or_layouts, margins=(16, 12, 16, 12))
 
@@ -110,7 +131,7 @@ class LoginDialog(QDialog):
         brow.addWidget(self.start)
         brow.addWidget(quit_)
 
-        title = page_title("어떤 방식으로 Claude를 쓸까요?", 14)
+        title = page_title("어떤 방식으로 AI를 쓸까요?", 14)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 14)
         lay.setSpacing(10)
@@ -121,16 +142,30 @@ class LoginDialog(QDialog):
         lay.addWidget(title)
         lay.addWidget(box(self.r_claude, self.claude_status, crow))
         lay.addWidget(box(self.r_api, krow, self.api_status, note))
+        lay.addWidget(box(self.r_gemini, grow, self.g_status, g_note))
         lay.addLayout(brow)
 
-        (self.r_api if service.get_settings().engine == "api" else self.r_claude).setChecked(True)
+        {"api": self.r_api, "gemini": self.r_gemini}.get(service.get_settings().engine, self.r_claude).setChecked(True)
         self.group.buttonToggled.connect(lambda *_a: self._sync())
         self._refresh_claude(service.claude_login_status(check=False))
         self._refresh_api()
+        self._refresh_gemini()
         self._sync()
 
     def engine(self) -> str:
+        if self.r_gemini.isChecked():
+            return "gemini"
         return "api" if self.r_api.isChecked() else "claude-code"
+
+    def _refresh_gemini(self):
+        st = service.gemini_key_status()
+        if st["present"]:
+            self.g_status.setText(f"● 키 있음: {st['masked']} ({st['where']})")
+            self.g_status.setStyleSheet("color: #2F6B1F")
+        else:
+            self.g_status.setText("○ 저장한 키가 없습니다")
+            self.g_status.setStyleSheet("color: #6E6E73")
+        self._gemini = st
 
     # ---- 표시
     def _refresh_claude(self, st: dict):
@@ -156,11 +191,14 @@ class LoginDialog(QDialog):
 
     def _sync(self):
         api = self.r_api.isChecked()
+        gem = self.r_gemini.isChecked()
         for w in (self.key, self.b_save, self.b_clear, self.api_status):
             w.setEnabled(api if w is not self.b_clear else api and self._api["source"] == "저장한 키")
+        for w in (self.g_key, self.b_g_save, self.g_status):
+            w.setEnabled(gem)
         for w in (self.b_install, self.b_check, self.b_login, self.claude_status):
             needs_cc = w in (self.b_check, self.b_login)
-            w.setEnabled(not api and (not needs_cc or self._claude["installed"]))
+            w.setEnabled(not api and not gem and (not needs_cc or self._claude["installed"]))
 
     # ---- 동작
     def check_claude(self):
@@ -223,8 +261,32 @@ class LoginDialog(QDialog):
             self._refresh_api()
             self._sync()
 
+    def save_gemini_key(self):
+        key = self.g_key.text().strip()
+        if not key:
+            QMessageBox.information(self, "Gemini API 키", "키를 붙여 넣으세요")
+            return
+        job = worker.Job(service.set_gemini_key, key, with_progress=False, secret_args=True)
+        worker.run_with_dialog(self, "Gemini API 키 확인 중", job, self._gemini_saved,
+                               lambda m: show_failure(self, "Gemini API 키를 확인하지 못했습니다", m), cancellable=False)
+
+    def _gemini_saved(self, r):
+        ok, msg = r
+        if ok:
+            QMessageBox.information(self, "Gemini API 키", msg)
+            self.g_key.clear()
+        else:
+            show_problem(self, "Gemini API 키를 저장하지 못했습니다", msg,
+                         "키를 처음부터 끝까지 다시 복사해 붙여 넣고 ‘확인하고 저장’을 누르세요.")
+        self._refresh_gemini()
+        self._sync()
+
     def accept(self):
         eng = self.engine()
+        if eng == "gemini" and not self._gemini["present"]:
+            show_error(self, "Gemini API 키가 없습니다", "‘Gemini API 키 사용’을 골랐지만 저장한 키가 없습니다.",
+                       "키를 붙여 넣고 ‘확인하고 저장’을 누르세요. 아니면 다른 방식을 고르세요.")
+            return
         if eng == "api" and not self._api["has_key"]:
             show_error(self, "API 키가 없습니다", "‘API 키 사용’을 골랐지만 저장한 키가 없습니다.",
                        "키를 붙여 넣고 ‘확인하고 저장’을 누르세요. 아니면 ‘Claude로 로그인’을 고르세요.")

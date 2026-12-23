@@ -137,7 +137,7 @@ class StepActions:
     def _engine(self) -> str | None:
         eng = service.get_settings().engine
         if not service.engine_status()[eng]:
-            show_error(self.page, "Claude에 연결할 수 없습니다", service.engine_status()["message"],
+            show_error(self.page, "AI에 연결할 수 없습니다", service.engine_status()["message"],
                        "‘파일 > 로그인 방식’에서 로그인하거나 다른 방식을 고른 뒤 다시 하세요.")
             return None
         return eng

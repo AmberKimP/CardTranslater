@@ -71,8 +71,11 @@ def drop_icon_review(project_dir: Path | str) -> None:
 
 
 def _reader_kind(model: str) -> str:
-    """읽은 방식: opus(정밀 읽기) | sonnet(보통 읽기) | haiku | "" (모르는 이름·‘지금 원문’)."""
+    """읽은 방식: opus(정밀 읽기) | sonnet(보통 읽기) | haiku | "" (모르는 이름·‘지금 원문’).
+    Gemini는 Pro가 정밀 읽기, Flash가 보통 읽기 자리다 (app.llm_gemini.GeminiClient.model_for)."""
     low = (model or "").lower()
+    if low.startswith("gemini"):
+        return "opus" if "-pro" in low else "sonnet" if "flash" in low else ""
     return next((k for k in ("opus", "sonnet", "haiku") if k in low), "")
 
 
@@ -116,8 +119,8 @@ def extracted_cells(file_dir: Path | str) -> list[dict]:
             # 마지막이 정밀 읽기(Opus)가 아니면 가장 최근 정밀 읽기도 함께 (편집 칸 기본값·비교 기준이 그것이다)
             all_re = cell_rereads(r or {})
             keep = all_re[-1:]
-            if keep and "opus" not in (keep[0].get("model") or "").lower():
-                opus = [x for x in all_re[:-1] if "opus" in (x.get("model") or "").lower()]
+            if keep and _reader_kind(keep[0].get("model")) != "opus":
+                opus = [x for x in all_re[:-1] if _reader_kind(x.get("model")) == "opus"]
                 keep = opus[-1:] + keep
             rereads = [row(x, reread=True) for x in keep]
             # 같은 방식(보통·정밀)으로 다시 읽었으면 처음의 그 결과는 보이지 않는다 (같은 모델의 예전 결과라 헷갈리고,
@@ -383,8 +386,7 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
     그 결과를 원문으로 쓴다 (_adopt_precise, 사용자 요청: 보통 읽기와 견주지 않는다). model은 쓰지 않는다.
     시험 모드·뺀 쪽이어도 읽는다(사람이 고른 칸).
     한도·로그인 문제는 state="paused"·"blocked"로 돌려준다 (예외 아님)."""
-    from app.extract import make_client, resolve_model
-    from app.extract_cc import ClaudeCodeClient
+    from app.extract import resolve_model
 
     log = logging.getLogger("cardtranslater.extract")
     fd = Path(file_dir)
@@ -398,11 +400,10 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
     if reg is None:
         return RereadResult("blocked", reason=f"{page}쪽에 ‘{region}’ 영역이 없습니다")
     if client is None:
-        eng = engine or _settings.get_settings().engine
         try:
-            client = ClaudeCodeClient() if eng == "claude-code" else make_client()
+            client = _settings.ai_client(engine)
         except Exception as e:  # noqa: BLE001  (키·claude 명령이 없을 때 등)
-            return RereadResult("blocked", reason=f"Claude에 연결할 수 없습니다: {e}")
+            return RereadResult("blocked", reason=f"AI에 연결할 수 없습니다: {e}")
     costs.attach(client, fd)
     entries: list[dict] = []
     spent = equiv = 0.0
@@ -450,7 +451,7 @@ def _read_cell(client, proj, page: int, reg, model_id: str, base: Path):
     """칸 하나를 한 모델로 읽는다. (rereads·readings에 넣을 결과, API 비용, 요금제 환산), 못 읽으면 RereadResult."""
     import pymupdf
 
-    from app.extract import Paused, _iso_after, _read_regions_once
+    from app.extract import Paused, _iso_after, _read_regions_once, actual_model
     from app.extract_cc import CardError, NotAvailable
 
     log = logging.getLogger("cardtranslater.extract")
@@ -470,7 +471,7 @@ def _read_cell(client, proj, page: int, reg, model_id: str, base: Path):
     r = got.get(reg.name)
     if r is None:
         return RereadResult("blocked", reason="응답에 이 칸의 결과가 없습니다", spent_usd=spent, equiv_usd=equiv)
-    entry = {"model": model_id, "source": r["source"], "uncertain": bool(r.get("uncertain")),
+    entry = {"model": actual_model(client, model_id), "source": r["source"], "uncertain": bool(r.get("uncertain")),
              "note": r.get("note", ""), "at": time.strftime("%Y-%m-%d %H:%M:%S"),
              "cost_usd": round(spent, 6), "cost_equiv_usd": round(equiv, 6)}
     return entry, spent, equiv
@@ -1333,8 +1334,6 @@ def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None
     """한 묶음(직접 잡아 새로 생긴 줄)만 이름·뜻을 제안 받아 저장한다.
     {"suggest", "meaning"} (못 받으면 빈 값과 "note")."""
     from app import icons, workspace
-    from app.extract import make_client
-    from app.extract_cc import ClaudeCodeClient
 
     info = workspace.load_project_info(project_dir)
     work = info.game_dir / "work" / "icons"
@@ -1345,8 +1344,7 @@ def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None
     one = icons.ScanResult([o for o in res.occurrences if o.id == gi["rep"]], {group: dict(gi)})
     try:
         if client is None:
-            eng = engine or _settings.get_settings().engine
-            client = ClaudeCodeClient() if eng == "claude-code" else make_client()
+            client = _settings.ai_client(engine)
         costs.attach(client, info.dir)
         icons.suggest_names(one, client, _extract.ICON_SUGGEST_MODEL, work / "suggest")
     except Exception as e:  # noqa: BLE001 - 제안 없이도 직접 적으면 된다

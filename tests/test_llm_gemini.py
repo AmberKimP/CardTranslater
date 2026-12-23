@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 import sys
 import threading
 from datetime import datetime, timezone
@@ -187,7 +189,7 @@ def test_other_bad_request_is_card_error_and_keeps_schema(serve):
     c = _client(srv)
     with pytest.raises(CardError, match="400"):
         c.ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
-    assert len(srv.calls) == 1 and c._schema_ok  # 스키마 탓이 아니면 지시문 방식으로 바꾸지 않는다
+    assert len(srv.calls) == 1 and not c._schema_rejected  # 스키마 탓이 아니면 지시문 방식으로 바꾸지 않는다
 
 
 def test_timeout_pauses_without_resending(serve):
@@ -244,12 +246,136 @@ def _use_gemini(model="gemini-3.8-flash"):
     service.save_gemini_key("saved-gemini-key")
 
 
-def test_complete_json_routes_and_refuses_images(serve, tmp_path):
+def test_complete_json_routes_and_sends_images(serve, tmp_path):
     srv = serve(lambda p, b: _ok('{"a": "z"}'))
     data, api, eq = complete_json(_client(srv), "gemini-3.8-flash", "s", "p", SCHEMA, tmp_path)
     assert data == {"a": "z"} and api > 0 and eq == 0
-    with pytest.raises(CardError, match="그림"):
-        complete_json(_client(srv), "gemini-3.8-flash", "s", "p", SCHEMA, tmp_path, images=[tmp_path / "x.png"])
+    (tmp_path / "x.png").write_bytes(b"\x89PNG fake")
+    complete_json(_client(srv), "claude-sonnet-5-5", "s", "p", SCHEMA, tmp_path, images=[tmp_path / "x.png"])
+    path, _h, body = srv.calls[-1]
+    parts = body["contents"][0]["parts"]
+    assert parts[0] == {"text": "Image file: x.png"}  # 지시문은 파일 이름으로 그림을 가리킨다
+    assert parts[1]["inlineData"]["mimeType"] == "image/png"
+    assert base64.b64decode(parts[1]["inlineData"]["data"]) == b"\x89PNG fake"
+    assert parts[-1] == {"text": "p"}
+    assert path.endswith("/models/gemini-3.8-flash:generateContent")  # Claude 보통 읽기 자리 -> 설정의 모델
+
+
+def test_model_for_maps_claude_slots():
+    c = GeminiClient("k", model="gemini-3.5-flash-lite")
+    assert c.model_for("claude-sonnet-5-5") == "gemini-3.5-flash-lite"
+    assert c.model_for("claude-haiku-5-5") == "gemini-3.5-flash-lite"
+    assert c.model_for("claude-opus-5-5") == llm_gemini.STRONG_MODEL  # 정밀 읽기 자리 -> Pro 미리 보기
+    assert c.model_for("gemini-3.6-flash") == "gemini-3.6-flash"  # Gemini 이름은 그대로
+    assert GeminiClient("k").model == llm_gemini.DEFAULT_MODEL
+
+
+# ---------------------------------------------------------------- 카드 읽기
+def _card_answer(text="HELLO", uncertain_on=("flash",), bad_on=()):
+    """영역 요청이면 지시문의 영역 이름으로 답을 만든다. uncertain_on: 이 글이 모델 이름에 있으면 확인 필요로."""
+    def answer(path, body):
+        if any(k in path for k in bad_on):
+            return _ok("not json")
+        names = re.findall(r"Region name: (\S+) \(kind", json.dumps(body["contents"], ensure_ascii=False))
+        unc = any(k in path for k in uncertain_on)
+        return _ok(json.dumps({"regions": [{"name": n, "text": text, "uncertain": unc, "note": ""} for n in names]},
+                              ensure_ascii=False))
+    return answer
+
+
+def test_extract_with_gemini_reads_then_rechecks_with_pro(tmp_path, serve):
+    from app.extract import extract_dir, load_extracted, page_file
+    from app.formats import read_page
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=2)
+    srv = serve(_card_answer())
+    r = service.extract(proj, engine="gemini", client=GeminiClient("k", model="gemini-3.8-flash"))
+    assert r.state == "done" and r.engine == "gemini" and r.done_pages == [1, 2]
+    assert r.recheck_cells == 2 and r.recheck_agreed == 2  # Flash가 불확실 -> Pro가 같게 읽어 확인 필요 해제
+    paths = [p for p, _h, _b in srv.calls]
+    assert sum("gemini-3.8-flash:" in p for p in paths) == 2 and sum("gemini-3.1-pro-preview:" in p for p in paths) == 2
+    first = srv.bodies[0]
+    assert first["systemInstruction"]["parts"][0]["text"].startswith("You transcribe printed text")
+    parts = first["contents"][0]["parts"]
+    assert parts[1]["text"].startswith("Region name: 이름 (kind: text)") and "inlineData" in parts[2]
+    assert base64.b64decode(parts[2]["inlineData"]["data"])[:4] == b"\x89PNG"
+    rec = read_page(page_file(extract_dir(proj), 1))
+    assert rec["engine"] == "gemini" and rec["model"] == "gemini-3.8-flash" and rec["cost_usd"] > 0
+    assert rec["recheck"]["model"] == "gemini-3.1-pro-preview"
+    cell = load_extracted(proj)[1]["이름"]
+    assert cell["source"] == "HELLO" and not cell["uncertain"]
+    assert [x["model"] for x in cell["readings"]] == ["gemini-3.8-flash", "gemini-3.1-pro-preview"]
+    flash = usage_cost(USAGE, "gemini-3.8-flash")
+    assert r.spent_usd == pytest.approx(2 * flash + 2 * usage_cost(USAGE, "gemini-3.1-pro-preview"))
+
+
+def test_extract_with_gemini_keeps_cost_of_broken_card(tmp_path, serve):
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    serve(_card_answer(bad_on=("flash",)))
+    r = service.extract(proj, engine="gemini", mode="opus", model="sonnet",
+                        client=GeminiClient("k", model="gemini-3.8-flash"))
+    assert r.state == "done" and list(r.failed) == [1] and "JSON" in r.failed[1]
+    assert r.spent_usd == pytest.approx(usage_cost(USAGE, "gemini-3.8-flash"))  # 답이 깨져도 청구된다
+
+
+def test_extract_with_gemini_refuses_batch_and_needs_key(tmp_path, serve):
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    r = service.extract(proj, engine="gemini", batch=True)
+    assert r.state == "blocked" and "일괄" in r.reason
+    r = service.extract(proj, engine="gemini")  # 키 없음: 보내지 않고 막힌다
+    assert r.state == "blocked" and "키" in r.reason
+
+
+def test_reread_cell_with_gemini_records_actual_model(tmp_path, serve):
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    serve(_card_answer(uncertain_on=()))
+    service.extract(proj, engine="gemini", mode="opus", model="sonnet", client=GeminiClient("k"))
+    r = service.reread_region(proj, 1, "이름", model="opus", client=GeminiClient("k"))
+    assert r.state == "done"
+    from app.extract import load_extracted
+
+    [entry] = load_extracted(proj)[1]["이름"]["rereads"]
+    assert entry["model"] == "gemini-3.1-pro-preview" and entry["cost_usd"] > 0
+
+
+def test_gemini_is_a_login_engine(serve):
+    s = settings.load()
+    s.engine = "gemini"
+    settings.save(s)  # 로그인 방식으로 저장할 수 있다
+    assert not service.engine_status()["gemini"] and "Gemini" in service.engine_status()["message"]
+    service.save_gemini_key("saved-gemini-key")
+    assert service.engine_status()["gemini"]
+    c = service.ai_client()
+    assert c.engine == "gemini" and c.model == s.gemini_model and c.model_for("claude-opus-5-5") == llm_gemini.STRONG_MODEL
+    assert service.translate_engine() == "gemini"  # 번역 엔진을 비워 두면 로그인 방식과 같다
+    assert service.uses_api()
+
+
+def test_set_gemini_key_checks_before_saving(serve):
+    srv = serve(lambda p, b: (200, {"models": [{"name": "models/gemini-3.8-flash",
+                                                "supportedGenerationMethods": ["generateContent"]}]}))
+    ok, msg = service.set_gemini_key("  good-key  ")
+    assert ok and service.gemini_key_status()["present"]
+    assert srv.calls[0][1]["x-goog-api-key"] == "good-key"
+    serve(lambda p, b: _err(400, "INVALID_ARGUMENT", "API key not valid.", [{"reason": "API_KEY_INVALID"}]))
+    service.delete_gemini_key()
+    ok, msg = service.set_gemini_key("bad-key")
+    assert not ok and "키" in msg and not service.gemini_key_status()["present"]
+
+
+def test_reader_names_for_gemini_models():
+    from app.qt.step_common import plain_note, reader_name
+
+    assert reader_name("gemini-3.1-pro-preview") == "정밀 읽기"
+    assert reader_name("gemini-3.8-flash") == "보통 읽기"
+    assert plain_note("gemini-3.1-pro-preview로 다시 읽어 같음") == "정밀 읽기로 다시 읽어 같음"
 
 
 def test_translate_project_with_gemini_records_cost(tmp_path, serve):
@@ -330,3 +456,21 @@ def test_cli_accepts_gemini(monkeypatch, tmp_path):
     seen = {}
     monkeypatch.setattr(service, "translate_project", lambda p, **k: seen.update(k) or TranslateResult("done"))
     assert cli.main(["translate", "--project", str(tmp_path), "--engine", "gemini"]) == 0 and seen["engine"] == "gemini"
+
+
+def test_schema_rejection_is_per_model(serve):
+    srv = serve(lambda p, b: _err(400, "INVALID_ARGUMENT", "Unknown name responseJsonSchema")
+                if "pro" in p and "responseJsonSchema" in b["generationConfig"] else _ok('{"a": "x"}'))
+    c = _client(srv)
+    c.ask_json("p", SCHEMA, "claude-opus-5-5", "s")  # Pro가 거절 -> Pro만 지시문 방식
+    c.ask_json("p", SCHEMA, "claude-sonnet-5-5", "s")
+    assert c._schema_rejected == {llm_gemini.STRONG_MODEL}
+    assert "responseJsonSchema" in srv.bodies[-1]["generationConfig"]  # Flash는 그대로 스키마로
+
+
+def test_cell_table_knows_gemini_reading_kinds():
+    from app.service._cells_icons import _reader_kind
+
+    assert _reader_kind("gemini-3.1-pro-preview") == "opus"
+    assert _reader_kind("gemini-3.8-flash") == "sonnet" and _reader_kind("gemini-3.5-flash-lite") == "sonnet"
+    assert _reader_kind("claude-opus-5-5") == "opus" and _reader_kind("지금 원문") == ""

@@ -8,18 +8,39 @@ from app.claude_setup import find_claude
 
 
 def engine_status() -> dict:
-    """쓸 수 있는 엔진: {"claude-code": bool, "api": bool, "message"}. 키 값은 돌려주지 않는다."""
+    """쓸 수 있는 엔진: {"claude-code": bool, "api": bool, "gemini": bool, "message"}. 키 값은 돌려주지 않는다."""
     from app.extract import api_key_source
 
     cc = bool(find_claude())
     api = bool(api_key_source()[0])
+    gem = bool(gemini_key_source()[0])
     eng = get_settings().engine
     if eng == "api":
         msg = "API 키로 실행 (사용한 만큼 요금)" if api else "API 키가 없습니다 — 파일 > 로그인 방식에서 키를 넣으세요"
+    elif eng == "gemini":
+        msg = ("Gemini API 키로 실행 (사용한 만큼 요금)" if gem else
+               "Gemini API 키가 없습니다 — 파일 > 로그인 방식에서 키를 넣으세요")
     else:
         msg = ("Claude 구독으로 실행 (Claude Code)" if cc else
                "Claude Code가 없습니다 — 파일 > 로그인 방식에서 ‘Claude Code 설치’를 누르거나 API 키 방식을 쓰세요")
-    return {"claude-code": cc, "api": api, "message": msg}
+    return {"claude-code": cc, "api": api, "gemini": gem, "message": msg}
+
+
+def ai_client(engine: str | None = None):
+    """그림을 보는 요청(글자 추출·다시 읽기·아이콘 이름·글꼴 추천)의 client. engine이 없으면 설정의 로그인 방식.
+    Gemini는 설정의 Gemini 모델로 보통 읽기, Pro 미리 보기로 정밀 읽기를 한다. 쓸 수 없으면 예외 (메시지가 이유)."""
+    eng = engine or get_settings().engine
+    if eng == "gemini":
+        from app.llm_gemini import GeminiClient
+
+        return GeminiClient(gemini_key_source()[0] or "", model=get_settings().gemini_model)
+    if eng == "claude-code":
+        from app.extract_cc import ClaudeCodeClient
+
+        return ClaudeCodeClient()
+    from app.extract import make_client
+
+    return make_client()
 
 
 def get_settings():
@@ -56,7 +77,7 @@ def text_client(engine: str, model: str):
         from app.llm_gemini import DEFAULT_MODEL, GeminiClient
 
         name = get_settings().gemini_model.strip() or DEFAULT_MODEL
-        return GeminiClient(gemini_key_source()[0] or ""), name, f"gemini:{name}"
+        return GeminiClient(gemini_key_source()[0] or "", model=name), name, f"gemini:{name}"
     if engine != "local":
         return (ClaudeCodeClient() if engine == "claude-code" else make_client()), model, model
     from app.llm_local import LocalClient
@@ -111,7 +132,7 @@ def local_models(base_url: str) -> list[str]:
     return LocalClient(base_url).models()
 
 
-GEMINI_NO_KEY = "Gemini API 키가 없습니다 — 설정의 ‘번역 엔진’에서 키를 넣으세요"
+GEMINI_NO_KEY = "Gemini API 키가 없습니다 — 파일 > 로그인 방식이나 설정의 ‘번역 엔진’에서 키를 넣으세요"
 
 
 def gemini_key_source() -> tuple[str | None, str]:
@@ -148,6 +169,22 @@ def save_gemini_key(key: str) -> Path:
     from app.credentials import save_api_key
 
     return save_api_key(key, "gemini")
+
+
+def set_gemini_key(key: str, *, validate: bool = True) -> tuple[bool, str]:
+    """Gemini API 키를 확인(모델 목록 받기: 요금 없음)한 뒤 암호화해 저장한다. (성공, 메시지)."""
+    key = (key or "").strip()
+    if not key:
+        return False, "키를 붙여 넣으세요"
+    if validate:
+        try:
+            names = gemini_models(key)
+        except Exception as e:  # noqa: BLE001
+            return False, f"키를 확인하지 못했습니다: {getattr(e, 'reason', e)}"
+        if not names:
+            return False, "이 키로 쓸 수 있는 Gemini 모델이 없습니다"
+    save_gemini_key(key)
+    return True, "Gemini API 키를 확인하고 저장했습니다"
 
 
 def delete_gemini_key() -> None:
@@ -265,6 +302,7 @@ def data_dir() -> Path:
 # app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
 __all__ = [
     "engine_status",
+    "ai_client",
     "get_settings",
     "save_settings",
     "translate_engine",
@@ -273,6 +311,7 @@ __all__ = [
     "local_models",
     "gemini_key_status",
     "save_gemini_key",
+    "set_gemini_key",
     "delete_gemini_key",
     "gemini_models",
     "DONE_SOUND_MIN_S",

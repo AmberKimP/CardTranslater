@@ -11,6 +11,7 @@ from app.jsonio import write_json
 from app.project import load_project, parse_page_spec
 from app.service import _base
 from app.service import _erase_compose
+from app.service import _settings
 from app.service import _translate_erase
 
 
@@ -64,7 +65,8 @@ def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "d
     """
     import pymupdf
 
-    from app.extract import MODELS, make_client, resolve_model, run_extract, run_recheck
+    from app.extract import MODELS, resolve_model, run_extract, run_recheck
+    from app.settings import EXTRACT_ENGINES
 
     project = load_project(Path(project_dir))
     if model is None and mode not in EXTRACT_MODES:
@@ -79,19 +81,15 @@ def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "d
     out_dir = (Path(out_root).resolve() / f"extract-{project.root.name}-{alias}") if test else None
     with pymupdf.open(project.source_pdf) as d:
         page_list = parse_page_spec(pages, d.page_count) if pages else _erase_compose._included(project.root, d.page_count)
-    if engine not in ("claude-code", "api"):
-        return ExtractResult("blocked", engine=engine, reason=f"모르는 엔진: {engine} (claude-code, api 중 하나)")
-    if engine == "claude-code" and batch:
+    if engine not in EXTRACT_ENGINES:
         return ExtractResult("blocked", engine=engine,
-                             reason="일괄 처리(--batch)는 API 전용입니다. --engine api와 함께 쓰세요")
+                             reason=f"모르는 엔진: {engine} ({', '.join(EXTRACT_ENGINES)} 중 하나)")
+    if engine != "api" and batch:
+        return ExtractResult("blocked", engine=engine,
+                             reason="일괄 처리(--batch)는 Anthropic API 전용입니다. --engine api와 함께 쓰세요")
     if client is None:
         try:
-            if engine == "claude-code":
-                from app.extract_cc import ClaudeCodeClient
-
-                client = ClaudeCodeClient()
-            else:
-                client = make_client()
+            client = _settings.ai_client(engine)
         except Exception as e:  # noqa: BLE001  (키·claude 명령이 없을 때 등)
             return ExtractResult("blocked", engine=engine, reason=f"{engine} 엔진을 쓸 수 없습니다: {e}")
     costs.attach(client, project.root)
@@ -307,15 +305,15 @@ def suggest_missing_names(info, work: Path, res, *, engine: str = "claude-code",
     """이름이 없는 줄(icons.needs_suggest)에 모델 이름 제안을 받아 res에 넣고 저장한다. groups가 있으면 그 줄만
     (칸만 다시 찾은 뒤: 새로 생긴 줄). 돌려줌: 못 받았을 때 까닭 (받았으면 "")."""
     from app import icons
-    from app.extract import Paused, make_client
-    from app.extract_cc import CardError, ClaudeCodeClient, NotAvailable
+    from app.extract import Paused
+    from app.extract_cc import CardError, NotAvailable
 
     want = {g for g, gi in res.groups.items() if icons.needs_suggest(gi) and (groups is None or g in groups)}
     if not want:
         return ""
     try:
         if client is None:
-            client = costs.attach(ClaudeCodeClient() if engine == "claude-code" else make_client(), info.dir)
+            client = costs.attach(_settings.ai_client(engine), info.dir)
         if groups is None:
             target = res
         else:  # 그 줄만 묻는다 (다른 줄은 이미 물었거나 사람이 정했다)

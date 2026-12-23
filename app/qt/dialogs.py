@@ -1280,7 +1280,7 @@ class SettingsDialog(QDialog):
         self.up_on.toggled.emit(self.up_on.isChecked())
         # 번역 엔진 (③ 용어 후보·④ 번역): 새 단추·칸은 맨 뒤에 센다(기존 번호를 밀지 않게)
         self.tr_engine = QComboBox()
-        self.tr_engine.addItem("추출과 같음 (Claude)", "")
+        self.tr_engine.addItem("추출과 같음 (로그인 방식)", "")
         self.tr_engine.addItem("로컬 (내 PC의 서버)", "local")
         self.tr_engine.addItem("Gemini (Google API 키, 사용한 만큼 요금)", "gemini")
         self.tr_engine.setCurrentIndex(max(0, self.tr_engine.findData(s.translate_engine or "")))
@@ -1344,15 +1344,17 @@ class SettingsDialog(QDialog):
         bl.addWidget(card(section_title("저장 위치"), row,
                           grey_note("게임·프로젝트가 저장되는 폴더입니다. 바꾸면 새 폴더의 프로젝트 목록이 보입니다 "
                                     "(예전 폴더의 자료는 옮기지 않습니다).")))
-        bl.addWidget(card(section_title("Claude 연결"), info))
+        bl.addWidget(card(section_title("AI 연결 (로그인 방식)"), info))
         bl.addWidget(card(section_title("번역 엔진"), erow, urow, morow, self.local_note, grow, gmrow,
                           grey_note("로컬을 고르면 ③ 용어 후보와 ④ 번역을 Ollama·llama.cpp·LM Studio 같은 내 PC의 서버로 "
-                                    "보냅니다. 글자 추출과 아이콘 이름은 그대로 Claude가 합니다. 서버 주소에 다른 컴퓨터를 "
-                                    "적으면 카드의 글이 그 컴퓨터로 갑니다. 이미 번역한 칸은 다시 번역하지 않습니다."),
-                          grey_note("Gemini를 고르면 ③ 용어 후보와 ④ 번역을 구글로 보냅니다. 결제를 연결하지 않은 무료 "
-                                    "등급에서는 구글이 보낸 글로 제품을 개선하고 검토자가 읽을 수 있으니, 공개하면 안 되는 "
-                                    "카드는 결제한 프로젝트의 키로 하세요. 한도는 키가 아니라 구글 프로젝트마다 셉니다: 분당 "
-                                    "한도는 잠깐 쉬고 이어 하고, 하루 한도면 멈춘 뒤 다음 날(태평양 시간 자정 뒤) 이어 합니다.")))
+                                    "보냅니다. 글자 추출과 아이콘 이름은 그대로 로그인 방식으로 합니다. 서버 주소에 다른 "
+                                    "컴퓨터를 적으면 카드의 글이 그 컴퓨터로 갑니다. 이미 번역한 칸은 다시 번역하지 않습니다."),
+                          grey_note("Gemini를 고르면 ③ 용어 후보와 ④ 번역을 구글로 보냅니다. 로그인 방식이 Gemini면 글자 "
+                                    "추출·아이콘 이름·글꼴 추천도 구글로 갑니다 (보통 읽기는 위의 모델, 정밀 읽기는 Pro 미리 "
+                                    "보기). 결제를 연결하지 않은 무료 등급에서는 구글이 보낸 글로 제품을 개선하고 검토자가 "
+                                    "읽을 수 있으니, 공개하면 안 되는 카드는 결제한 프로젝트의 키로 하세요. 한도는 키가 아니라 "
+                                    "구글 프로젝트마다 셉니다: 분당 한도는 잠깐 쉬고 이어 하고, 하루 한도면 멈춘 뒤 다음 날"
+                                    "(태평양 시간 자정 뒤) 이어 합니다.")))
         bl.addWidget(card(section_title("작업이 끝나면"), self.sound_on, srow))
         bl.addWidget(card(section_title("작업이 끝나면 다음 창 열기"), *self.auto_checks.values(),
                           grey_note("끄면 그 단계는 끝난 뒤 알림 한 줄만 남기고, 다음 창은 직접 엽니다. "
@@ -1379,8 +1381,10 @@ class SettingsDialog(QDialog):
         on = self.tr_engine.currentData() == "local"
         for w in (self.local_url, self.local_model, self.b_local):
             w.setEnabled(on)
+        # 로그인 방식이 Gemini면 번역 엔진과 상관없이 키·모델을 쓴다 (카드 읽기의 보통 읽기 모델)
+        gem = self.tr_engine.currentData() == "gemini" or self.engine == "gemini"
         for w in (self.gemini_key, self.gemini_model, self.b_gemini):
-            w.setEnabled(self.tr_engine.currentData() == "gemini")
+            w.setEnabled(gem)
 
     def _test_gemini(self):
         """‘연결 시험’: 키로 쓸 수 있는 Gemini 모델 목록을 불러 고르게 한다 (모델을 돌리지 않아 요금이 없다)."""

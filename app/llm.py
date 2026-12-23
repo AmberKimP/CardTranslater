@@ -40,9 +40,7 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
             raise CardError("로컬 엔진은 그림을 보는 요청을 받지 않습니다")
         return client.ask_json(prompt, schema, model, system), 0.0, 0.0
     if getattr(client, "engine", "api") == "gemini":  # Gemini API 키: 비용은 client가 프로젝트에 적는다
-        if images:
-            raise CardError("Gemini 엔진은 아직 그림을 보는 요청을 받지 않습니다")
-        data, spent = client.ask_json(prompt, schema, model, system)
+        data, spent = client.ask_json(prompt, schema, model, system, images=images)
         return data, spent, 0.0
     if getattr(client, "engine", "api") == "claude-code":
         reply = client.ask_json(prompt, schema, model, system, work_dir, images=images)

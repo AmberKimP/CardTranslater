@@ -1,8 +1,13 @@
-"""Google Gemini API(키 방식)로 보내는 글자 요청 (③ 용어 후보·④ 번역). 그림 요청은 아직 하지 않는다.
+"""Google Gemini API(키 방식)로 보내는 요청: 글자 요청(③ 용어 후보·④ 번역)과 그림 요청(① 카드 읽기·다시 읽기·
+아이콘 이름 제안·글꼴 추천). 일괄 처리(Batch)는 하지 않는다.
 
-    client = GeminiClient(api_key)
+    client = GeminiClient(api_key, model="gemini-3.8-flash")
     client.models() -> ["gemini-3.8-flash", ...]      # 연결 시험 (키가 있는지만 본다)
-    client.ask_json(prompt, schema, model, system) -> (dict, 비용 USD)
+    client.ask_json(prompt, schema, model, system, images=None) -> (dict, 비용 USD)
+    client.run_card(client.prepare_card(project, page_no, src_doc, model, work_dir, schema, regions)) -> GeminiReply
+
+- 모델: 부르는 쪽은 Claude 모델 ID(보통 읽기 Sonnet·정밀 읽기 Opus)를 그대로 넘기고 model_for가 바꾼다:
+  Opus 자리(다시 확인·정밀 읽기) -> strong_model(Pro 미리 보기), 나머지 -> 설정의 모델. gemini로 시작하면 그대로.
 
 - 표준 라이브러리만 쓴다 (google-genai를 넣지 않는다: CLAUDE.md 라이선스 규칙). generateContent REST.
 - JSON은 generationConfig.responseJsonSchema로 요청하고, 거절되면 responseMimeType과 지시문의 스키마 설명으로 다시 묻는다.
@@ -16,6 +21,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import re
@@ -23,7 +29,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from app import costs, eventlog
 from app.extract import Paused
@@ -34,6 +42,9 @@ from app.progress import active_cancel
 ENGINE = "gemini"
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL = "gemini-3.8-flash"  # 안정 버전 Flash (2026-12-23 공식 모델 목록)
+# Claude의 Opus 자리(다시 확인·정밀 읽기·처음부터 정밀 읽기)에 쓰는 모델. Pro는 미리 보기만 있다 (2026-12-23).
+# 무료 등급에서 막히면 그 단계만 멈춘다 (다른 모델로 넘기기는 아직 하지 않음: 조사 문서 4장)
+STRONG_MODEL = "gemini-3.1-pro-preview"
 # (입력, 출력) $/100만 토큰, 유료 등급 표준 (2026-12-23 공식 가격표). 생각(thinking) 토큰은 출력으로 센다.
 # gemini-3.8-flash는 2026-12-31까지 0.75/3.75이고 2027-01-01부터 아래 값이다: 높은 쪽으로 어림한다.
 PRICE_PER_MTOK = {
@@ -48,6 +59,7 @@ PRICE_PER_MTOK = {
 UNKNOWN_PRICE = (2.00, 12.00)  # 표에 없는 모델: 아는 것 중 가장 비싼 값으로 어림한다 (적게 세지 않게)
 TIMEOUT_S = 300
 MODELS_TIMEOUT_S = 15
+KEY_WHERE = "파일 > 로그인 방식이나 설정의 ‘번역 엔진’에서"  # 키를 넣는 곳 (로그인 방식 Gemini, 번역 엔진 Gemini)
 MINUTE_WAIT_MAX_S = 65  # 분당 한도: 이보다 오래 기다리라면 멈춘다 (다시 실행하면 이어서 한다)
 RETRIES = 3  # 한도·과부하에서 같은 요청을 다시 보내는 횟수
 BUSY_WAITS = (5, 15, 30)  # 과부하(5xx)·네트워크에서 다시 보내기 전에 쉬는 초
@@ -102,18 +114,44 @@ class _Retry(Exception):
         self.final, self.wait_s = final, wait_s
 
 
+@dataclass
+class GeminiReply:
+    """카드 한 장 읽기의 답. app.extract_cc.CCReply와 같은 이름에 실제로 쓴 비용(spent_usd)을 더했다."""
+
+    regions_json: dict
+    model: str
+    spent_usd: float = 0.0
+    usage: dict = field(default_factory=dict)
+    cost_equiv_usd: float = 0.0  # 요금제 환산은 없다
+
+
+def _png_part(png: bytes) -> dict:
+    return {"inlineData": {"mimeType": "image/png", "data": base64.standard_b64encode(png).decode("ascii")}}
+
+
 class GeminiClient:
     engine = ENGINE
 
     def __init__(self, api_key: str, timeout_s: float = TIMEOUT_S, base_url: str | None = None,
-                 sleep=time.sleep):
+                 sleep=time.sleep, model: str | None = None, strong_model: str | None = None):
         if not (api_key or "").strip():
-            raise NotAvailable("Gemini API 키가 없습니다 — 설정의 ‘번역 엔진’에서 키를 넣으세요")
+            raise NotAvailable(f"Gemini API 키가 없습니다 — {KEY_WHERE} 키를 넣으세요")
         self._key = api_key.strip()
         self.timeout_s = timeout_s
         self.base_url = (base_url or BASE_URL).rstrip("/")  # 부를 때 읽는다 (테스트가 가짜 서버로 바꾼다)
         self._sleep = sleep
-        self._schema_ok = True  # responseJsonSchema를 받는가 (한 번 거절되면 다시 보내지 않는다)
+        # responseJsonSchema를 거절한 모델 (그 모델은 다시 보내지 않는다). 모델마다 따로이고, 여러 작업 스레드가
+        # 함께 쓰므로 더하기만 한다 (한 스레드의 성공이 다른 스레드가 본 거절을 지우지 않게)
+        self._schema_rejected: set[str] = set()
+        self.model = (model or "").strip() or DEFAULT_MODEL
+        self.strong_model = (strong_model or "").strip() or STRONG_MODEL
+
+    def model_for(self, model: str | None) -> str:
+        """부르는 쪽이 넘긴 모델(Claude ID 또는 Gemini 이름) -> 실제로 보낼 Gemini 모델."""
+        m = (model or "").strip()
+        if m.startswith("gemini"):
+            return m
+        return self.strong_model if "opus" in m else self.model
 
     def models(self) -> list[str]:
         """키로 쓸 수 있는 생성 모델 이름들 (연결 시험: 키가 있는지만 확인된다)."""
@@ -129,21 +167,59 @@ class GeminiClient:
                 break
         return sorted(n for n in names if n)
 
-    @eventlog.traced("ai", lambda self, prompt, schema, model, system: {
-        "engine": ENGINE, "model": model, "in_chars": len(prompt) + len(system)})
-    def ask_json(self, prompt: str, schema: dict, model: str, system: str) -> tuple[dict, float]:
-        """(답, 이 요청에 쓴 비용 USD). 답이 깨져 CardError여도 쓴 비용은 spent_usd에 있다."""
+    def ask_json(self, prompt: str, schema: dict, model: str, system: str,
+                 images: list | None = None) -> tuple[dict, float]:
+        """(답, 이 요청에 쓴 비용 USD). 답이 깨져 CardError여도 쓴 비용은 spent_usd에 있다.
+        images: 함께 볼 PNG 파일 (지시문에서는 파일 이름으로 가리킨다. 예: 아이콘 이름 제안)."""
+        parts: list[dict] = []
+        for p in images or []:
+            parts += [{"text": f"Image file: {Path(p).name}"}, _png_part(Path(p).read_bytes())]
+        data, spent, _usage = self._ask([*parts, {"text": prompt}], schema, self.model_for(model), system)
+        return data, spent
+
+    def prepare_card(self, project, page_no: int, src_doc, model: str, work_dir, schema: dict,
+                     regions=None) -> tuple:
+        """카드 한 장의 요청을 만든다 (PDF를 다루므로 주 스레드에서). run_card로 보낸다.
+        app.extract.build_params(Anthropic 요청)와 같은 지시문·같은 순서다. work_dir은 쓰지 않는다 (그림을 요청에 싣는다)."""
+        from app.extract import SYSTEM_PROMPT, ocr_excludes, region_crop_png, region_hint
+
+        page = src_doc[page_no - 1]
+        regions = project.template.regions_for(page_no) if regions is None else regions
+        lang = {"ja": "Japanese", "en": "English"}.get(project.template.source_language,
+                                                       project.template.source_language)
+        parts: list[dict] = [{"text": f"Source language: {lang}. Card page {page_no}. Regions follow."}]
+        for reg in regions:
+            parts.append({"text": f"Region name: {reg.name} (kind: {reg.kind}). {region_hint(reg)}"})
+            parts.append(_png_part(region_crop_png(page, reg, exclude=ocr_excludes(project.template, page_no))))
+        parts.append({"text": "Return one entry per region, in the order given."})
+        return parts, schema, self.model_for(model), SYSTEM_PROMPT
+
+    def run_card(self, prepared: tuple) -> GeminiReply:
+        """prepare_card로 만든 요청을 보낸다 (PDF를 다루지 않아 여러 스레드에서 동시에 불러도 된다)."""
+        parts, schema, model, system = prepared
+        data, spent, usage = self._ask(parts, schema, model, system)
+        return GeminiReply(data, model, spent, usage)
+
+    def read_card(self, project, page_no: int, src_doc, model: str, work_dir, schema: dict,
+                  regions=None) -> GeminiReply:
+        return self.run_card(self.prepare_card(project, page_no, src_doc, model, work_dir, schema, regions))
+
+    @eventlog.traced("ai", lambda self, parts, schema, model, system: {
+        "engine": ENGINE, "model": model, "images": sum(1 for p in parts if "inlineData" in p) or None,
+        "in_chars": sum(len(p.get("text", "")) for p in parts) + len(system)})
+    def _ask(self, parts: list[dict], schema: dict, model: str, system: str) -> tuple[dict, float, dict]:
+        """(답, 쓴 비용 USD, 토큰 수). 모든 생성 요청이 여기를 지난다 (이벤트 로그의 ai 동작 하나)."""
         costs.check(self)  # 프로젝트 예산에 닿았으면 Paused
-        use_schema = self._schema_ok
+        use_schema = model not in self._schema_rejected
         while True:
             try:
-                d = self._generate(prompt, schema, model, system, use_schema)
+                d = self._generate(parts, schema, model, system, use_schema)
                 break
             except _Rejected as e:
                 if not use_schema:
                     raise CardError(f"Gemini가 요청을 거절했습니다: {e}") from None
                 use_schema = False
-        self._schema_ok = use_schema
+                self._schema_rejected.add(model)
         usage = d.get("usageMetadata") if isinstance(d, dict) else None
         spent = usage_cost(usage, model)
         if spent:
@@ -162,9 +238,9 @@ class GeminiClient:
         wrong = schema_error(data, schema)
         if wrong:
             raise CardError(f"Gemini의 답이 정한 모양이 아닙니다 ({wrong})", spent_usd=spent)
-        return data, spent
+        return data, spent, usage if isinstance(usage, dict) else {}
 
-    def _generate(self, prompt: str, schema: dict, model: str, system: str, use_schema: bool) -> dict:
+    def _generate(self, parts: list[dict], schema: dict, model: str, system: str, use_schema: bool) -> dict:
         cfg = {"responseMimeType": "application/json"}
         if use_schema:
             cfg["responseJsonSchema"] = schema
@@ -172,7 +248,7 @@ class GeminiClient:
             system += ("\n\nAnswer with one JSON object only, matching this JSON schema exactly:\n"
                        + json.dumps(schema, ensure_ascii=False))
         body = {"systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": cfg}
         path = f"/models/{urllib.parse.quote(model, safe='-._')}:generateContent"
         waited = 0.0
@@ -249,7 +325,7 @@ def _http_error(e: urllib.error.HTTPError, is_post: bool) -> Exception:
     details = err.get("details") if isinstance(err.get("details"), list) else []
     reasons = {str(x.get("reason")) for x in details if isinstance(x, dict) and x.get("reason")}
     if "API_KEY_INVALID" in reasons or e.code in (401, 403):
-        return NotAvailable(f"Gemini API 키를 쓸 수 없습니다 ({e.code}): {msg}. 설정의 ‘번역 엔진’에서 키를 확인하세요")
+        return NotAvailable(f"Gemini API 키를 쓸 수 없습니다 ({e.code}): {msg}. {KEY_WHERE} 키를 확인하세요")
     if e.code == 402:
         return NotAvailable(f"Gemini 선불 잔액이 없습니다 (402): {msg}. Google AI Studio에서 결제를 확인하세요")
     if e.code == 404:

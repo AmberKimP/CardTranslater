@@ -25,7 +25,8 @@ READER_NAMES = {"sonnet": "보통 읽기", "opus": "정밀 읽기", "haiku": "�
 # service의 칸 상태 이름을 화면용으로 (색·걸러 보기는 원래 이름으로 한다)
 LABEL_TEXT = {"결론 못 냄": "다시 봐야 함"}
 JA_FONTS = ["Yu Gothic UI", "Meiryo"]  # 원문(일본어) 칸 글꼴: 차례로, 없으면 기본 글꼴
-ENGINE_LABELS = [("claude-code", "Claude 구독 (Claude Code)"), ("api", "API 키 (사용한 만큼 요금)")]  # 로그인 창과 같은 말
+ENGINE_LABELS = [("claude-code", "Claude 구독 (Claude Code)"), ("api", "API 키 (사용한 만큼 요금)"),
+                 ("gemini", "Gemini API 키 (사용한 만큼 요금)")]  # 로그인 창과 같은 말
 ICON_REVIEW_LABEL = "아이콘 고침 · 확인 필요"  # app.extract.ICON_REVIEW_LABEL과 같은 상태 (② 원문 확인 뒤 다시 읽어 결론 못 냄)
 # 아이콘을 고친 뒤 두 번 읽어 같음 (app.extract.ICON_SETTLED_LABEL): 알림만 — 보라 아님, 확인할 칸 아님
 ICON_SETTLED_LABEL = "아이콘 고침"
@@ -71,8 +72,11 @@ def label_text(label: str) -> str:
 
 
 def reader_name(model: str) -> str:
-    """Sonnet·claude-opus-5-5 같은 모델 이름을 ‘보통 읽기’·‘정밀 읽기’로."""
+    """Sonnet·claude-opus-5-5 같은 모델 이름을 ‘보통 읽기’·‘정밀 읽기’로.
+    Gemini는 Pro가 정밀 읽기, Flash가 보통 읽기 자리다 (app.llm_gemini.GeminiClient.model_for)."""
     low = (model or "").lower()
+    if low.startswith("gemini"):
+        return READER_NAMES["opus"] if "-pro" in low else READER_NAMES["sonnet"] if "flash" in low else model
     return next((v for k, v in READER_NAMES.items() if k in low), model)
 
 
@@ -80,7 +84,7 @@ def plain_note(note: str) -> str:
     """엔진 메모 속 모델 ID·‘두 모델’ 같은 말을 쉬운 말로."""
     import re
 
-    note = re.sub(r"claude-[a-z0-9.\-]+", lambda m: reader_name(m.group(0)), note or "")
+    note = re.sub(r"(?:claude|gemini)-[a-z0-9.\-]+", lambda m: reader_name(m.group(0)), note or "")
     note = re.sub(r"\b(Sonnet|Opus|Haiku)\b", lambda m: reader_name(m.group(0)), note)
     return note.replace("두 모델이 다르게 읽음", "두 번 읽은 결과가 다름")
 

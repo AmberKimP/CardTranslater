@@ -28,8 +28,6 @@ def font_plans(project_dir: Path | str, group: str | None = None, files: list | 
     """한글 넣기 직전 글꼴 창에 보여 줄 계획 (지운 결과가 있는 파일마다 app.font_plan.build).
     추천은 처음 한 번만 만들고 fonts.json에 남긴다 (refresh=True면 다시). Claude를 쓸 수 없으면 글자 모양 값으로만."""
     from app import font_plan, workspace
-    from app.extract import make_client
-    from app.extract_cc import ClaudeCodeClient
 
     info = workspace.load_project_info(project_dir)
     dirs = [fd for fd in _extract.scoped_file_dirs(info, group, files) if (fd / "cleared" / "cleared.pdf").exists()]
@@ -39,7 +37,7 @@ def font_plans(project_dir: Path | str, group: str | None = None, files: list | 
         eng = _settings.get_settings().engine
         try:
             if _settings.engine_status()[eng]:
-                client = costs.attach(ClaudeCodeClient() if eng == "claude-code" else make_client(), info.dir)
+                client = costs.attach(_settings.ai_client(eng), info.dir)
         except Exception:  # noqa: BLE001 - 추천만 못 받는다
             client = None
     out = []

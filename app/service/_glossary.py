@@ -8,7 +8,7 @@ from pathlib import Path
 from app import costs
 from app.josa import fit_josa, is_hangul, josa_after
 from app.project import load_project
-from app.settings import TEXT_ONLY_ENGINES
+from app.settings import SETTINGS_MODEL_ENGINES
 from app.service import _base
 from app.service import _extract
 from app.service import _review
@@ -86,7 +86,7 @@ def _finish_extraction(project_dir: Path | str, accept_issues: bool, engine: str
         return GlossaryReviewResult("icons_review", issues=issues,
                                     reason=f"이름 없는 아이콘 {n_unnamed}곳" + (f" ({where})" if where else ""))
     # 아이콘 이름 제안은 그림을 보는 요청이라 로컬 엔진으로 보내지 않는다 (추출 엔진으로)
-    icon_engine = _settings.get_settings().engine if engine in TEXT_ONLY_ENGINES else engine
+    icon_engine = _settings.get_settings().engine if engine in SETTINGS_MODEL_ENGINES else engine
     ic = _extract.find_icons(info.dir, engine=icon_engine, client=client) if n_unnamed else None
     if ic is not None and ic.state == "icons_review":
         return GlossaryReviewResult("icons_review", review_xlsx=ic.review_xlsx, issues=issues,
@@ -102,7 +102,7 @@ def _finish_extraction(project_dir: Path | str, accept_issues: bool, engine: str
             client, model, _label = _settings.text_client(engine, model)
         except Exception as e:  # noqa: BLE001
             return GlossaryReviewResult("blocked", issues=issues,
-                                        reason=str(e) if engine in TEXT_ONLY_ENGINES else f"{engine} 엔진을 쓸 수 없습니다: {e}")
+                                        reason=str(e) if engine in SETTINGS_MODEL_ENGINES else f"{engine} 엔진을 쓸 수 없습니다: {e}")
     costs.attach(client, info.dir)
     try:
         terms, api_usd, equiv = glossary.find_candidates(info, sources, client, model,

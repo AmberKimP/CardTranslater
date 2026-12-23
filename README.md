@@ -93,7 +93,9 @@ ollama pull qwen3.5:9b        # 한 번만. Ollama를 켜 둔다 (기본 주소 
 ### Gemini로 번역하기 (Google API 키)
 
 앱의 설정 > 번역 엔진에서 ‘Gemini’ → 키 넣기 → ‘연결 시험’ → 모델 고르기 → 저장. 명령줄은 키를 환경 변수
-`GEMINI_API_KEY`(또는 `.env`)로 주고 `finish-extraction`·`translate`에 `--engine gemini`. 추출은 Claude가 한다.
+`GEMINI_API_KEY`(또는 `.env`)로 주고 `finish-extraction`·`translate`에 `--engine gemini`. 추출까지 Gemini로 하려면
+앱의 파일 > 로그인 방식에서 ‘Gemini API 키 사용’을 고르거나 `extract`·`extract-project`에 `--engine gemini`
+(보통 읽기는 설정의 Gemini 모델, 정밀 읽기는 Pro 미리 보기).
 무료 등급은 구글이 보낸 글을 제품 개선에 쓰므로 공개하면 안 되는 카드는 결제한 프로젝트의 키로 한다 (`docs/Gemini-엔진-조사.md`).
 
 ## Status
