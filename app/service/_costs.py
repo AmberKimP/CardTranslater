@@ -32,7 +32,8 @@ def is_budget_stop(reason: str | None) -> bool:
 
 
 def extract_estimate(project_dir: Path | str, files: list | None = None) -> dict:
-    """{"files": 파일마다 [그 쪽은 더 읽을 것이 없나, …](시험 모드로 줄이기 전), "per_card": {모드: 카드 한 장 예상액}}.
+    """{"files": 파일마다 [그 쪽은 더 읽을 것이 없나, …](시험 모드로 줄이기 전), "per_card": {모드: 카드 한 장 예상액}(API 키),
+    "engines": {"api"|"gemini": 그 엔진의 per_card}}.
     두 번째 확인만 남은 쪽도 읽을 것으로 세고, 실패해 다시 보내지 않는 쪽은 뺀다.
     시험 모드 장수를 창에서 바꿀 때마다 다시 읽지 않게 재료를 준다: 예상액 = 앞 n장 중 안 읽은 장수 × per_card."""
     from app import formats, workspace
@@ -51,21 +52,30 @@ def extract_estimate(project_dir: Path | str, files: list | None = None) -> dict
                 seen.setdefault(rec.get("model"), []).append(
                     rec["cost_usd"] + ((rec.get("recheck") or {}).get("cost_usd") or 0.0))
         pages.append([p in done for p in workspace.included_pages(fd, limited=False)])
-    from app.settings import claude_model
+    from app.llm_gemini import card_cost_estimate
+    from app.settings import claude_model, gemini_model
 
-    per_card = {}
-    for mode, (first, check) in _extract.EXTRACT_MODES.items():
-        m1 = claude_model(MODELS[first])  # 설정 창에서 고른 저렴·고급 모델 (기록에도 그 이름이 남는다)
-        m2 = claude_model(MODELS[check]) if check else None
-        past = seen.get(m1, [])
-        per_card[mode] = (sum(past) / len(past) if len(past) >= MIN_HISTORY else
-                          _default_cost(m1) + (RECHECK_SHARE * _default_cost(m2) if m2 else 0.0))
-    return {"files": pages, "per_card": per_card}
+    def per_card(to_model, default_cost) -> dict[str, float]:
+        out = {}
+        for mode, (first, check) in _extract.EXTRACT_MODES.items():
+            m1 = to_model(MODELS[first])  # 설정 창에서 고른 저렴·고급 모델 (기록에도 그 이름이 남는다)
+            m2 = to_model(MODELS[check]) if check else None
+            past = seen.get(m1, [])
+            out[mode] = (sum(past) / len(past) if len(past) >= MIN_HISTORY else
+                         default_cost(m1) + (RECHECK_SHARE * default_cost(m2) if m2 else 0.0))
+        return out
+
+    # 엔진마다 모델 이름이 달라 기록이 섞이지 않는다 (Gemini 쪽 기록의 model은 실제로 읽은 Gemini 모델)
+    engines = {"api": per_card(claude_model, _default_cost), "gemini": per_card(gemini_model, card_cost_estimate)}
+    return {"files": pages, "per_card": engines["api"], "engines": engines}
 
 
-def translate_estimate(project_dir: Path | str, files: list | None = None) -> dict[str, float]:
+def translate_estimate(project_dir: Path | str, files: list | None = None,
+                       engine: str | None = None) -> dict[str, float]:
     """{번역 방식(sonnet·opus): 예상액}. 아직 번역하지 않은 원문의 글자 수로 어림하고,
-    이 프로젝트의 실제 기록이 있으면 그것으로 맞춘다 (app.translate.estimate_usd)."""
+    이 프로젝트의 실제 기록이 있으면 그것으로 맞춘다 (app.translate.estimate_usd).
+    engine: "api" | "gemini" (None이면 설정의 번역 엔진. 그 밖의 엔진은 API 키 단가로 센다)."""
+    engine = engine or _settings.translate_engine()
     from app import glossary, workspace
     from app.translate import _stale, estimate_usd, load_cache, unique_sources
 
@@ -79,7 +89,8 @@ def translate_estimate(project_dir: Path | str, files: list | None = None) -> di
     fixed = {w for t in terms if t.get("ko") for w in (t["source"], *t.get("variants", []))}
     todo = [t for t, _r, _k in unique_sources(sources)
             if t not in fixed and (t not in cache or _stale(cache[t], t, terms))]
-    return {name: estimate_usd(info.dir, model, todo) for name, model in _translate_erase.TRANSLATE_MODELS.items()}
+    return {name: estimate_usd(info.dir, model, todo, engine)
+            for name, model in _translate_erase.TRANSLATE_MODELS.items()}
 
 
 __all__ = [

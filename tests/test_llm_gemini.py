@@ -468,6 +468,74 @@ def test_translate_project_with_gemini_records_cost(tmp_path, serve):
     assert srv.calls[0][1]["x-goog-api-key"] == "saved-gemini-key"
     assert costs.read(info.dir)["spent_usd"] == pytest.approx(r.spent_usd)
     assert service.uses_api()
+    # 1.67: 실제 비용을 Gemini 모델 이름으로 적어 다음 예상액을 맞춘다 (Claude 기록과 섞지 않는다)
+    from app.translate import SPEND_FILE, cache_path
+
+    spend = json.loads(cache_path(info.dir).with_name(SPEND_FILE).read_text(encoding="utf-8"))
+    assert list(spend) == ["gemini-3.8-flash"] and spend["gemini-3.8-flash"]["spent_usd"] == pytest.approx(r.spent_usd)
+
+
+def test_default_models_match_settings_defaults():
+    d = settings.Settings()
+    assert (d.gemini_model, d.gemini_strong_model) == (llm_gemini.DEFAULT_MODEL, llm_gemini.STRONG_MODEL)
+    assert settings.gemini_model("claude-opus-5-5") == llm_gemini.STRONG_MODEL
+    assert settings.gemini_model("claude-sonnet-5-5") == llm_gemini.DEFAULT_MODEL
+    assert settings.gemini_model("gemini-3.1-flash-lite") == "gemini-3.1-flash-lite"
+
+
+def test_translate_spend_is_not_recorded_while_pro_rests(tmp_path, serve):
+    import time
+
+    from app.translate import SPEND_FILE, cache_path
+
+    def answer(p, b):
+        cells = [json.loads(x) for x in b["contents"][0]["parts"][0]["text"].splitlines() if x.startswith('{"id"')]
+        return _ok(json.dumps({"items": [{"id": c["id"], "ko": "[불꽃]의 판정"} for c in cells]}, ensure_ascii=False))
+    info, _ = _project(tmp_path, ["[炎]の判定"])
+    serve(answer)
+    _use_gemini()
+    c = GeminiClient("k", model="gemini-3.8-flash")
+    c._resting[c.strong_model] = time.monotonic() + 600  # Pro가 막혀 Flash가 대신 답한다
+    r = service.translate_project(info.dir, engine="gemini", model="opus", client=c)
+    assert r.state == "done" and r.spent_usd > 0
+    assert not cache_path(info.dir).with_name(SPEND_FILE).exists()
+
+
+def test_translate_estimate_uses_gemini_prices_and_records(tmp_path):
+    from app import translate
+    from app.llm_gemini import price_of
+
+    (tmp_path / "translate").mkdir()
+    texts = ["勇者の剣を得る" * 3] * 12
+    claude = translate.estimate_usd(tmp_path, "claude-sonnet-5-5", texts)
+    flash = translate.estimate_usd(tmp_path, "claude-sonnet-5-5", texts, "gemini")  # 저렴 자리 -> 설정의 Flash
+    pro = translate.estimate_usd(tmp_path, "claude-opus-5-5", texts, "gemini")  # 고급 자리 -> Pro 미리 보기
+    assert 0 < flash < pro and flash != claude
+    assert flash / translate.estimate_usd(tmp_path, "gemini-3.1-flash-lite", texts, "gemini") == pytest.approx(
+        price_of("gemini-3.8-flash")[1] / price_of("gemini-3.1-flash-lite")[1], rel=0.3)
+    translate._add_spend(tmp_path, "gemini-3.8-flash", [(t, "본문", "text") for t in texts], flash * 2)
+    assert translate.estimate_usd(tmp_path, "claude-sonnet-5-5", texts, "gemini") == pytest.approx(flash * 2, rel=1e-3)
+    assert translate.estimate_usd(tmp_path, "claude-sonnet-5-5", texts) == claude  # Claude 예상은 그대로
+
+
+def test_extract_estimate_for_gemini_uses_its_models_and_history(tmp_path, serve, monkeypatch):
+    from app.llm_gemini import card_cost_estimate
+    from app.service import _costs
+    from tests.test_api_cost import _project as _cards_project
+
+    info, _fd = _cards_project(tmp_path)  # 카드 2장
+    e = service.extract_estimate(info.dir)
+    g = e["engines"]["gemini"]
+    assert e["per_card"] == e["engines"]["api"] and g != e["per_card"]
+    assert g["opus"] == pytest.approx(card_cost_estimate("gemini-3.1-pro-preview"))
+    assert g["double-check"] > card_cost_estimate("gemini-3.8-flash")  # 두 번째 확인 몫
+    serve(_card_answer(uncertain_on=()))  # 확인할 칸 없이 Flash로 다 읽기
+    r = service.extract_project(info.dir, engine="gemini", client=GeminiClient("k", model="gemini-3.8-flash"))
+    assert r.state == "done"
+    monkeypatch.setattr(_costs, "MIN_HISTORY", 2)
+    after = service.extract_estimate(info.dir)
+    assert after["engines"]["gemini"]["double-check"] == pytest.approx(usage_cost(USAGE, "gemini-3.8-flash"))
+    assert after["engines"]["api"] == e["engines"]["api"]  # Gemini 기록은 Claude 예상에 섞이지 않는다
 
 
 def test_budget_stops_before_sending(tmp_path, serve):

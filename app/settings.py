@@ -118,6 +118,16 @@ def claude_model(model: str) -> str:
     return m["claude_strong"] if model == STRONG_SLOT else m["claude_cheap"] if model == CHEAP_SLOT else model
 
 
+def gemini_model(model: str) -> str:
+    """Gemini로 보낼 모델: Opus 이름(고급 자리) -> 설정의 Gemini 고급 모델, 그 밖 -> 저렴 모델, gemini로 시작하면 그대로.
+    app.llm_gemini.GeminiClient.model_for와 같은 규칙이다 (예상 사용료처럼 클라이언트 없이 셀 때 쓴다)."""
+    m = (model or "").strip()
+    if m.startswith("gemini"):
+        return m
+    g = ai_models()
+    return g["gemini_strong"] if "opus" in m else g["gemini_cheap"]
+
+
 def model_slot(model: str) -> str:
     """모델 이름이 설정의 고급 모델이면 "strong", 저렴 모델이면 "cheap", 모르면 "" (읽은 방식 이름 붙이기)."""
     m, low = ai_models(), (model or "").strip().lower()

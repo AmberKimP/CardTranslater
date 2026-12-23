@@ -199,12 +199,15 @@ def save_cache(project_dir: Path, cache: dict) -> None:
     write_json(p, cache)
 
 
-def _raw_estimate(model: str, cells: int, chars: int, batches: int) -> float:
+def _raw_estimate(model: str, cells: int, chars: int, batches: int, engine: str = "api") -> float:
+    from app import llm_gemini
     from app.extract import price_of
 
     answer = chars * 1.2 + cells * 30
     tok_in = batches * (len(SYSTEM_PROMPT) / 4 + 600) + answer  # 600: 용어집·출력 형식
-    pin, pout = price_of(model)  # 단가를 모르는 모델(설정 창에서 적은 ID)은 Opus 단가
+    # 단가표는 엔진으로 고른다 (gemini로 시작하지 않는 Gemini API 모델도 있다). 모르는 모델: Claude는 Opus 단가,
+    # Gemini는 가장 비싼 Gemini 단가
+    pin, pout = llm_gemini.price_of(model) if engine == "gemini" else price_of(model)
     return (tok_in * pin + answer * THINKING_OUT * pout) / 1_000_000
 
 
@@ -230,20 +233,27 @@ def _add_spend(project_dir: Path, model: str, batch: list, usd: float) -> None:
         log.warning("번역 비용 기록을 적지 못함", exc_info=True)
 
 
-def estimate_usd(project_dir: Path, model: str, texts: list[str]) -> float:
-    """원문들을 API로 번역할 때의 예상액. 이 프로젝트에서 번역한 기록이 있으면 실제 ÷ 어림의 비율로 맞춘다."""
+def spend_model(engine: str, model: str) -> str:
+    """번역 비용 기록(spend.json)에 쓰는 모델 이름: 저렴·고급 자리 -> 그 엔진에서 설정한 모델.
+    엔진마다 이름이 달라 Claude와 Gemini 기록이 섞이지 않는다."""
+    from app.settings import claude_model, gemini_model
+
+    return gemini_model(model) if engine == "gemini" else claude_model(model)
+
+
+def estimate_usd(project_dir: Path, model: str, texts: list[str], engine: str = "api") -> float:
+    """원문들을 API 키(engine: "api" | "gemini")로 번역할 때의 예상액.
+    이 프로젝트에서 같은 모델로 번역한 기록이 있으면 실제 ÷ 어림의 비율로 맞춘다."""
     if not texts:
         return 0.0
-    from app.settings import claude_model
-
-    model = claude_model(model)  # 저렴·고급 자리 -> 설정의 모델 (기록도 그 이름으로 남는다)
-    est = _raw_estimate(model, len(texts), sum(map(len, texts)), -(-len(texts) // BATCH_CELLS))
+    model = spend_model(engine, model)  # 기록도 그 이름으로 남는다
+    est = _raw_estimate(model, len(texts), sum(map(len, texts)), -(-len(texts) // BATCH_CELLS), engine)
     try:
         past = _load_spend(project_dir).get(model)
     except OSError:
         past = None
     if past and past["cells"] >= SPEND_MIN_CELLS and past["spent_usd"] > 0:
-        est *= past["spent_usd"] / _raw_estimate(model, past["cells"], past["chars"], past["batches"])
+        est *= past["spent_usd"] / _raw_estimate(model, past["cells"], past["chars"], past["batches"], engine)
     return est
 
 
@@ -510,11 +520,12 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             raise exc
         entries, api, eq, late = out
         res.spent_usd += api
-        # Anthropic API만 남긴다 (estimate_usd가 Claude 예상액을 맞추는 데 쓴다. Gemini 비용은 Claude 자리에 섞지 않는다)
-        if api > 0 and getattr(client, "engine", "api") == "api":
-            from app.settings import claude_model
-
-            _add_spend(project_dir, claude_model(model), batch, api)
+        # API 키 엔진만 남긴다 (estimate_usd가 예상액을 맞추는 데 쓴다). 그 엔진의 모델 이름으로 적어 섞이지 않는다.
+        # Gemini가 막힌 모델 대신 다른 모델로 답했을 수 있는 동안은 적지 않는다 (싼 모델 비용이 Pro 예상을 낮추지 않게)
+        eng = getattr(client, "engine", "api")
+        fell_back = eng == "gemini" and hasattr(client, "is_resting") and client.is_resting(client.model_for(model))
+        if api > 0 and eng in ("api", "gemini") and not fell_back:
+            _add_spend(project_dir, spend_model(eng, model), batch, api)
         res.equiv_usd += eq
         for t in again_leftover & set(entries):
             entries[t]["retried_leftover"] = True

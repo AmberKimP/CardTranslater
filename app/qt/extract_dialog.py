@@ -17,7 +17,7 @@ class ExtractDialog(QDialog):
 
     def __init__(self, groups: list[str], parent=None, card_limit: int | None = None, summary: str = "",
                  estimate: dict | None = None):
-        """estimate: service.extract_estimate (API 키를 고르면 예상 금액을 보인다)."""
+        """estimate: service.extract_estimate (API 키·Gemini API 키를 고르면 예상 금액을 보인다)."""
         super().__init__(parent)
         self.estimate = estimate
         self.setWindowTitle("글자 추출")
@@ -92,13 +92,15 @@ class ExtractDialog(QDialog):
         self._sync_cost()
 
     def _sync_cost(self, *_a) -> None:
-        """API 키일 때만: 지금 고른 방식·장수로 읽을 카드의 예상 금액."""
-        show = self.estimate is not None and self.engine.currentData() == "api"
-        self.cost.setVisible(show)
-        if show:
+        """API 키(Claude·Gemini)일 때만: 지금 고른 방식·장수로 읽을 카드의 예상 금액."""
+        eng = self.engine.currentData()
+        per_card = None if self.estimate is None else (
+            self.estimate.get("engines") or {"api": self.estimate.get("per_card")}).get(eng)
+        self.cost.setVisible(per_card is not None)
+        if per_card is not None:
             n = sum(not read for f in self.estimate["files"] for read in f[:self.card_limit()])
             mode = self.modes.checkedButton().property("key")
-            set_hint(self.cost, f"예상 API 사용료: 약 {usd(n * self.estimate['per_card'][mode])} (카드 {n}장, 어림한 값이라 "
+            set_hint(self.cost, f"예상 API 사용료: 약 {usd(n * per_card[mode])} (카드 {n}장, 어림한 값이라 "
                                 "실제와 다를 수 있습니다)")
 
     def choice(self) -> tuple[str | None, str, str]:

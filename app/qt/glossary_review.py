@@ -131,12 +131,13 @@ class GlossaryReviewDialog(QDialog):
         self.mode_combo.setToolTip("보통 번역으로 충분합니다. 정밀 번역은 느리고 사용량이 많습니다")
         self.mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.mode_combo.currentIndexChanged.connect(lambda _i: self._sync_start_text())
-        # 로컬·Gemini 엔진: 설정의 모델 하나뿐이라 방식을 고르지 않는다
+        # 로컬·Gemini 엔진: 방식을 고르지 않고 설정의 (저렴) 모델로 번역한다
         self.local_engine = service.translate_engine() in ("local", "gemini")
         if self.local_engine:
             self.mode_combo.hide()
         # API 키로 번역하면 시작 전에 예상액을 보인다 (여기서 시작하면 ④의 방식 고르기 창을 거치지 않는다)
-        self.estimate = service.translate_estimate(self.project_dir) if service.translate_engine() == "api" else None
+        self.estimate = (service.translate_estimate(self.project_dir)
+                         if service.translate_engine() in ("api", "gemini") else None)
         self.cost_label = grey_note("")
         self.cost_label.setWordWrap(False)  # 단추 줄 안에서 금액이 줄바꿈으로 끊기지 않게
         self.cost_label.setToolTip("프로젝트 전체에서 아직 번역하지 않은 원문으로 어림한 값이라 실제와 다를 수 있습니다.\n"

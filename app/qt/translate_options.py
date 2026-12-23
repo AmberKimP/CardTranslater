@@ -53,7 +53,7 @@ class TranslateOptionsDialog(QDialog):
         lay.addWidget(self.engine_label)
         if st["engine"] == "local":  # 설정의 모델 하나뿐이라 방식을 고르지 않는다
             lay.addWidget(grey_note("내 PC에서 번역하므로 사용료가 없습니다. 번역이 거칠 수 있으니 ⑤ 번역 검수에서 확인하세요."))
-        elif st["engine"] == "gemini":  # 설정의 모델 하나뿐이라 방식을 고르지 않는다
+        elif st["engine"] == "gemini":  # 방식을 고르지 않고 설정의 Gemini 저렴 모델로 번역한다 (예상액도 그 모델)
             lay.addWidget(grey_note("Gemini로 번역합니다 (결제한 프로젝트면 사용한 만큼 요금). 지시문을 Claude에 맞춰 다듬어 "
                                     "번역 품질이 다를 수 있으니 ⑤ 번역 검수에서 확인하세요."))
         else:

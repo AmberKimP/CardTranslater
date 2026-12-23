@@ -213,6 +213,20 @@ def test_extract_dialog_shows_the_estimate_for_the_chosen_options(qapp):
     assert "$0.40" in d.cost.text()
 
 
+def test_extract_dialog_shows_the_gemini_estimate(qapp):
+    from app.qt.extract_dialog import ExtractDialog
+
+    per = {"double-check": 0.1, "opus": 0.2}
+    d = ExtractDialog([], None, None, "", {"files": [[False, False]], "per_card": per,
+                                           "engines": {"api": per, "gemini": {"double-check": 0.01, "opus": 0.03}}})
+    d.engine.setCurrentIndex(d.engine.findData("gemini"))
+    assert not d.cost.isHidden() and "$0.02" in d.cost.text()
+    d.engine.setCurrentIndex(d.engine.findData("api"))
+    assert "$0.20" in d.cost.text()
+    d.engine.setCurrentIndex(d.engine.findData("claude-code"))
+    assert d.cost.isHidden()
+
+
 def test_translate_dialog_follows_scope_and_mode(qapp):
     from app.qt.translate_options import TranslateOptionsDialog
 
@@ -309,7 +323,7 @@ def test_thinking_tokens_are_logged():
     assert token_counts({"output_tokens": 9})["tokens_think"] is None
 
 
-@pytest.mark.parametrize("engine, shown", [("api", True), ("claude-code", False)])
+@pytest.mark.parametrize("engine, shown", [("api", True), ("gemini", True), ("claude-code", False)])
 def test_glossary_window_shows_translate_estimate(qapp, monkeypatch, tmp_path, engine, shown):
     from app.qt.glossary_review import GlossaryReviewDialog
 

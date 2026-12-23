@@ -19,6 +19,12 @@ Claude 말고 Gemini로도 AI 요청을 보낼 수 있게 하려면 무엇이 �
 `gemini_strong_model`). 화면의 ‘보통 읽기·정밀 읽기’는 `settings.model_slot`으로 설정을 따라 정한다. 단가표에 없는 모델은
 Opus 단가로 센다. 바뀐 점: Gemini 용어 후보·Opus로 고른 번역이 이제 Gemini 고급 모델로 간다 (전에는 늘 Flash).
 사용료를 예전처럼 하려면 Gemini 고급 모델을 Flash로 둔다. 번역 예상 사용료 기록은 API 엔진만 남긴다.
+**진행 (1.67.0, 이슈 #33):** 시작 전 예상 사용료를 Gemini에도 보인다. 추출은 `service.extract_estimate`의
+`engines["gemini"]`(설정의 Gemini 모델 단가 × `llm_gemini.CARD_TOKENS_EST`, 같은 모델로 읽은 카드가 3장 이상이면 그 평균),
+번역은 `translate.estimate_usd(…, engine="gemini")`. 번역 실제 비용(`spend.json`)도 Gemini 모델 이름으로 남긴다
+(`translate.spend_model`: 엔진마다 이름이 달라 Claude 기록과 섞이지 않는다). 자리 ID -> Gemini 모델은 `settings.gemini_model`.
+`CARD_TOKENS_EST`는 실제 기록 없이 짐작한 값이다 (`scripts/events.py ai --by step,model`로 Gemini 기록이 쌓이면 고친다).
+남은 것: 일괄 처리(Batch API).
 
 **공식 문서로 확인한 것 (2026-12-23, ai.google.dev → aistudio.google.com/docs):**
 - 한도는 키가 아니라 **프로젝트** 단위다 (“Rate limits are applied per project, not per API key”). RPM·TPM·RPD로 세고,

@@ -61,6 +61,9 @@ PRICE_PER_MTOK = {
     "gemini-helium": (1.50, 7.50),
 }
 UNKNOWN_PRICE = (2.00, 12.00)  # 표에 없는 모델: 아는 것 중 가장 비싼 값으로 어림한다 (적게 세지 않게)
+# 카드 한 장 읽기의 어림 토큰 (입력, 출력+생각). Gemini로 읽은 기록이 아직 없어 짐작한 값이다: 영역 그림마다 입력이
+# 들고 생각 토큰이 출력으로 청구된다. 같은 모델로 읽은 카드가 프로젝트에 쌓이면 그 평균을 쓴다 (app.service._costs)
+CARD_TOKENS_EST = (3000, 1800)
 TIMEOUT_S = 300
 MODELS_TIMEOUT_S = 15
 KEY_WHERE = "파일 > 로그인 방식이나 설정의 ‘번역 엔진’에서"  # 키를 넣는 곳 (로그인 방식 Gemini, 번역 엔진 Gemini)
@@ -75,6 +78,12 @@ def price_of(model: str) -> tuple[float, float]:
     """모델의 (입력, 출력) 단가. 버전이 붙은 이름(gemini-3.8-flash-001)도 안다."""
     known = [m for m in PRICE_PER_MTOK if (model or "").startswith(m)]
     return PRICE_PER_MTOK[max(known, key=len)] if known else UNKNOWN_PRICE
+
+
+def card_cost_estimate(model: str) -> float:
+    """카드 한 장을 model로 읽을 때의 어림 비용 (그 모델로 읽은 기록이 없을 때)."""
+    pin, pout = price_of(model)
+    return (CARD_TOKENS_EST[0] * pin + CARD_TOKENS_EST[1] * pout) / 1_000_000
 
 
 def usage_cost(usage: dict | None, model: str) -> float:
@@ -171,6 +180,10 @@ class GeminiClient:
     def fallback_for(self, model: str) -> str | None:
         """model이 한도·과부하로 막혔을 때 넘길 모델 (없으면 None). 지금은 Pro 자리 -> 설정의 모델만."""
         return self.model if model == self.strong_model and self.model != model else None
+
+    def is_resting(self, model: str) -> bool:
+        """model이 한도·과부하로 막혀 있나 (그동안 넘길 수 있는 요청은 대체 모델이 답한다)."""
+        return self._resting.get(model, 0.0) > time.monotonic()
 
     def models(self) -> list[str]:
         """키로 쓸 수 있는 생성 모델 이름들 (연결 시험: 키가 있는지만 확인된다)."""

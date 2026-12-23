@@ -741,7 +741,7 @@ class StepActions:
 
             label, dirs = self.page.scope()
             est = None
-            if eng == "api":
+            if eng in ("api", "gemini"):  # API 키(Claude·Gemini)로 번역하면 예상액
                 whole = service.translate_estimate(self.pdir)
                 est = (whole, whole if dirs is None else service.translate_estimate(self.pdir, dirs))
             # 전체뿐이면 방식만 고르는 작은 창
