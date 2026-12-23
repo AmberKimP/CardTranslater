@@ -907,7 +907,7 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
     st.status, st.reason, st.retry_after = "running", "", None
     st.save(spath)
     try:
-        if engine in CARD_BY_CARD_ENGINES:
+        if engine in CARD_BY_CARD_ENGINES and not (batch and engine == "gemini"):
             return _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, remaining, result,
                                     progress, cancel, model, base, tm)
         if batch:
@@ -993,10 +993,24 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
         src_doc.close()
 
 
+def _write_reply(base: Path, pno: int, regions: dict, reply, engine: str, batch: bool) -> None:
+    """한 장씩 읽는 엔진(Claude Code·Gemini)의 답을 쪽 기록으로."""
+    formats.write_page(page_file(base, pno), {
+        "page": pno, "engine": engine, "model": reply.model, "batch": batch, "regions": regions,
+        "usage": reply.usage, "cost_usd": round(float(getattr(reply, "spent_usd", 0.0) or 0.0), 6),
+        "cost_equiv_usd": round(reply.cost_equiv_usd, 6),
+        "extracted_at": time.strftime("%Y-%m-%d %H:%M:%S"), formats.KEY: formats.PAGE,
+    })
+
+
 def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_usd, remaining, result,
                progress, cancel, model, base):
     """일괄 처리. 진행 중인 작업이 있으면 결과를 받아 오고, 남은 카드는 새 작업으로 보낸다."""
     from app.progress import ProgressEvent
+
+    if getattr(client, "engine", "api") == "gemini":
+        return _run_batch_gemini(project, client, st, spath, done, kinds, src_doc, budget_usd, remaining, result,
+                                 progress, cancel, model, base)
 
     if st.batch:
         try:
@@ -1077,6 +1091,163 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
     return result("waiting_batch")
 
 
+BATCH_FIND_GRACE_S = 300  # 만든 작업이 목록에 보이기까지 기다려 주는 초 (그 전에는 다시 보내지 않는다)
+_GEMINI_BATCH_ENDED = {"FAILED": "실패함", "CANCELLED": "취소됨", "EXPIRED": "48시간 안에 끝나지 않아 만료됨"}
+
+
+def _run_batch_gemini(project, client, st, spath, done, kinds, src_doc, budget_usd, remaining, result,
+                      progress, cancel, model, base):
+    """Gemini 일괄 처리 (조사 문서 6장). 흐름은 Anthropic과 같다: 진행 중인 작업이 있으면 결과를 받아 오고, 남은 카드는
+    새 작업으로 보낸다. 만들기는 멱등이 아니므로 보내기 전에 st.batch(id 없이 token만)를 저장하고, 답을 못 받았으면
+    다음 실행에서 token으로 찾아본 뒤에야 다시 보낸다. 두 번째 확인은 일괄로 하지 않는다 (run_recheck가 한 장씩)."""
+    import uuid
+
+    from app.extract_cc import CardError, NotAvailable
+    from app.llm_gemini import BATCH_DISCOUNT, BATCH_MAX_BYTES, BatchGone, card_cost_estimate
+    from app.progress import ProgressEvent
+
+    gmodel = client.model_for(model)
+
+    def to_read_of(pno: int, color_tags: dict):
+        return [r for r in project.template.regions_for(pno) if r.name not in color_tags]
+
+    def saved_tags(pno: int) -> dict:
+        ct = base / "color_tags" / f"page-{pno:03d}.json"
+        return json.loads(ct.read_text(encoding="utf-8")) if ct.exists() else {}
+
+    if st.batch and not st.batch.get("id"):  # 지난번 만들기의 답을 못 받음: 만들어졌나 먼저 본다
+        with eventlog.op("ai", engine="gemini", model=gmodel, call="batch.find", purpose="extract"):
+            found = client.batch_find(st.batch["token"])
+        if found:
+            st.batch["id"] = found
+        elif time.time() - st.batch.get("submitted_ts", 0) < BATCH_FIND_GRACE_S:  # 목록에 늦게 보일 수 있다
+            raise Paused("보낸 일괄 작업을 아직 찾지 못함. 몇 분 뒤 다시 실행하면 다시 찾아본다", BATCH_FIND_GRACE_S)
+        else:
+            st.batch = None
+        st.save(spath)
+    if st.batch:
+        sent = st.batch.get("model") or gmodel
+        try:
+            with eventlog.op("ai", engine="gemini", model=sent, call="batch.get", purpose="extract"):
+                state, items = client.batch_get(st.batch["id"])
+        except BatchGone as e:  # 다른 키(프로젝트)로 보냈거나 오래되어 지워짐
+            gone, st.batch = st.batch["id"], None
+            raise Paused(f"보낸 일괄 작업 {gone}이 이 Gemini 키에 없음. 다시 실행하면 그 카드를 새로 보낸다") from e
+        if state in _GEMINI_BATCH_ENDED:
+            gone, st.batch = st.batch["id"], None
+            raise Paused(f"일괄 작업 {gone}이 {_GEMINI_BATCH_ENDED[state]}. 다시 실행하면 그 카드를 새로 보낸다")
+        if items is None:
+            st.reason = f"일괄 작업 {st.batch['id']} 처리 중 (보통 하루 안). 나중에 다시 실행하면 결과를 받아 온다"
+            return result("waiting_batch")
+        spent0, sent_pages = st.spent_usd, list(st.batch["pages"])
+        used: dict[str, int] = {}
+        with eventlog.op("ai", engine="gemini", model=sent, call="batch.results", purpose="extract") as op:
+            by_order = len(items) == len(sent_pages) and not any(k for k, _r, _e in items)  # 키가 없을 때만 순서로
+            for i, (key, resp, err) in enumerate(items):
+                try:
+                    pno = int(key.split("-")[1]) if key else (sent_pages[i] if by_order else None)
+                except (ValueError, IndexError):
+                    continue
+                if pno not in sent_pages:
+                    continue
+                if resp is None:
+                    if err.split(" ", 1)[0] in ("400", "403", "404", "413"):  # 요청이 잘못됨: 다시 보내도 같다 (한 장씩 읽기로 다시 하면 스키마 없이도 묻는다)
+                        st.failed[pno] = f"요청 오류(일괄): {err}"
+                    continue  # 그 밖(서버 오류·답 없음)은 남은 카드로 두어 다시 보낸다
+                tags = saved_tags(pno)
+                try:
+                    reply = client.batch_reply(resp, output_schema(to_read_of(pno, tags)), sent)
+                except CardError as e:
+                    st.failed[pno] = str(e)
+                    st.spent_usd += e.spent_usd
+                    continue
+                for k, n in reply.usage.items():
+                    if isinstance(n, int):
+                        used[k] = used.get(k, 0) + n
+                try:
+                    regions = {**regions_from_json(reply.regions_json, kinds, no_icon_names(project, pno)), **tags}
+                except (KeyError, TypeError, ValueError) as e:
+                    st.failed[pno] = f"응답 오류: {e}"
+                    st.spent_usd += reply.spent_usd
+                    continue
+                _write_reply(base, pno, regions, reply, "gemini", batch=True)
+                st.spent_usd += reply.spent_usd
+                done.add(pno)
+            op.add(cards=len(sent_pages), cost_usd=round(st.spent_usd - spent0, 6),
+                   tokens_in=used.get("promptTokenCount"),
+                   tokens_out=(used.get("candidatesTokenCount") or 0) + (used.get("thoughtsTokenCount") or 0))
+        st.batch = None
+        st.save(spath)
+        costs.add(client, st.spent_usd - spent0)
+
+    todo = remaining()
+    if not todo:
+        return result("done")
+    costs.check(client)  # 일괄 처리는 GeminiClient._ask를 지나지 않는다
+    if budget_usd is not None:
+        est = _avg_cost(base, gmodel) or card_cost_estimate(gmodel) * BATCH_DISCOUNT
+        can = int(max(0.0, budget_usd - st.spent_usd) // est)
+        if can <= 0:
+            raise Paused(f"정한 예산(${budget_usd:.2f})에 도달")
+        todo = todo[:can]
+    items, pages_sent, size = [], [], 0
+    for i, pno in enumerate(todo):
+        if cancel:
+            cancel.check()
+        if progress:
+            progress(ProgressEvent("extract", i, len(todo), f"{pno}쪽 일괄 요청 준비", pno))
+        if not project.template.has_regions(pno):
+            st.failed[pno] = NO_REGIONS
+            continue
+        color_tags = tags_from_colors(project, pno, src_doc)
+        to_read = to_read_of(pno, color_tags)
+        if not to_read:
+            _write_plain(base, pno, color_tags, model, "colors")
+            done.add(pno)
+            continue
+        body = client.batch_body(client.prepare_card(project, pno, src_doc, model, base, output_schema(to_read),
+                                                     to_read))
+        n = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+        if n > BATCH_MAX_BYTES:  # 한 장만으로 한도를 넘음: 늘 거절되어 막히지 않게
+            st.failed[pno] = "일괄 요청이 너무 큼: 일괄 처리 없이 읽으세요"
+            continue
+        if size + n > BATCH_MAX_BYTES:  # 바로 넣기 한도: 나머지는 이 작업이 끝난 뒤 보낸다
+            break
+        if color_tags:
+            (base / "color_tags").mkdir(parents=True, exist_ok=True)
+            (base / "color_tags" / f"page-{pno:03d}.json").write_text(
+                json.dumps(color_tags, ensure_ascii=False), encoding="utf-8")
+        items.append((f"page-{pno}", body))
+        pages_sent.append(pno)
+        size += n
+    if not items:
+        st.save(spath)
+        return result("done")
+    token = uuid.uuid4().hex[:16]
+    st.batch = {"id": None, "token": token, "engine": "gemini", "model": gmodel, "pages": pages_sent,
+                "submitted_at": time.strftime("%Y-%m-%d %H:%M:%S"), "submitted_ts": time.time()}
+    st.save(spath)  # 보내기 전에: 답을 못 받아도 다음 실행이 token으로 찾는다 (두 번 청구되지 않게)
+    try:
+        with eventlog.op("ai", engine="gemini", model=gmodel, call="batch.create", purpose="extract",
+                         cards=len(items)):
+            name = client.batch_create(gmodel, items, token)
+    except NotAvailable:  # 키·권한·모델 문제: 만들어지지 않았다
+        st.batch = None
+        st.save(spath)
+        raise
+    except CardError as e:
+        if "거절" in str(e):  # 요청 모양을 받지 않음(400): 만들어지지 않았다
+            st.batch = None
+        # 그 밖(읽을 수 없는 답·이름 없는 답)은 만들어졌을 수 있다: token을 남겨 다음 실행이 먼저 찾아본다
+        st.save(spath)
+        raise Paused(f"일괄 작업을 만들지 못함: {e}. 일괄 처리 없이 읽으면 한 장씩 보낸다") from e
+    st.batch["id"] = name
+    left = len(remaining())
+    st.reason = (f"일괄 작업 {name}로 {len(items)}장을 보냄. 나중에 다시 실행하면 결과를 받아 온다"
+                 + (f" (남은 {left}장은 그 뒤에 보낸다)" if left else ""))
+    return result("waiting_batch")
+
+
 def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, remaining, result,
                      progress, cancel, model, base, tm=None):
     """한 장씩 client.prepare_card·run_card로 읽는 엔진: Claude Code 요금제(`claude -p`)와 Gemini API 키.
@@ -1146,13 +1317,7 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
             st.spent_usd += spent
             st.save(spath)
             return
-        rec = {
-            "page": pno, "engine": engine, "model": reply.model, "batch": False, "regions": regions,
-            "usage": reply.usage, "cost_usd": round(spent, 6), "cost_equiv_usd": round(reply.cost_equiv_usd, 6),
-            "extracted_at": time.strftime("%Y-%m-%d %H:%M:%S"), formats.KEY: formats.PAGE,
-        }
-        f = page_file(base, pno)
-        formats.write_page(f, rec)
+        _write_reply(base, pno, regions, reply, engine, batch=False)
         st.equiv_usd += reply.cost_equiv_usd
         st.spent_usd += spent
         done.add(pno)

@@ -60,7 +60,8 @@ def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "d
     결과를 받아 오고 남은 카드를 보낸다.
     engine: "claude-code"(기본, 로그인된 Claude Code 요금제로 `claude -p`, API 키 불필요)
             | "api"(Anthropic API, .env의 ANTHROPIC_API_KEY 또는 `ant auth login`, 사용료 별도).
-            일괄 처리(batch)와 예산(budget_usd)은 api 엔진에서만 쓴다.
+            | "gemini"(Gemini API 키). 일괄 처리(batch)는 api·gemini 엔진에서만 쓴다
+            (Gemini 일괄은 1차 읽기만, 두 번째 확인은 결과를 받은 뒤 한 장씩).
     test=True면 프로젝트 extract/ 대신 test_runs/extract-<프로젝트>-<모드>/ 에 쓴다(비교용, 다시 부르면 이어 감).
     """
     import pymupdf
@@ -84,9 +85,9 @@ def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "d
     if engine not in EXTRACT_ENGINES:
         return ExtractResult("blocked", engine=engine,
                              reason=f"모르는 엔진: {engine} ({', '.join(EXTRACT_ENGINES)} 중 하나)")
-    if engine != "api" and batch:
+    if engine not in ("api", "gemini") and batch:
         return ExtractResult("blocked", engine=engine,
-                             reason="일괄 처리(--batch)는 Anthropic API 전용입니다. --engine api와 함께 쓰세요")
+                             reason="일괄 처리(--batch)는 API 키 방식 전용입니다. --engine api 또는 gemini와 함께 쓰세요")
     if client is None:
         try:
             client = _settings.ai_client(engine)

@@ -24,7 +24,11 @@ Opus 단가로 센다. 바뀐 점: Gemini 용어 후보·Opus로 고른 번역�
 번역은 `translate.estimate_usd(…, engine="gemini")`. 번역 실제 비용(`spend.json`)도 Gemini 모델 이름으로 남긴다
 (`translate.spend_model`: 엔진마다 이름이 달라 Claude 기록과 섞이지 않는다). 자리 ID -> Gemini 모델은 `settings.gemini_model`.
 `CARD_TOKENS_EST`는 실제 기록 없이 짐작한 값이다 (`scripts/events.py ai --by step,model`로 Gemini 기록이 쌓이면 고친다).
-남은 것: 일괄 처리(Batch API).
+남은 것: 일괄 처리(Batch API). 계획은 6장.
+**진행 (1.68.0, 이슈 #34):** 카드 읽기 일괄 처리를 구현했다 (6장 2~7, `extract --engine gemini --batch`). 6장 1(실제 키로
+작은 시험)은 하지 않았다: 상태·결과 필드는 두 모양을 다 받게 했고, `responseJsonSchema`·그림 입력을 거절하면 그 쪽은
+‘요청 오류(일괄)’로 실패 표시되어 일괄 처리 없이 다시 읽으면 된다. 바로 넣기 18MB를 넘는 카드는 앞 작업이 끝난 뒤 보낸다
+(여러 작업 동시·파일 방식은 하지 않음). 화면에는 일괄 처리 선택이 없다 (Anthropic도 명령줄만).
 
 **공식 문서로 확인한 것 (2026-12-23, ai.google.dev → aistudio.google.com/docs):**
 - 한도는 키가 아니라 **프로젝트** 단위다 (“Rate limits are applied per project, not per API key”). RPM·TPM·RPD로 세고,
@@ -126,3 +130,43 @@ Opus 단가로 센다. 바뀐 점: Gemini 용어 후보·Opus로 고른 번역�
 - 무료 등급으로 보낸 내용은 구글이 서비스 개선에 쓸 수 있는 것으로 안다 (확인 필요). 카드 원문이 들어가므로 쓰기 전에 Gemini API 약관을 확인한다.
 - 한도 단위·약관 내용은 구현 전에 공식 문서로 다시 확인한다 (이 문서는 기억에 기댄 부분이 있다).
 - 구현할 때는 새 기능이므로 다음 minor 마일스톤과 이슈를 만든다.
+
+## 6. 일괄 처리(Batch API) 계획 (1.68.0에서 1을 빼고 구현)
+
+**공식 문서로 확인한 것 (2026-12-23, ai.google.dev/gemini-api/docs/batch-mode → aistudio.google.com/docs/batch-api,
+쪽의 고친 날짜는 없음. 긴 쪽이라 뒤쪽은 요약으로 읽었다: (요약)으로 표시):**
+- 만들기: `POST /v1beta/models/{model}:batchGenerateContent`. 몸통 `{"batch": {"display_name", "input_config": …}}`.
+  - 바로 넣기: `input_config.requests.requests = [{"request": {generateContent 요청}, "metadata": {"key": …}}]`,
+    요청을 모두 합쳐 20MB 아래일 때 권한다.
+  - 파일: `input_config.file_name = "files/…"` (JSONL, 2GB까지). 줄마다 `{"key": …, "request": {…}}`.
+  - 답은 작업 이름 `batches/…`. 만들기는 멱등이 아니다 (요약): 같은 것을 두 번 보내면 두 번 청구된다.
+- 파일 올리기 (File API, 이어 올리기): `POST /upload/v1beta/files`에 `X-Goog-Upload-Protocol: resumable`,
+  `X-Goog-Upload-Command: start`, `X-Goog-Upload-Header-Content-Length`·`-Content-Type`을 붙이고, 답 머리글
+  `x-goog-upload-url`로 `X-Goog-Upload-Offset: 0`, `X-Goog-Upload-Command: upload, finalize`를 보낸다. 파일 이름은 `file.uri`.
+- 상태: `GET /v1beta/batches/…`. `JOB_STATE_PENDING`·`RUNNING`(요약)·`SUCCEEDED`·`FAILED`·`CANCELLED`·`EXPIRED`.
+  목표 24시간 안, 48시간 넘게 끝나지 않으면 만료(요약). 상태 필드가 `state`인지 `metadata.state`인지 쪽 안에서도 다르다.
+- 결과: 바로 넣기면 `dest.inlinedResponses`(REST 예시 하나는 `response.inlinedResponses`), 파일이면
+  `dest.fileName`/`response.responsesFile` → `GET /download/v1beta/{파일}:download?alt=media` (요약). 줄마다 답 또는 오류.
+- 값: 보통 요청의 50%. 한도는 보통보다 높다고만 적혀 있고 숫자는 없다 (요약).
+- 요청 안에 `systemInstruction`·`response_mime_type`·`response_schema`를 넣는 예시가 있다.
+  **확인하지 못한 것:** `responseJsonSchema`(지금 쓰는 필드)를 받는지, 그림 입력(`inlineData`)을 받는지 — 쪽에 적혀 있지 않다.
+- 취소 `POST batches/…:cancel`, 지우기 `DELETE /v1beta/batches/…`, 목록 `GET /v1beta/batches` (요약).
+
+**지금 코드:** `service.extract`는 `engine != "api"`이면 `batch=True`를 막는다 (`app/service/_extract.py`, 테스트
+`test_extract_with_gemini_refuses_batch_and_needs_key`). Anthropic 일괄은 `app/extract.py`의 `_run_batch`
+(`ExtractState.batch = {"id", "pages", "submitted_at"}`, 상태 `waiting_batch`, 다시 실행하면 결과를 받는다).
+
+**구현 순서 (제안):**
+1. 먼저 실제 키로 작은 시험: 카드 2장을 바로 넣기 방식으로 보내 `responseJsonSchema`와 그림 입력을 받는지, 상태 필드 이름,
+   결과 필드 이름, `usageMetadata`가 결과에 붙는지 본다. 안 되면 `response_schema`·지시문 방식으로 바꾼다.
+2. `llm_gemini.GeminiClient`에 `batch_create(requests) -> 이름`, `batch_get(이름) -> (상태, 답 목록 | None)`,
+   `batch_cancel(이름)`. 요청 하나는 `prepare_card`와 같은 몸통(`_generate`의 `body`)을 쓰고 `metadata.key = "page-<쪽>"`.
+3. `app/extract.py`의 `_run_batch`를 엔진으로 나눈다: Gemini면 위 함수를 쓰고 같은 `st.batch`·`waiting_batch` 흐름을 탄다.
+   20MB를 넘으면 여러 작업으로 나누거나 파일 방식 (처음에는 나누기만 하고 파일 방식은 뒤로).
+4. 비용: `usage_cost(…) × 0.5`, 쪽 기록 `"batch": True` (예상액 기록에서 빠지는 지금 규칙 그대로).
+   만들기가 멱등이 아니므로 만든 뒤 바로 `st.batch`를 저장하고, 만들기 응답을 못 받았으면 목록으로 찾아본 뒤 다시 보낸다.
+5. 결과에 없는 쪽·오류인 쪽은 `failed`로, `EXPIRED`·`FAILED`면 그 쪽들을 다시 보낼 수 있게 `st.batch`를 비운다.
+6. 두 번째 확인(Pro)은 일괄로 하지 않고 지금처럼 하나씩 (확인할 칸이 적고, 두 번 기다리게 하지 않으려고).
+7. 화면·CLI: 추출 창의 일괄 처리 선택과 `--batch`를 Gemini에도 열고, 막는 조건·테스트를 고친다. 가짜 서버 테스트로
+   만들기·기다림·결과·만료·부분 실패를 본다 (실제 호출 없이).
+8. 새 기능이므로 다음 minor 마일스톤에 이슈를 만든다.

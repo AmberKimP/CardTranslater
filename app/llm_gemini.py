@@ -1,5 +1,5 @@
 """Google Gemini API(키 방식)로 보내는 요청: 글자 요청(③ 용어 후보·④ 번역)과 그림 요청(① 카드 읽기·다시 읽기·
-아이콘 이름 제안·글꼴 추천). 일괄 처리(Batch)는 하지 않는다.
+아이콘 이름 제안·글꼴 추천)과 카드 읽기 일괄 처리(Batch API, 50% 할인: batch_create·batch_find·batch_get).
 
     client = GeminiClient(api_key, model="gemini-3.8-flash")
     client.models() -> ["gemini-3.8-flash", ...]      # 연결 시험 (키가 있는지만 본다)
@@ -20,6 +20,9 @@
   1차와 같은 모델로 다시 읽어 ‘같음’이 되면 확인이 아닌데 확인한 것처럼 남는다. 실제로 읽은 모델은 GeminiReply.model.
 - 한도는 키가 아니라 구글 클라우드 프로젝트 단위로 센다 (공식 문서, 2026-12-23). 키를 바꿔 한도를 피하지 않는다:
   분당 한도는 알려 준 시간만 쉬고, 하루 한도는 태평양 시간 자정(다시 채워지는 때)까지 멈춘다.
+- 일괄 처리 (조사 문서 6장): 바로 넣기 방식(요청을 몸통에 싣기)만 쓴다. 만들기는 멱등이 아니라 display_name에
+  표시(token)를 붙여, 답을 못 받았으면 batch_find로 찾아본다. 결과의 비용은 BATCH_DISCOUNT를 곱한다. 상태·결과 필드는
+  공식 문서 안에서도 이름이 달라(state·metadata.state, dest·response) 두 곳을 다 본다 (실제 키로 시험하지 못함).
 - 비용은 app.costs로 프로젝트에 적고 예산을 본다 (Anthropic API와 같은 자리). 무료 등급이면 실제로는 청구되지 않는다.
 """
 
@@ -65,6 +68,9 @@ UNKNOWN_PRICE = (2.00, 12.00)  # 표에 없는 모델: 아는 것 중 가장 비
 # 들고 생각 토큰이 출력으로 청구된다. 같은 모델로 읽은 카드가 프로젝트에 쌓이면 그 평균을 쓴다 (app.service._costs)
 CARD_TOKENS_EST = (3000, 1800)
 TIMEOUT_S = 300
+BATCH_DISCOUNT = 0.5  # 일괄 처리는 보통 요청의 50% (공식 문서)
+BATCH_MAX_BYTES = 18_000_000  # 바로 넣기 방식은 요청을 모두 합쳐 20MB 아래 (공식 문서). 여유를 둔다
+BATCH_DONE = ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
 MODELS_TIMEOUT_S = 15
 KEY_WHERE = "파일 > 로그인 방식이나 설정의 ‘번역 엔진’에서"  # 키를 넣는 곳 (로그인 방식 Gemini, 번역 엔진 Gemini)
 MINUTE_WAIT_MAX_S = 65  # 분당 한도: 이보다 오래 기다리라면 멈춘다 (다시 실행하면 이어서 한다)
@@ -113,6 +119,10 @@ def _duration_s(text) -> float | None:
     """"37s"·"1.5s" -> 초."""
     m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)s\s*", str(text or ""))
     return float(m.group(1)) if m else None
+
+
+class BatchGone(Exception):
+    """일괄 작업이 이 키(프로젝트)에 없음 (404): 다른 키로 보냈거나 지워짐."""
 
 
 class _Rejected(Exception):
@@ -266,11 +276,18 @@ class GeminiClient:
                 model = alt
         if model != asked:
             eventlog.add(model_used=model, fallback_from=asked)
+        data, spent, usage = self._parse(d, schema, model)
+        return data, spent, usage, model
+
+    def _parse(self, d: dict, schema: dict, model: str, discount: float = 1.0,
+               add_cost: bool = True) -> tuple[dict, float, dict]:
+        """generateContent 답 -> (검사한 JSON, 쓴 비용 USD, 토큰 수). 깨졌으면 CardError(쓴 비용과 함께).
+        add_cost=False(일괄 결과): app.costs·이벤트 로그에는 부르는 쪽이 한 번에 적는다."""
         usage = d.get("usageMetadata") if isinstance(d, dict) else None
-        spent = usage_cost(usage, model)
-        if spent:
+        spent = usage_cost(usage, model) * discount
+        if spent and add_cost:
             costs.add(self, spent)
-        if isinstance(usage, dict):
+        if isinstance(usage, dict) and add_cost:
             think = int(usage.get("thoughtsTokenCount") or 0)  # Claude처럼 tokens_out에 생각 토큰을 넣어 센다
             eventlog.add(tokens_in=usage.get("promptTokenCount"),
                          tokens_out=int(usage.get("candidatesTokenCount") or 0) + think,
@@ -284,7 +301,98 @@ class GeminiClient:
         wrong = schema_error(data, schema)
         if wrong:
             raise CardError(f"Gemini의 답이 정한 모양이 아닙니다 ({wrong})", spent_usd=spent)
-        return data, spent, usage if isinstance(usage, dict) else {}, model
+        return data, spent, usage if isinstance(usage, dict) else {}
+
+    # ------------------------------------------------------------ 일괄 처리 (Batch API)
+    def batch_body(self, prepared: tuple) -> dict:
+        """prepare_card로 만든 요청 -> 일괄 작업에 넣을 generateContent 몸통 (스키마 방식)."""
+        parts, schema, _model, system, _fallback = prepared
+        return self._body(parts, schema, system, True)
+
+    def batch_create(self, model: str, items: list[tuple[str, dict]], token: str) -> str:
+        """items: (key, batch_body) -> 작업 이름 (batches/…). token은 display_name에 붙여 batch_find로 찾는다.
+        만들기는 그 자리에서 다시 보내지 않는다 (멱등이 아니라 두 번 청구될 수 있다): 한도·과부하·네트워크면 Paused."""
+        body = {"batch": {"display_name": f"cardtranslater-{token}", "input_config": {"requests": {"requests": [
+            {"request": b, "metadata": {"key": k}} for k, b in items]}}}}
+        path = f"/models/{urllib.parse.quote(model, safe='-._')}:batchGenerateContent"
+        name = _batch_name(self._batch_call("POST", path, body))
+        if not name:
+            raise CardError("Gemini가 일괄 작업 이름을 보내지 않았습니다")
+        return name
+
+    def batch_find(self, token: str) -> str | None:
+        """display_name이 token으로 끝나는 작업 이름 (만들기 답을 못 받았을 때 이미 만들어졌나 본다)."""
+        page = ""
+        for _ in range(20):  # 쪽 수 상한
+            q = "?pageSize=100" + (f"&pageToken={urllib.parse.quote(page)}" if page else "")
+            d = self._batch_call("GET", "/batches" + q, None)
+            for b in d.get("batches") or d.get("operations") or []:
+                if isinstance(b, dict) and str(_batch_field(b, "displayName", "display_name") or "").endswith(token):
+                    return _batch_name(b)
+            page = d.get("nextPageToken")
+            if not page:
+                break
+        return None
+
+    def batch_get(self, name: str) -> tuple[str, list[tuple[str | None, dict | None, str]] | None]:
+        """(상태, 결과). 상태는 PENDING·RUNNING·SUCCEEDED·FAILED·CANCELLED·EXPIRED (앞의 JOB_STATE_·BATCH_STATE_를 뗀다).
+        결과는 SUCCEEDED일 때만: [(key 또는 None, generateContent 답 또는 None, 오류 글)], 보낸 순서."""
+        try:
+            d = self._batch_call("GET", "/" + name.lstrip("/"), None)
+        except NotAvailable as e:
+            if "(404)" in str(e):
+                raise BatchGone(name) from None
+            raise
+        state = str(_batch_field(d, "state") or "").removeprefix("JOB_STATE_").removeprefix("BATCH_STATE_")
+        if d.get("done") and state not in BATCH_DONE:  # 작업(operation) 모양으로만 답할 때
+            state = "FAILED" if d.get("error") else "SUCCEEDED"
+        if state != "SUCCEEDED":
+            return state or "PENDING", None
+        out = _batch_field(d, "output", "dest") or d.get("response") or {}
+        if not isinstance(out, dict):
+            return state, []
+        inl = out.get("inlinedResponses")
+        if isinstance(inl, dict):
+            inl = inl.get("inlinedResponses")
+        if isinstance(inl, list):
+            return state, [_batch_item(x) for x in inl if isinstance(x, dict)]
+        f = out.get("responsesFile") or out.get("fileName")
+        return state, [_batch_item(x) for x in self._download_jsonl(str(f))] if f else []
+
+    def batch_reply(self, d: dict, schema: dict, model: str) -> GeminiReply:
+        """일괄 결과 하나 -> GeminiReply (할인 가격. app.costs에는 부르는 쪽이 한 번에 적는다)."""
+        data, spent, usage = self._parse(d, schema, model, BATCH_DISCOUNT, add_cost=False)
+        return GeminiReply(data, model, spent, usage)
+
+    def _batch_call(self, method: str, path: str, body: dict | None) -> dict:
+        try:
+            return self._call(method, path, body, self.timeout_s)
+        except (_Retry, _ModelOut) as r:  # 일괄 요청은 그 자리에서 다시 보내지 않는다 (다시 실행하면 이어 간다)
+            raise r.final from None
+        except _Rejected as e:
+            raise CardError(f"Gemini가 일괄 요청을 거절했습니다: {e}") from None
+
+    def _download_jsonl(self, file_name: str) -> list[dict]:
+        root = self.base_url.rsplit("/", 1)[0]  # …/v1beta -> …
+        req = urllib.request.Request(f"{root}/download/v1beta/{file_name}:download?alt=media",
+                                     headers={"x-goog-api-key": self._key})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as r:
+                raw = r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            ex = _http_error(e, False)
+            raise (ex.final if isinstance(ex, (_Retry, _ModelOut)) else ex) from None
+        except (OSError, http.client.HTTPException):
+            raise Paused("Gemini 서버에 연결할 수 없습니다 (인터넷 연결을 확인하세요)", 120) from None
+        rows = []
+        for line in raw.splitlines():
+            try:
+                x = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(x, dict):
+                rows.append(x)
+        return rows
 
     def _send(self, parts: list[dict], schema: dict, model: str, system: str) -> dict:
         """스키마 방식으로 보내고, 모델이 스키마 필드를 거절하면 지시문 방식으로 다시 보낸다."""
@@ -298,7 +406,7 @@ class GeminiClient:
                 use_schema = False
                 self._schema_rejected.add(model)
 
-    def _generate(self, parts: list[dict], schema: dict, model: str, system: str, use_schema: bool) -> dict:
+    def _body(self, parts: list[dict], schema: dict, system: str, use_schema: bool) -> dict:
         cfg = {"responseMimeType": "application/json"}
         if use_schema:
             cfg["responseJsonSchema"] = schema
@@ -308,6 +416,10 @@ class GeminiClient:
         body = {"systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": cfg}
+        return body
+
+    def _generate(self, parts: list[dict], schema: dict, model: str, system: str, use_schema: bool) -> dict:
+        body = self._body(parts, schema, system, use_schema)
         path = f"/models/{urllib.parse.quote(model, safe='-._')}:generateContent"
         waited = 0.0
         for attempt in range(RETRIES + 1):
@@ -354,6 +466,36 @@ class GeminiClient:
         if not isinstance(d, dict):
             raise CardError("Gemini의 답을 읽을 수 없습니다")
         return d
+
+
+def _batch_field(d: dict, *names):
+    """작업 필드: 맨 위 또는 metadata 안 (공식 문서 안에서도 자리가 다르다)."""
+    meta = d.get("metadata") if isinstance(d.get("metadata"), dict) else {}
+    for src in (d, meta):
+        for n in names:
+            if src.get(n):
+                return src[n]
+    return None
+
+
+def _batch_name(d: dict) -> str | None:
+    meta = d.get("metadata") if isinstance(d.get("metadata"), dict) else {}
+    for n in (d.get("name"), meta.get("name")):
+        if isinstance(n, str) and n.startswith("batches/"):
+            return n
+    return None
+
+
+def _batch_item(x: dict) -> tuple[str | None, dict | None, str]:
+    """일괄 결과 한 줄 -> (key, 답 또는 None, 오류 글). 오류 글은 상태 번호로 시작한다 (예: "400 …")."""
+    meta = x.get("metadata") if isinstance(x.get("metadata"), dict) else {}
+    key = x.get("key") or meta.get("key")
+    resp = x.get("response") if isinstance(x.get("response"), dict) else None
+    msg = ""
+    if x.get("error") or resp is None:
+        e = x["error"] if isinstance(x.get("error"), dict) else {"message": str(x.get("error") or "답 없음")}
+        msg = eventlog.outside_text(f"{e.get('code', '')} {e.get('message', '')}".strip()[:300])
+    return (str(key) if key else None), resp, msg
 
 
 def _answer_text(d: dict, spent: float) -> str:

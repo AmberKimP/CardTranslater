@@ -484,7 +484,8 @@ def main(argv: list[str] | None = None, *, log_events: bool = False) -> int:
                         "api(API 키 또는 ant auth login, 사용료 별도) | "
                         "gemini(GEMINI_API_KEY, 사용료 별도: 보통 읽기는 설정의 Gemini 모델, 정밀 읽기는 Pro 미리 보기)")
     t.add_argument("--batch", action="store_true",
-                   help="[api 엔진] 일괄 처리(50%% 할인, 결과는 보통 1시간 안). 다시 실행해 결과를 받음")
+                   help="[api·gemini 엔진] 일괄 처리(50%% 할인, 결과는 api 보통 1시간·gemini 보통 하루 안). "
+                        "다시 실행해 결과를 받음")
     t.add_argument("--budget", type=float, help="[api 엔진] 이번 프로젝트 추출에 쓸 최대 비용(달러). 닿으면 일시 정지")
     t.add_argument("--retry-failed", action="store_true", help="실패로 표시된 카드도 다시 읽는다")
     t.add_argument("--mode", default="double-check", choices=["double-check", "opus"],

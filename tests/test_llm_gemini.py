@@ -372,14 +372,179 @@ def test_extract_with_gemini_keeps_cost_of_broken_card(tmp_path, serve):
     assert r.spent_usd == pytest.approx(usage_cost(USAGE, "gemini-3.8-flash"))  # 답이 깨져도 청구된다
 
 
-def test_extract_with_gemini_refuses_batch_and_needs_key(tmp_path, serve):
+def test_extract_with_gemini_needs_key_and_batch_needs_key_engine(tmp_path, serve):
     from tests.test_service import make_project
 
     proj = make_project(tmp_path, pages=1)
-    r = service.extract(proj, engine="gemini", batch=True)
+    r = service.extract(proj, engine="claude-code", batch=True)  # 요금제 방식에는 일괄 처리가 없다
     assert r.state == "blocked" and "일괄" in r.reason
-    r = service.extract(proj, engine="gemini")  # 키 없음: 보내지 않고 막힌다
+    r = service.extract(proj, engine="gemini", batch=True)  # 키 없음: 보내지 않고 막힌다
     assert r.state == "blocked" and "키" in r.reason
+
+
+# ---------------------------------------------------------------- 일괄 처리 (Batch API)
+class FakeBatch:
+    """가짜 Batch API. state: 다음 조회에 줄 상태, items: SUCCEEDED일 때 쪽 -> 결과 줄을 바꾸는 함수."""
+
+    def __init__(self, card=None, create_status=200):
+        self.card = card or _card_answer(uncertain_on=())
+        self.state, self.created, self.create_status, self.listed = "JOB_STATE_PENDING", [], create_status, []
+        self.item = {}  # key -> 결과 줄 (기본: 카드 답)
+
+    def __call__(self, path, body):
+        if path.endswith(":batchGenerateContent"):
+            self.created.append(body)
+            self.path = path
+            if self.create_status != 200:
+                return _err(self.create_status, "UNAVAILABLE")
+            return 200, {"name": f"batches/b{len(self.created)}", "metadata": {"state": "JOB_STATE_PENDING"}}
+        if path.startswith("/v1beta/batches?"):
+            return 200, {"batches": self.listed}
+        if path.startswith("/v1beta/batches/"):
+            if self.state != "JOB_STATE_SUCCEEDED":
+                return 200, {"name": path[8:], "metadata": {"state": self.state}}
+            reqs = self.created[-1]["batch"]["input_config"]["requests"]["requests"]
+            rows = []
+            for r in reqs:
+                key = r["metadata"]["key"]
+                code, d = self.card(self.path, r["request"])
+                rows.append(self.item.get(key, {"response": d, "metadata": {"key": key}}))
+            return 200, {"name": path[8:], "done": True, "metadata": {"state": self.state},
+                         "response": {"inlinedResponses": {"inlinedResponses": rows}}}
+        return self.card(path, body)  # 두 번째 확인 등 한 장씩 보내는 요청
+
+
+def _bstate(proj):
+    from app.extract import ExtractState, extract_dir
+
+    return ExtractState.load(extract_dir(proj) / "state.json")
+
+
+def test_gemini_batch_sends_waits_then_reads_at_half_price(tmp_path, serve):
+    from app.extract import extract_dir, page_file
+    from app.formats import read_page
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=2)
+    fake = FakeBatch(card=_card_answer())  # Flash가 불확실 -> 결과를 받은 뒤 Pro가 한 장씩 두 번째 확인
+    srv = serve(fake)
+    mk = lambda: GeminiClient("k", model=FLASH)  # noqa: E731
+    r = service.extract(proj, engine="gemini", batch=True, client=mk())
+    assert r.state == "waiting_batch" and r.batch_id == "batches/b1" and r.done_pages == []
+    reqs = fake.created[0]["batch"]["input_config"]["requests"]["requests"]
+    assert [x["metadata"]["key"] for x in reqs] == ["page-1", "page-2"]
+    assert "responseJsonSchema" in reqs[0]["request"]["generationConfig"]
+    assert FLASH + ":batchGenerateContent" in srv.calls[0][0]
+    assert fake.created[0]["batch"]["display_name"].endswith(_bstate(proj).batch["token"])
+
+    r = service.extract(proj, engine="gemini", batch=True, client=mk())  # 아직 처리 중: 다시 보내지 않는다
+    assert r.state == "waiting_batch" and len(fake.created) == 1
+
+    fake.state = "JOB_STATE_SUCCEEDED"
+    r = service.extract(proj, engine="gemini", batch=True, client=mk())
+    assert r.state == "done" and r.done_pages == [1, 2] and len(fake.created) == 1
+    rec = read_page(page_file(extract_dir(proj), 1))
+    assert rec["batch"] is True and rec["model"] == FLASH and rec["engine"] == "gemini"
+    assert rec["cost_usd"] == pytest.approx(usage_cost(USAGE, FLASH) * 0.5)
+    assert r.recheck_cells == 2  # 두 번째 확인은 한 장씩 (Pro generateContent)
+    assert sum(PRO + ":generateContent" in p for p, _h, _b in srv.calls) == 2
+    assert r.spent_usd == pytest.approx(2 * usage_cost(USAGE, FLASH) * 0.5 + 2 * usage_cost(USAGE, PRO))
+    assert _bstate(proj).batch is None
+
+
+def test_gemini_batch_lost_create_answer_is_found_not_resent(tmp_path, serve):
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    fake = FakeBatch(create_status=503)  # 만들어졌는지 모르는 채 답을 못 받음
+    serve(fake)
+    r = service.extract(proj, engine="gemini", batch=True, mode="opus", model="sonnet", client=GeminiClient("k"))
+    assert r.state == "paused" and _bstate(proj).batch["id"] is None and len(fake.created) == 1
+    token = _bstate(proj).batch["token"]
+    fake.listed = [{"name": "batches/old", "displayName": "cardtranslater-other"},
+                   {"name": "batches/b1", "metadata": {"displayName": f"cardtranslater-{token}"}}]
+    r = service.extract(proj, engine="gemini", batch=True, mode="opus", model="sonnet", client=GeminiClient("k"))
+    assert r.state == "waiting_batch" and r.batch_id == "batches/b1" and len(fake.created) == 1  # 다시 보내지 않음
+
+    # 목록에 없으면 만들어지지 않은 것: 새로 보낸다
+    proj2 = make_project(tmp_path / "b", pages=1)
+    fake2 = FakeBatch(create_status=503)
+    serve(fake2)
+    service.extract(proj2, engine="gemini", batch=True, mode="opus", model="sonnet", client=GeminiClient("k"))
+    fake2.create_status = 200
+    r = service.extract(proj2, engine="gemini", batch=True, mode="opus", model="sonnet", client=GeminiClient("k"))
+    assert r.state == "paused" and len(fake2.created) == 1  # 막 보냈으면 목록에 늦게 보일 수 있어 기다린다
+    from app.extract import extract_dir
+
+    st = _bstate(proj2)
+    st.batch["submitted_ts"] = 0  # 기다려 준 시간이 지남
+    st.save(extract_dir(proj2) / "state.json")
+    r = service.extract(proj2, engine="gemini", batch=True, mode="opus", model="sonnet", client=GeminiClient("k"))
+    assert r.state == "waiting_batch" and len(fake2.created) == 2
+
+
+def test_gemini_batch_unreadable_create_answer_keeps_token(tmp_path, serve):
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    fake = FakeBatch()
+    serve(lambda p, b: (200, {"odd": 1}) if p.endswith(":batchGenerateContent") else fake(p, b))
+    r = service.extract(proj, engine="gemini", batch=True, mode="opus", model="sonnet", client=GeminiClient("k"))
+    assert r.state == "paused" and _bstate(proj).batch["token"]  # 만들어졌을 수 있다: 다음에 먼저 찾아본다
+
+
+def test_gemini_batch_expired_pauses_then_resends(tmp_path, serve):
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    fake = FakeBatch()
+    serve(fake)
+    kw = dict(engine="gemini", batch=True, mode="opus", model="sonnet")
+    service.extract(proj, client=GeminiClient("k"), **kw)
+    fake.state = "JOB_STATE_EXPIRED"
+    r = service.extract(proj, client=GeminiClient("k"), **kw)
+    assert r.state == "paused" and "만료" in r.reason and _bstate(proj).batch is None and r.remaining_pages == [1]
+    fake.state = "JOB_STATE_PENDING"
+    r = service.extract(proj, client=GeminiClient("k"), **kw)
+    assert r.state == "waiting_batch" and len(fake.created) == 2
+
+
+def test_gemini_batch_partial_failures(tmp_path, serve):
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=3)
+    fake = FakeBatch()
+    serve(fake)
+    kw = dict(engine="gemini", batch=True, mode="opus", model="sonnet")
+    service.extract(proj, client=GeminiClient("k"), **kw)
+    fake.state = "JOB_STATE_SUCCEEDED"
+    fake.item = {"page-2": {"error": {"code": 400, "message": "bad"}, "metadata": {"key": "page-2"}},
+                 "page-3": {"error": {"code": 500, "message": "internal"}, "metadata": {"key": "page-3"}}}
+    r = service.extract(proj, client=GeminiClient("k"), **kw)
+    # 1쪽은 읽음, 2쪽(요청 오류)은 실패, 3쪽(서버 오류)은 남은 카드로 새 작업에 다시 보낸다
+    assert r.done_pages == [1] and "요청 오류" in r.failed[2] and r.state == "waiting_batch"
+    keys = [x["metadata"]["key"] for x in fake.created[-1]["batch"]["input_config"]["requests"]["requests"]]
+    assert keys == ["page-3"]
+
+
+def test_gemini_batch_gone_pauses_and_forgets(tmp_path, serve):
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    fake = FakeBatch()
+    serve(lambda p, b: _err(404, "NOT_FOUND") if p.startswith("/v1beta/batches/") else fake(p, b))
+    kw = dict(engine="gemini", batch=True, mode="opus", model="sonnet")
+    service.extract(proj, client=GeminiClient("k"), **kw)
+    r = service.extract(proj, client=GeminiClient("k"), **kw)
+    assert r.state == "paused" and "없음" in r.reason and _bstate(proj).batch is None
+
+
+def test_gemini_batch_get_reads_other_field_shapes(serve):
+    rows = [{"key": "page-1", "response": _ok("{}")[1]}, {"key": "page-2", "error": {"code": 500, "message": "x"}}]
+    serve(lambda p, b: (200, {"state": "BATCH_STATE_SUCCEEDED", "dest": {"inlinedResponses": rows}}))
+    state, items = GeminiClient("k").batch_get("batches/x")
+    assert state == "SUCCEEDED" and [k for k, _r, _e in items] == ["page-1", "page-2"]
+    assert items[0][1] is not None and items[1][1] is None and items[1][2].startswith("500")
 
 
 def test_precise_reading_falls_back_but_recheck_does_not(tmp_path, serve):

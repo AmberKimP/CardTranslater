@@ -58,7 +58,7 @@ python -m venv .venv
 .venv/Scripts/python -m app.cli compose-project --project "projects/Dungeon 1차"        # 8단계, 검수 엑셀 또는 초벌 번역
 .venv/Scripts/python -m app.cli set-pages --project "projects/Dungeon 1차" --file 아이템/Items --exclude 1   # 다른 형식의 쪽 빼기
 # 3단계 글자 추출 (기본: 로그인된 Claude Code 요금제로 읽음, 키 불필요. --engine api: API 키·사용료). 멈추면 같은 명령으로 이어 감
-.venv/Scripts/python -m app.cli extract --project projects/sample            # --mode double-check(기본: Sonnet + 불확실한 칸만 Opus) | opus, --engine api일 때 --batch(50% 할인)·--budget 2.0
+.venv/Scripts/python -m app.cli extract --project projects/sample            # --mode double-check(기본: Sonnet + 불확실한 칸만 Opus) | opus, --engine api·gemini일 때 --batch(50% 할인)·--budget 2.0
 .venv/Scripts/python -m app.cli extract --project projects/sample --test   # 시험 폴더(test_runs/extract-sample-double-check)
 .venv/Scripts/python -m app.cli learn-tag-colors --project projects/sample --save       # 태그 라벨 색 -> 글자 사전
 .venv/Scripts/python -m app.cli extract-eval --project projects/sample       # 손으로 옮긴 원문과 비교 (--from <시험 폴더>)
