@@ -9,7 +9,7 @@ import pytest
 
 # 이 PC 사용자의 실제 파일: 테스트가 끝난 뒤 바뀌었으면 실패시킨다 (예전에 last_project가 pytest 임시 폴더로 바뀌었음)
 _REAL_USER_FILES = [Path(os.environ.get("APPDATA") or Path.home() / ".cardtranslater") / "CardTranslater" / n
-                    for n in ("settings.json", "api_key.bin")]
+                    for n in ("settings.json", "api_key.bin", "gemini_key.bin")]
 
 
 def _digest(p: Path) -> str | None:

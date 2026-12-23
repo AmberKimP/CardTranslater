@@ -12,8 +12,8 @@ MIN_HISTORY = 3  # 이 프로젝트에서 API로 읽은 카드가 이만큼 있�
 
 
 def uses_api() -> bool:
-    """추출이나 번역을 API 키로 하나 (비용을 화면에 보일지)."""
-    return "api" in (_settings.get_settings().engine, _settings.translate_engine())
+    """추출이나 번역을 API 키로 하나 (비용을 화면에 보일지). Gemini 엔진도 사용료를 같은 곳에 센다."""
+    return _settings.get_settings().engine == "api" or _settings.translate_engine() in ("api", "gemini")
 
 
 def api_cost(project_dir: Path | str) -> dict:

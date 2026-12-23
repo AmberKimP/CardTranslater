@@ -144,14 +144,19 @@ class StepActions:
 
     def _text_engine(self) -> str | None:
         """③ 용어 후보·④ 번역에 쓸 엔진 (설정의 번역 엔진). 로컬이면 Claude 로그인 없이도 된다."""
-        if service.translate_engine() != "local":
+        eng = service.translate_engine()
+        if eng not in ("local", "gemini"):
             return self._engine()
         st = service.translate_engine_status()
         if not st["ok"]:
-            show_error(self.page, "로컬 번역 엔진을 쓸 수 없습니다", st["message"],
-                       "설정의 ‘번역 엔진’에서 ‘연결 시험’을 누르고 모델을 고르세요.")
+            if eng == "gemini":
+                show_error(self.page, "Gemini 번역 엔진을 쓸 수 없습니다", st["message"],
+                           "설정의 ‘번역 엔진’에서 Gemini API 키를 넣고 저장하세요.")
+            else:
+                show_error(self.page, "로컬 번역 엔진을 쓸 수 없습니다", st["message"],
+                           "설정의 ‘번역 엔진’에서 ‘연결 시험’을 누르고 모델을 고르세요.")
             return None
-        return "local"
+        return eng
 
     # ---- 추출
     def ask_scope(self, what: str) -> list | None | bool:

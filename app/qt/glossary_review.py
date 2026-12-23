@@ -131,7 +131,8 @@ class GlossaryReviewDialog(QDialog):
         self.mode_combo.setToolTip("보통 번역으로 충분합니다. 정밀 번역은 느리고 사용량이 많습니다")
         self.mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.mode_combo.currentIndexChanged.connect(lambda _i: self._sync_start_text())
-        self.local_engine = service.translate_engine() == "local"  # 로컬 엔진: 설정의 모델 하나뿐이라 방식을 고르지 않는다
+        # 로컬·Gemini 엔진: 설정의 모델 하나뿐이라 방식을 고르지 않는다
+        self.local_engine = service.translate_engine() in ("local", "gemini")
         if self.local_engine:
             self.mode_combo.hide()
         # API 키로 번역하면 시작 전에 예상액을 보인다 (여기서 시작하면 ④의 방식 고르기 창을 거치지 않는다)
@@ -762,7 +763,8 @@ class GlossaryReviewDialog(QDialog):
         return self.mode_combo.currentData() or "sonnet"
 
     def _sync_start_text(self):
-        name = "로컬" if self.local_engine else self.mode_combo.currentText().replace(" 번역", "")  # 보통 · 정밀
+        name = ({"local": "로컬", "gemini": "Gemini"}.get(service.translate_engine(), "로컬") if self.local_engine
+                else self.mode_combo.currentText().replace(" 번역", ""))  # 보통 · 정밀
         self.ok_btn.setText(f"{START_TEXT} ({name})")
         if self.estimate is not None:
             self.cost_label.setText(f"예상 API 사용료: 약 {usd(self.estimate[self.translate_model])} (고친 용어 제외)")

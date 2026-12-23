@@ -26,12 +26,12 @@ PARTS = 4  # 전체를 돌릴 때 동시에 띄우는 pytest 수
 # 묶음 -> 테스트 파일 이름(test_ 와 .py 뺀 것)의 모양. 한 파일이 여러 묶음에 들어도 된다.
 GROUPS: dict[str, list[str]] = {
     "base": ["layers", "service_exports", "licenses", "version"],  # 1초 남짓이라 늘 함께 돈다
-    "extract": ["extract", "api_*", "cancel_claude", "reread_settle", "region_text_only", "local_read_script", "llm_local",
+    "extract": ["extract", "api_*", "cancel_claude", "reread_settle", "region_text_only", "local_read_script", "llm_local", "llm_gemini",
                 "source_check*", "big_icon_lines", "safe_results", "icon_reread_*", "claude_setup"],
     "icons": ["icon*", "source_check*", "big_icon_lines", "card_*", "fill_icon_names_rows", "keep_paragraphs",
               "compose_*icon*", "reread_settle", "erase_speed"],
     "translate": ["translate", "glossary", "josa", "excel_io", "term_changes", "project_steps", "game_scope", "review_dialog_qt",
-                  "llm_local", "api_cost", "api_errors"],
+                  "llm_local", "llm_gemini", "api_cost", "api_errors"],
     "erase": ["erase_*", "visible_defects", "compose_*", "layout_compose", "upscale", "parallel", "service", "project_steps",
               "region_text_only", "typeset_even", "keep_paragraphs", "icon_only_regions", "icons_inline"],
     "typeset": ["typeset*", "compose_*", "layout_compose", "partial_bold", "paragraph_breaks", "keep_paragraphs", "visible_defects",
@@ -43,9 +43,9 @@ GROUPS: dict[str, list[str]] = {
                "exit_process", "region_scene_exit", "results_bad_pages_text", "issue_grouping", "font_mode_default",
                "fonts*", "font_pack", "import_first_sheet", "big_icon_lines", "term_changes", "trash_restore",
                "paragraph_breaks", "applog_more", "log_insights", "icon_names", "icon_review", "api_cost", "recut",
-               "reset_pause", "test_runs", "glossary", "upscale", "region_text_only", "llm_local", "fill_icon_names_rows"],
+               "reset_pause", "test_runs", "glossary", "upscale", "region_text_only", "llm_local", "llm_gemini", "fill_icon_names_rows"],
     "log": ["applog*", "eventlog", "log_insights", "ui_log", "ui_usage_script", "qt_worker", "cancel_claude", "cli"],
-    "cli": ["cli", "llm_local", "eventlog", "formats"],
+    "cli": ["cli", "llm_local", "llm_gemini", "eventlog", "formats"],
     "tools": ["hook_*", "regress", "release_notes", "release_checks", "ui_usage_script", "local_read_script", "log_insights", "eventlog",
               "run_tests_script", "font_pack"],
 }

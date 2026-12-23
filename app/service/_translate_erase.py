@@ -13,6 +13,7 @@ from app import workspace
 from app.extract import KEEP_PARAGRAPHS
 from app.excel_io import cards_from_translation, review_xlsx_for  # noqa: F401 (font_plan도 쓰므로 엔진에 있다)
 from app.project import load_project
+from app.settings import TEXT_ONLY_ENGINES
 from app.service import _base
 from app.service import _erase_compose
 from app.service import _extract
@@ -87,7 +88,8 @@ def translate_project(project_dir: Path | str, *, model: str = "sonnet", engine:
         try:
             client, model_id, label = _settings.text_client(engine, model_id)
         except Exception as e:  # noqa: BLE001
-            return TranslateResult("blocked", reason=str(e) if engine == "local" else f"{engine} 엔진을 쓸 수 없습니다: {e}")
+            return TranslateResult("blocked", reason=str(e) if engine in TEXT_ONLY_ENGINES
+                                   else f"{engine} 엔진을 쓸 수 없습니다: {e}")
     costs.attach(client, info.dir)
     if not (partial and info.status == "translated"):
         workspace.set_status(info, "translating")

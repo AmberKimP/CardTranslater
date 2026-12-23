@@ -1,0 +1,332 @@
+"""Gemini 번역 엔진 (app.llm_gemini): 테스트 안에서 띄운 가짜 Gemini REST 서버로 확인한다 (실제 구글 호출 없음)."""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from app import costs, llm_gemini, service, settings
+from app.extract import Paused
+from app.extract_cc import CardError, NotAvailable
+from app.llm import complete_json
+from app.llm_gemini import GeminiClient, seconds_to_pacific_midnight, usage_cost
+from app.translate import load_cache
+from tests.test_translate import _project
+
+SCHEMA = {"type": "object", "properties": {"a": {"type": "string"}}, "required": ["a"], "additionalProperties": False}
+USAGE = {"promptTokenCount": 1000, "candidatesTokenCount": 100, "thoughtsTokenCount": 100}
+
+
+def _ok(text, usage=USAGE, finish="STOP"):
+    return 200, {"candidates": [{"finishReason": finish, "content": {"parts": [{"text": text}]}}],
+                 "usageMetadata": usage}
+
+
+def _err(code, status, message="m", details=()):
+    return code, {"error": {"code": code, "status": status, "message": message, "details": list(details)}}
+
+
+class FakeGemini:
+    """answer(path, body) -> (HTTP 번호, dict). 받은 요청은 calls에 (경로, 머리, 본문)으로 모은다."""
+
+    def __init__(self, answer):
+        self.calls, outer = [], self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def _send(self, code, data):
+                raw = json.dumps(data).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                outer.calls.append((self.path, {k.lower(): v for k, v in self.headers.items()}, None))
+                self._send(*answer(self.path, None))
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.calls.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
+                self._send(*answer(self.path, body))
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}/v1beta"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    @property
+    def bodies(self):
+        return [b for _p, _h, b in self.calls if b is not None]
+
+
+@pytest.fixture
+def serve(monkeypatch):
+    made, waits = [], []
+    monkeypatch.setattr(GeminiClient, "_wait", lambda self, s: waits.append(s))  # 실제로 쉬지 않는다
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr("app.settings.env_files", lambda: [])  # 개발 PC의 .env 키를 보지 않게
+
+    def make(answer):
+        made.append(FakeGemini(answer))
+        monkeypatch.setattr(llm_gemini, "BASE_URL", made[-1].url)
+        return made[-1]
+    make.waits = waits
+    yield make
+    for s in made:
+        s.httpd.shutdown()
+        s.httpd.server_close()
+
+
+def _client(srv):
+    return GeminiClient("test-key-123", base_url=srv.url)
+
+
+# ---------------------------------------------------------------- 요청 하나
+def test_json_schema_request_cost_and_key_header(serve):
+    srv = serve(lambda p, b: _ok('{"a": "가"}'))
+    data, spent = _client(srv).ask_json("원문", SCHEMA, "gemini-3.8-flash", "지시")
+    assert data == {"a": "가"}
+    assert spent == pytest.approx((1000 * 1.50 + 200 * 7.50) / 1e6)  # 생각 토큰도 출력 단가
+    [(path, headers, body)] = srv.calls
+    assert path == "/v1beta/models/gemini-3.8-flash:generateContent"
+    assert headers["x-goog-api-key"] == "test-key-123" and "key=" not in path  # 키는 주소에 넣지 않는다
+    assert body["generationConfig"] == {"responseMimeType": "application/json", "responseJsonSchema": SCHEMA}
+    assert body["systemInstruction"]["parts"][0]["text"] == "지시"
+    assert body["contents"][0]["parts"][0]["text"] == "원문"
+
+
+def test_schema_field_rejected_falls_back_to_prompt(serve):
+    srv = serve(lambda p, b: _err(400, "INVALID_ARGUMENT", "Unknown name responseJsonSchema")
+                if "responseJsonSchema" in b["generationConfig"] else _ok('```json\n{"a": "x"}\n```'))
+    c = _client(srv)
+    assert c.ask_json("p", SCHEMA, "gemini-3.8-flash", "s")[0] == {"a": "x"}
+    assert c.ask_json("p", SCHEMA, "gemini-3.8-flash", "s")[0] == {"a": "x"}
+    assert len(srv.bodies) == 3  # 두 번째 요청은 처음부터 지시문 방식
+    assert "JSON schema" in srv.bodies[-1]["systemInstruction"]["parts"][0]["text"]
+
+
+@pytest.mark.parametrize("answer, exc, text", [
+    (_err(400, "INVALID_ARGUMENT", "API key not valid.",
+          [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]), NotAvailable, "키"),
+    (_err(403, "PERMISSION_DENIED"), NotAvailable, "키"),
+    (_err(402, "RESOURCE_EXHAUSTED"), NotAvailable, "잔액"),
+    (_err(404, "NOT_FOUND"), NotAvailable, "모델"),
+    (_err(400, "FAILED_PRECONDITION", "not available in your country"), NotAvailable, "country"),
+    (_ok('{"a": 1}'), CardError, "모양"),
+    (_ok("not json"), CardError, "JSON"),
+    (_ok('{"a": "x"', finish="MAX_TOKENS"), CardError, "잘렸"),
+    (_ok("", finish="SAFETY"), CardError, "SAFETY"),
+    ((200, {"promptFeedback": {"blockReason": "PROHIBITED_CONTENT"}}), CardError, "막았"),
+])
+def test_errors_are_mapped(serve, answer, exc, text):
+    srv = serve(lambda p, b: answer)
+    with pytest.raises(exc, match=text):
+        _client(srv).ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
+
+
+def test_broken_answer_still_reports_spent(serve):
+    srv = serve(lambda p, b: _ok("not json"))
+    with pytest.raises(CardError) as e:
+        _client(srv).ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
+    assert e.value.spent_usd > 0
+
+
+def test_minute_quota_waits_given_delay_then_same_key(serve):
+    n = {"i": 0}
+
+    def answer(p, b):
+        n["i"] += 1
+        if n["i"] == 1:
+            return _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [
+                {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                 "violations": [{"quotaMetric": "generate_content_free_tier_requests",
+                                 "quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]},
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "17s"}])
+        return _ok('{"a": "b"}')
+    srv = serve(answer)
+    assert _client(srv).ask_json("p", SCHEMA, "gemini-3.8-flash", "s")[0] == {"a": "b"}
+    assert serve.waits == [17.0]
+    assert {h["x-goog-api-key"] for _p, h, _b in srv.calls} == {"test-key-123"}  # 키를 바꾸지 않는다
+
+
+def test_daily_quota_pauses_until_pacific_midnight(serve):
+    srv = serve(lambda p, b: _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+         "violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]},
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "40s"}]))
+    with pytest.raises(Paused, match="하루 한도") as e:
+        _client(srv).ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
+    assert len(srv.calls) == 1 and serve.waits == []  # 다시 보내지 않는다
+    assert e.value.retry_after_s > 60
+
+
+def test_long_minute_delay_pauses_instead_of_waiting(serve):
+    srv = serve(lambda p, b: _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "300s"}]))
+    with pytest.raises(Paused, match="분당") as e:
+        _client(srv).ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
+    assert len(srv.calls) == 1 and e.value.retry_after_s == 300
+
+
+def test_overload_retries_then_pauses(serve):
+    srv = serve(lambda p, b: _err(503, "UNAVAILABLE", "The model is overloaded"))
+    with pytest.raises(Paused, match="바쁩니다"):
+        _client(srv).ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
+    assert len(srv.calls) == 1 + llm_gemini.RETRIES and serve.waits == list(llm_gemini.BUSY_WAITS)
+
+
+def test_other_bad_request_is_card_error_and_keeps_schema(serve):
+    srv = serve(lambda p, b: _err(400, "INVALID_ARGUMENT", "Request contains an invalid argument."))
+    c = _client(srv)
+    with pytest.raises(CardError, match="400"):
+        c.ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
+    assert len(srv.calls) == 1 and c._schema_ok  # 스키마 탓이 아니면 지시문 방식으로 바꾸지 않는다
+
+
+def test_timeout_pauses_without_resending(serve):
+    import time as _time
+
+    srv = serve(lambda p, b: (_time.sleep(1.5), _ok('{"a": "x"}'))[1])
+    with pytest.raises(Paused, match="초 안에"):
+        GeminiClient("k", timeout_s=0.3, base_url=srv.url).ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
+    assert len(srv.calls) == 1 and serve.waits == []
+
+
+def test_google_key_is_masked_in_human_log():
+    from app import applog
+
+    assert applog.mask("key AIzaSyD-abcdefghijklmnopqrstuvw end") == "key AIzaSyD…(가림) end"
+
+
+def test_network_failure_is_paused(serve):
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        dead = f"http://127.0.0.1:{s.getsockname()[1]}/v1beta"
+    with pytest.raises(Paused, match="연결"):
+        GeminiClient("k", base_url=dead).ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
+
+
+def test_models_list_keeps_generate_models(serve):
+    srv = serve(lambda p, b: (200, {"models": [
+        {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent", "countTokens"]},
+        {"name": "models/text-embedding-9", "supportedGenerationMethods": ["embedContent"]},
+        {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]}]}))
+    assert _client(srv).models() == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+
+
+def test_no_key_is_not_available():
+    with pytest.raises(NotAvailable, match="키"):
+        GeminiClient("  ")
+
+
+def test_prices_and_pacific_midnight():
+    assert usage_cost({"promptTokenCount": 1_000_000}, "gemini-3.5-flash-lite-001") == pytest.approx(0.30)
+    assert usage_cost({"candidatesTokenCount": 1_000_000}, "gemini-99-mystery") == pytest.approx(12.0)  # 모르면 비싸게
+    assert usage_cost(None, "gemini-3.8-flash") == 0
+    # 2026-12-23 07:00 UTC = 태평양 12-22 23:00 (PST) -> 자정까지 1시간 (+1분 여유)
+    assert seconds_to_pacific_midnight(datetime(2026, 12, 23, 7, 0, tzinfo=timezone.utc)) == pytest.approx(3660, abs=1)
+
+
+# ---------------------------------------------------------------- 앱 흐름
+def _use_gemini(model="gemini-3.8-flash"):
+    s = settings.load()
+    s.translate_engine, s.gemini_model = "gemini", model
+    settings.save(s)
+    service.save_gemini_key("saved-gemini-key")
+
+
+def test_complete_json_routes_and_refuses_images(serve, tmp_path):
+    srv = serve(lambda p, b: _ok('{"a": "z"}'))
+    data, api, eq = complete_json(_client(srv), "gemini-3.8-flash", "s", "p", SCHEMA, tmp_path)
+    assert data == {"a": "z"} and api > 0 and eq == 0
+    with pytest.raises(CardError, match="그림"):
+        complete_json(_client(srv), "gemini-3.8-flash", "s", "p", SCHEMA, tmp_path, images=[tmp_path / "x.png"])
+
+
+def test_translate_project_with_gemini_records_cost(tmp_path, serve):
+    def answer(p, b):
+        cells = [json.loads(x) for x in b["contents"][0]["parts"][0]["text"].splitlines() if x.startswith('{"id"')]
+        return _ok(json.dumps({"items": [{"id": c["id"], "ko": "[불꽃]의 판정"} for c in cells]}, ensure_ascii=False))
+    info, _ = _project(tmp_path, ["[炎]の判定"])
+    srv = serve(answer)
+    _use_gemini()
+    st = service.translate_engine_status()
+    assert st["ok"] and st["engine"] == "gemini" and "gemini-3.8-flash" in st["label"]
+    r = service.translate_project(info.dir, engine="gemini")
+    e = load_cache(info.dir)["[炎]の判定"]
+    assert r.state == "done" and r.translated == 1 and r.spent_usd > 0
+    assert e["ko"] == "[불꽃]의 판정" and e["by"] == "gemini:gemini-3.8-flash"
+    assert srv.calls[0][1]["x-goog-api-key"] == "saved-gemini-key"
+    assert costs.read(info.dir)["spent_usd"] == pytest.approx(r.spent_usd)
+    assert service.uses_api()
+
+
+def test_budget_stops_before_sending(tmp_path, serve):
+    info, _ = _project(tmp_path, ["[炎]の判定"])
+    srv = serve(lambda p, b: _ok('{"items": []}'))
+    _use_gemini()
+    costs.set_budget(info.dir, 0.01)
+    costs.add(costs.attach(type("C", (), {})(), info.dir), 0.02)
+    r = service.translate_project(info.dir, engine="gemini")
+    assert r.state == "paused" and srv.calls == []
+
+
+def test_missing_key_is_blocked(tmp_path, serve):
+    info, _ = _project(tmp_path, ["[炎]の判定"])
+    s = settings.load()
+    s.translate_engine = "gemini"
+    settings.save(s)
+    st = service.translate_engine_status()
+    assert not st["ok"] and "키" in st["message"]
+    r = service.translate_project(info.dir, engine="gemini")
+    assert r.state == "blocked" and "키" in r.reason
+
+
+def test_key_is_stored_encrypted_apart_from_anthropic_key(serve):
+    from app import credentials
+
+    service.save_gemini_key("  my-gemini-key-abcdef  ")
+    assert credentials.load_api_key("gemini") == "my-gemini-key-abcdef"
+    assert credentials.load_api_key() is None  # Anthropic 키와 따로
+    if sys.platform == "win32":  # DPAPI로 암호화해 파일에 키가 그대로 보이지 않는다
+        assert b"my-gemini-key" not in credentials.key_path("gemini").read_bytes()
+    st = service.gemini_key_status()
+    assert st == {"present": True, "where": "저장한 키", "masked": "my-gemi…cdef"}
+    service.delete_gemini_key()
+    assert not service.gemini_key_status()["present"]
+
+
+def test_env_key_wins(serve, monkeypatch):
+    service.save_gemini_key("saved")
+    monkeypatch.setenv("GEMINI_API_KEY", "from-env")
+    from app.service._settings import gemini_key_source
+
+    assert gemini_key_source() == ("from-env", "환경 변수")
+
+
+def test_settings_keep_gemini_model_and_engine():
+    service.save_translate_engine("gemini", "", "", "gemini-3.5-flash-lite")
+    s = settings.load()
+    assert s.translate_engine == "gemini" and s.gemini_model == "gemini-3.5-flash-lite"
+    service.save_translate_engine("", "", "")  # gemini_model을 주지 않으면 그대로
+    assert settings.load().gemini_model == "gemini-3.5-flash-lite"
+    service.save_translate_engine("gemini", "", "", "  ")  # 비우면 기본 모델
+    assert settings.load().gemini_model == llm_gemini.DEFAULT_MODEL
+
+
+def test_cli_accepts_gemini(monkeypatch, tmp_path):
+    from app import cli
+    from app.translate import TranslateResult
+
+    seen = {}
+    monkeypatch.setattr(service, "translate_project", lambda p, **k: seen.update(k) or TranslateResult("done"))
+    assert cli.main(["translate", "--project", str(tmp_path), "--engine", "gemini"]) == 0 and seen["engine"] == "gemini"

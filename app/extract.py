@@ -744,7 +744,8 @@ def classify_error(e: Exception) -> Paused | None:
 # 동시에 보내는 요청 수: 카드마다 Claude 응답을 기다리는 시간이 대부분이라 여러 장을 함께 보낸다.
 # Claude Code(요금제)는 사용 한도·CLI 시작 비용 때문에 적게. 환경 변수 CARDTRANSLATER_EXTRACT_WORKERS로 바꾼다
 # 로컬 서버는 GPU 하나로 돌므로 한 번에 하나만
-EXTRACT_WORKERS = {"api": 4, "claude-code": 2, "local": 1}
+# Gemini는 한도를 프로젝트 단위로 세고 무료 등급의 분당 요청 수가 낮아 둘만
+EXTRACT_WORKERS = {"api": 4, "claude-code": 2, "local": 1, "gemini": 2}
 
 
 def extract_workers(engine: str) -> int:

@@ -52,6 +52,11 @@ def text_client(engine: str, model: str):
     from app.extract import make_client
     from app.extract_cc import ClaudeCodeClient, NotAvailable
 
+    if engine == "gemini":
+        from app.llm_gemini import DEFAULT_MODEL, GeminiClient
+
+        name = get_settings().gemini_model.strip() or DEFAULT_MODEL
+        return GeminiClient(gemini_key_source()[0] or ""), name, f"gemini:{name}"
     if engine != "local":
         return (ClaudeCodeClient() if engine == "claude-code" else make_client()), model, model
     from app.llm_local import LocalClient
@@ -70,18 +75,27 @@ def translate_engine_status() -> dict:
         ok = bool(s.local_model.strip())
         return {"engine": eng, "ok": ok, "message": "" if ok else LOCAL_NO_MODEL,
                 "label": f"로컬 서버 · {s.local_model.strip() or '모델 이름 없음'} ({s.local_base_url})"}
+    if eng == "gemini":
+        from app.llm_gemini import DEFAULT_MODEL
+
+        ok = bool(gemini_key_source()[0])
+        return {"engine": eng, "ok": ok, "message": "" if ok else GEMINI_NO_KEY,
+                "label": f"Gemini API 키 · {s.gemini_model.strip() or DEFAULT_MODEL}"}
     st = engine_status()
     return {"engine": eng, "ok": bool(st[eng]), "message": st["message"],
             "label": "Claude 구독 (Claude Code)" if eng == "claude-code" else "Claude API 키"}
 
 
-def save_translate_engine(engine: str, base_url: str, model: str) -> Path:
-    """번역 엔진 설정 ("" = 추출과 같음 | "local"). 주소가 http(s)가 아니면 ValueError."""
+def save_translate_engine(engine: str, base_url: str, model: str, gemini_model: str | None = None) -> Path:
+    """번역 엔진 설정 ("" = 추출과 같음 | "local" | "gemini"). 주소가 http(s)가 아니면 ValueError.
+    gemini_model: None이면 그대로 둔다."""
     from app import settings
     from app.llm_local import check_base_url
 
     s = settings.load()
     s.translate_engine, s.local_model = engine, model.strip()
+    if gemini_model is not None:
+        s.gemini_model = gemini_model.strip() or settings.Settings.gemini_model
     try:
         s.local_base_url = check_base_url(base_url or settings.Settings.local_base_url)
     except ValueError:
@@ -95,6 +109,58 @@ def local_models(base_url: str) -> list[str]:
     from app.llm_local import LocalClient
 
     return LocalClient(base_url).models()
+
+
+GEMINI_NO_KEY = "Gemini API 키가 없습니다 — 설정의 ‘번역 엔진’에서 키를 넣으세요"
+
+
+def gemini_key_source() -> tuple[str | None, str]:
+    """(Gemini API 키, 어디서 찾았나). 순서: 환경 변수 GEMINI_API_KEY -> 화면에서 저장한 키(암호화) -> .env.
+    키 값은 화면·로그에 내보내지 않는다 (gemini_key_status는 가린 값만)."""
+    import os
+
+    from app.credentials import load_api_key
+    from app.settings import env_files
+
+    if os.environ.get("GEMINI_API_KEY"):
+        return os.environ["GEMINI_API_KEY"], "환경 변수"
+    k = load_api_key("gemini")
+    if k:
+        return k, "저장한 키"
+    for env in env_files():
+        if env.exists():
+            for line in env.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("GEMINI_API_KEY="):
+                    return line.split("=", 1)[1].strip().strip('"'), ".env"
+    return None, ""
+
+
+def gemini_key_status() -> dict:
+    """{"present": bool, "where": 찾은 곳, "masked": 앞뒤 몇 글자만}. 키 값 자체는 돌려주지 않는다."""
+    from app.credentials import masked
+
+    k, where = gemini_key_source()
+    return {"present": bool(k), "where": where, "masked": masked(k)}
+
+
+def save_gemini_key(key: str) -> Path:
+    """Gemini API 키를 이 PC의 이 사용자만 풀 수 있게 암호화해 저장한다. 비었으면 ValueError."""
+    from app.credentials import save_api_key
+
+    return save_api_key(key, "gemini")
+
+
+def delete_gemini_key() -> None:
+    from app.credentials import delete_api_key
+
+    delete_api_key("gemini")
+
+
+def gemini_models(key: str = "") -> list[str]:
+    """연결 시험: 이 키로 쓸 수 있는 Gemini 모델 이름들 (key가 비면 저장한 키). 안 되면 예외 (메시지가 이유)."""
+    from app.llm_gemini import GeminiClient
+
+    return GeminiClient(key.strip() or gemini_key_source()[0] or "").models()
 
 
 DONE_SOUND_MIN_S = 5.0 # 이만큼 넘게 걸린 작업이 끝나면 소리를 낸다
@@ -205,6 +271,10 @@ __all__ = [
     "translate_engine_status",
     "save_translate_engine",
     "local_models",
+    "gemini_key_status",
+    "save_gemini_key",
+    "delete_gemini_key",
+    "gemini_models",
     "DONE_SOUND_MIN_S",
     "save_done_sound",
     "AUTO_OPEN_KEYS",

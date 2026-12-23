@@ -541,8 +541,9 @@ def main(argv: list[str] | None = None, *, log_events: bool = False) -> int:
     fx = sub.add_parser("finish-extraction", help="‘추출 완료’: 모은 원문으로 용어집 후보 -> 용어집_검증.xlsx")
     fx.add_argument("--project", required=True)
     fx.add_argument("--yes", action="store_true", help="남은 카드·결론 못 낸 칸이 있어도 계속")
-    fx.add_argument("--engine", default="claude-code", choices=["claude-code", "api", "local"],
-                    help="local: 설정의 로컬 서버로 용어 후보를 뽑음 (아이콘 이름 제안은 설정의 로그인 방식)")
+    fx.add_argument("--engine", default="claude-code", choices=["claude-code", "api", "local", "gemini"],
+                    help="local: 설정의 로컬 서버로, gemini: 설정의 Gemini 키·모델로 용어 후보를 뽑음 "
+                         "(아이콘 이름 제안은 설정의 로그인 방식)")
     fx.set_defaults(func=cmd_finish_extraction)
     sp = sub.add_parser("set-pages", help="파일에서 뺄 쪽 지정 (그룹 형식과 다른 쪽, 예: 규칙 카드)")
     sp.add_argument("--project", required=True)
@@ -564,8 +565,9 @@ def main(argv: list[str] | None = None, *, log_events: bool = False) -> int:
     tr = sub.add_parser("translate", help="5단계: 확정 용어집 기준으로 프로젝트 전체 원문 초벌 번역")
     tr.add_argument("--project", required=True)
     tr.add_argument("--model", default="sonnet", choices=["sonnet", "opus"])
-    tr.add_argument("--engine", default="claude-code", choices=["claude-code", "api", "local"],
-                    help="local: 설정의 로컬 서버와 모델로 번역 (--model은 쓰지 않음)")
+    tr.add_argument("--engine", default="claude-code", choices=["claude-code", "api", "local", "gemini"],
+                    help="local: 설정의 로컬 서버와 모델로, gemini: 설정의 Gemini 키(GEMINI_API_KEY)·모델로 번역 "
+                         "(--model은 쓰지 않음)")
     tr.set_defaults(func=cmd_translate)
     fi = sub.add_parser("find-icons", help="이름 없는 아이콘 [[?]] 찾기 -> 아이콘_검증.xlsx")
     fi.add_argument("--project", required=True)

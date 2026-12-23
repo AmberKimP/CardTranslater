@@ -39,7 +39,7 @@ MAX_BYTES = 2_000_000  # 긴 줄(Claude 지시문 등)로 줄 수보다 먼저 �
 EXPORT_DAYS = 2  # 묶어서 저장할 때 넣는 기간 (지금부터 거꾸로 48시간)
 KEEP_ARCHIVES = 20  # 옮긴 로그는 새것부터 이만큼만 남긴다
 _STAMP_RE = re.compile(rb"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})", re.M)
-_KEY_RE = re.compile(r"sk-ant-[A-Za-z0-9_\-]{4,}")
+_KEY_RE = re.compile(r"sk-ant-[A-Za-z0-9_\-]{4,}|AIza[0-9A-Za-z_\-]{20,}")  # Anthropic·Google(Gemini) 키
 _state: dict = {}
 
 log = logging.getLogger("cardtranslater")

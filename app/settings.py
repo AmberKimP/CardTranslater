@@ -18,7 +18,9 @@ from app.jsonio import write_json
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXTRACT_ENGINES = ("claude-code", "api")  # 그림을 보는 요청(글자 추출·아이콘 이름·다시 읽기)을 할 수 있는 엔진
-ENGINES = (*EXTRACT_ENGINES, "local")  # local: 내 PC의 OpenAI 호환 서버 (글자 요청만: ③ 용어 후보·④ 번역)
+TEXT_ONLY_ENGINES = ("local", "gemini")  # 글자 요청만 (③ 용어 후보·④ 번역). 설정의 모델 하나로 번역한다
+# local: 내 PC의 OpenAI 호환 서버, gemini: Google Gemini API 키 (사용한 만큼 요금)
+ENGINES = (*EXTRACT_ENGINES, *TEXT_ONLY_ENGINES)
 
 
 @dataclass
@@ -29,6 +31,7 @@ class Settings:
     local_base_url: str = "http://localhost:11434/v1"  # 로컬 서버 주소 (Ollama 기본값)
     local_model: str = ""
     local_timeout_s: int = 300  # 한 요청을 기다리는 시간
+    gemini_model: str = "gemini-3.8-flash"  # Gemini 엔진으로 번역할 모델 (app.llm_gemini.DEFAULT_MODEL)
     last_project: str = ""
     done_sound_on: bool = True  # 5초 넘게 걸린 작업이 끝나면 소리
     done_sound: str = ""  # 소리 파일 (mp3·wav). 비우면 Windows 기본 알림 소리

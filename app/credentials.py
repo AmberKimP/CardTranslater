@@ -15,10 +15,13 @@ from pathlib import Path
 ENTROPY = b"CardTranslater API key v1"
 
 
-def key_path() -> Path:
+KEY_FILES = {"anthropic": "api_key.bin", "gemini": "gemini_key.bin"}  # gemini: Google Gemini API 키 (번역 엔진)
+
+
+def key_path(which: str = "anthropic") -> Path:
     from app.settings import settings_path
 
-    return settings_path().parent / "api_key.bin"
+    return settings_path().parent / KEY_FILES[which]
 
 
 # ---------------------------------------------------------------- Windows DPAPI
@@ -52,11 +55,11 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
 
 
 # ---------------------------------------------------------------- 저장·읽기
-def save_api_key(key: str) -> Path:
+def save_api_key(key: str, which: str = "anthropic") -> Path:
     key = key.strip()
     if not key:
         raise ValueError("API 키가 비어 있습니다")
-    p = key_path()
+    p = key_path(which)
     p.parent.mkdir(parents=True, exist_ok=True)
     data = key.encode("utf-8")
     if sys.platform == "win32":
@@ -67,8 +70,8 @@ def save_api_key(key: str) -> Path:
     return p
 
 
-def load_api_key() -> str | None:
-    p = key_path()
+def load_api_key(which: str = "anthropic") -> str | None:
+    p = key_path(which)
     if not p.exists():
         return None
     raw = p.read_bytes()
@@ -79,8 +82,8 @@ def load_api_key() -> str | None:
     return data.decode("utf-8").strip() or None
 
 
-def delete_api_key() -> None:
-    p = key_path()
+def delete_api_key(which: str = "anthropic") -> None:
+    p = key_path(which)
     if p.exists():
         p.unlink()
 

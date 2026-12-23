@@ -90,6 +90,12 @@ ollama pull qwen3.5:9b        # 한 번만. Ollama를 켜 둔다 (기본 주소 
 .venv/Scripts/python -m app.cli translate --project "projects/시험" --engine local
 ```
 
+### Gemini로 번역하기 (Google API 키)
+
+앱의 설정 > 번역 엔진에서 ‘Gemini’ → 키 넣기 → ‘연결 시험’ → 모델 고르기 → 저장. 명령줄은 키를 환경 변수
+`GEMINI_API_KEY`(또는 `.env`)로 주고 `finish-extraction`·`translate`에 `--engine gemini`. 추출은 Claude가 한다.
+무료 등급은 구글이 보낸 글을 제품 개선에 쓰므로 공개하면 안 되는 카드는 결제한 프로젝트의 키로 한다 (`docs/Gemini-엔진-조사.md`).
+
 ## Status
 
 1단계(PDF 핵심 실험) 완료, 인쇄 확인 통과(2026-11-04): ClearScan PDF 30쪽 전체(BATTLE 1~15, DUNGEON 16~30)의 지우기·한글 합성 완료. 회전된 배경 이미지(8·21쪽), 라벨 3개(9쪽), 회색 라벨, 글꼴에 없는 글자(♥·…) 대체 글꼴 처리 포함.

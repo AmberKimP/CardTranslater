@@ -1,0 +1,107 @@
+# Gemini 엔진 조사 (2026-12-23)
+
+Claude 말고 Gemini로도 AI 요청을 보낼 수 있게 하려면 무엇이 필요한지 조사한 기록이다.
+
+**진행 (1.64.0, 이슈 #29):** A 방식으로 ③ 용어 후보·④ 번역을 구현했다 (`app/llm_gemini.py`, 3장 1~4·6·7).
+카드 읽기(3장 5), 일괄 처리, 다른 모델로 넘기기(4장 표 셋째 줄), 시작 전 예상 사용료는 아직 하지 않았다.
+
+**공식 문서로 확인한 것 (2026-12-23, ai.google.dev → aistudio.google.com/docs):**
+- 한도는 키가 아니라 **프로젝트** 단위다 (“Rate limits are applied per project, not per API key”). RPM·TPM·RPD로 세고,
+  RPD는 태평양 시간 자정에 다시 채워진다. 같은 프로젝트에서 키를 새로 만들어도 풀리지 않는다.
+- 무료 등급(결제 계정이 없는 프로젝트)은 사람 검토자가 입력·출력을 읽을 수 있고 구글 제품 개선에 쓴다.
+  유료 등급은 개선에 쓰지 않는다 (악용 감시용으로 잠깐 기록).
+- 오류: 400 INVALID_ARGUMENT(키가 틀리면 reason API_KEY_INVALID), 402 선불 잔액 없음(다시 보내지 말 것), 403 권한,
+  429 한도, 500·503·504 서버. 다시 보내도 되는 것은 429와 5xx뿐이다.
+- 모델 이름(안정): gemini-3.8-flash, gemini-3.6-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite. Pro는 미리 보기
+  (gemini-3.1-pro-preview)만 있다. 단가는 `app/llm_gemini.py`의 `PRICE_PER_MTOK`.
+- 공식 문서는 이제 Interactions API를 기본으로 권하고 generateContent를 ‘예전 방식(계속 지원)’이라 부른다. 구현은
+  generateContent + `responseJsonSchema`이고, 거절되면 지시문에 스키마를 넣어 다시 묻는다.
+- 확인하지 못한 것: 429 답에 RetryInfo(retryDelay)·QuotaFailure(quotaId)가 오는지 (구현은 있으면 쓰고, 없으면 30초 쉬고
+  다시), 다른 프로젝트 키로 한도를 피하는 것을 막는 약관 조항 (기본 API 약관은 읽지 않았다), 지출 한도(spend cap)에
+  닿았을 때의 429 모양 (지금은 분당 한도처럼 다룬다).
+- 구현하며 정한 것: 생각 수준(thinkingConfig)은 보내지 않는다 (모델마다 받는 값이 달라 400이 날 수 있다. 생각 토큰은
+  출력 단가로 센다). 시간 초과는 다시 보내지 않고 멈춘다. 모르는 모델은 가장 비싼 단가로 센다. 저장한 키를 지우는 단추는 없다.
+
+## 1. 지금 AI를 부르는 방식
+
+| 엔진 | 파일 | 그림을 보나 | 쓰는 단계 |
+|---|---|---|---|
+| `claude-code` (구독, `claude -p` 실행) | `app/extract_cc.py` | 예 | 전부 |
+| `api` (Anthropic API 키) | `app/extract.py`, `app/llm.py` | 예 | 전부 |
+| `local` (내 PC의 OpenAI 호환 서버) | `app/llm_local.py` | 아니요 | ③ 용어 후보, ④ 번역 |
+
+- 글자만 오가는 요청(용어 후보, 번역)은 모두 `app/llm.py`의 `complete_json()`을 지난다. 이 함수가 `client.engine` 값을 보고
+  엔진을 고르므로, 엔진을 하나 더 넣기 쉽다.
+- 카드 글자 읽기(그림 요청)는 Anthropic 요청 모양(`app/extract.py`의 `build_params`)과 일괄 처리(`messages.batches`)에 묶여 있어
+  손이 더 간다.
+- 엔진 목록: `app/settings.py`의 `EXTRACT_ENGINES`(그림을 볼 수 있는 엔진)와 `ENGINES`.
+- 클라이언트 만들기: `app/service/_settings.py`의 `text_client()`, 그리고 `_extract.py`·`_cells_icons.py`·`_fonts.py`에서
+  `ClaudeCodeClient() if engine == "claude-code" else make_client()`를 직접 부르는 곳들.
+
+## 2. 고를 방식
+
+**A. Gemini API 키 방식 (추천)** — 지금 `api` 엔진과 같은 자리
+
+- 표준 라이브러리 `urllib`로 REST를 직접 부르면 새 라이브러리가 필요 없다 (`llm_local.py`와 같은 방식).
+- 공식 `google-genai` SDK(Apache-2.0)를 쓴다면 CLAUDE.md 규칙대로 `packaging/license_check.py`의 `APPROVED`,
+  `THIRD_PARTY_NOTICES.md`, `packaging/build.py`의 `RUNTIME_ROOTS`에 적는다.
+- 그림 입력과 JSON 스키마 출력을 지원하므로 카드 읽기까지 할 수 있다.
+- 사용한 만큼 요금이 나온다. Gemini 단가표와 모델 이름을 새로 넣어야 한다.
+
+**B. Gemini CLI 방식** — 지금 `claude-code` 엔진과 같은 자리 (구글 계정 로그인)
+
+- Claude Code처럼 Node로 설치하는 과정이 필요하다.
+- `--json-schema` 같은 옵션이 없을 가능성이 커서, 지시문에 스키마를 넣고 `schema_error()`로 답을 검사해야 한다.
+- 한도 메시지, 로그인 오류, 비용 기록 모양이 모두 달라 손이 가장 많이 간다.
+
+**추천 순서:** A로, ③ 용어 후보와 ④ 번역부터. 카드 읽기는 그다음.
+
+## 3. 바꿀 곳 (A 기준)
+
+1. 새 파일 `app/llm_gemini.py`: `GeminiClient`, `engine = "gemini"`. 오류는 지금처럼 나눈다.
+   - 키 문제 → `NotAvailable`
+   - 한도·과부하(429·503)·네트워크 → `Paused` (4장)
+   - 깨진 답·스키마 불일치 → `CardError`
+   - 토큰 수는 `eventlog`에 남긴다 (원문·키는 넣지 않는다).
+2. `app/llm.py`: `complete_json()`에 gemini 분기와 비용 계산.
+3. 설정: `app/settings.py`의 `ENGINES`, `app/service/_settings.py`의 `text_client()`·`engine_status()`, 키 저장
+   (지금 Anthropic 키를 다루는 방식과 같게).
+4. 화면: `app/qt/dialogs.py`의 번역 엔진 목록에 Gemini, 키 입력, 모델 고르기.
+5. 카드 읽기까지 하려면: `build_params`, 다시 읽기, 아이콘 이름 제안을 Gemini 요청 모양으로 바꾸는 부분과
+   `EXTRACT_ENGINES`. 일괄 처리는 처음에는 뺀다.
+6. CLI: `app/cli.py`의 `--engine` 선택지.
+7. 테스트: 실제 호출 없이 가짜 응답으로. 새 테스트 파일은 `scripts/run_tests.py`의 `GROUPS`, 새 모듈은 `RULES`에 넣는다.
+
+## 4. 한도(429)·과부하(503) 처리
+
+### 키 여러 개를 저절로 돌리는 방식은 넣지 않는다
+
+- Gemini 한도는 키가 아니라 구글 클라우드 **프로젝트** 단위로 세는 것으로 안다 (확인 필요). 같은 프로젝트의 키를 바꿔도 같은 한도를 쓴다.
+- 다른 프로젝트·계정의 키로 돌리면 한도는 늘지만, 한도를 피해 가는 일이라 Google API 약관에 어긋나고 계정이 막힐 위험이 있다.
+- 503은 구글 서버가 바쁘다는 뜻이라 키와 상관이 없다. 다른 키로 보내도 같이 503이 날 가능성이 크다.
+
+### 대신 이렇게 한다
+
+| 상황 | 할 일 |
+|---|---|
+| 429 분당 한도 (요청 수, 토큰 수) | 응답에 적힌 기다릴 시간(retryDelay)만큼 쉬었다가 같은 키로 다시. 동시에 보내는 수도 줄인다. |
+| 429 하루 한도 | 한도가 다시 채워질 때까지 `Paused`로 멈춘다. 다시 실행하면 이어서 한다. |
+| 한 모델만 한도·과부하 | 다른 모델(예: Pro → Flash)로 넘긴다. 모델마다 한도가 따로라 약관 문제가 없다. 어느 모델이 읽었는지 결과에 남긴다. |
+| 503 과부하 | 같은 키로 몇 초~수십 초씩 늘려 가며 몇 번 다시. 그래도 안 되면 다른 모델, 그다음 `Paused`. |
+
+- 지금 앱의 틀을 그대로 쓴다: Claude 한도에서 `Paused`로 멈추고 다시 풀리는 시각(`_reset_seconds`)을 알려 주는 흐름,
+  대체 모델(`SERVER_FALLBACK_MODELS`).
+- 근본 해결은 결제를 켜는 것이다. 무료 등급은 한도가 아주 낮고, 결제를 연결하면 같은 키로 한도가 크게 오른다.
+
+### 키를 여러 개 넣어도 되는 경우
+
+정당한 이유로 키가 여러 개일 때(예: 개인 결제 계정과 회사 결제 계정). 키에 이름을 붙여 저장하고 쓸 키를 고르게 한다.
+앞의 키가 예산·결제 문제로 막히면 다음 키로 이어 갈지 사용자에게 묻는다. 한도를 피하려고 저절로 돌리지만 않으면 된다.
+
+## 5. 미리 알아 둘 것
+
+- 지시문(`SYSTEM_PROMPT` 등)은 Claude에 맞춰 다듬어져 있다. Gemini로 바꾸면 읽기·번역 품질이 달라질 수 있으니 몇 장을 두 엔진으로
+  견주어 본다. 바꾼 뒤에는 `scripts/events.py edits`로 사람이 고친 비율을 본다.
+- 무료 등급으로 보낸 내용은 구글이 서비스 개선에 쓸 수 있는 것으로 안다 (확인 필요). 카드 원문이 들어가므로 쓰기 전에 Gemini API 약관을 확인한다.
+- 한도 단위·약관 내용은 구현 전에 공식 문서로 다시 확인한다 (이 문서는 기억에 기댄 부분이 있다).
+- 구현할 때는 새 기능이므로 다음 minor 마일스톤과 이슈를 만든다.

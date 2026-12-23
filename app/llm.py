@@ -2,7 +2,8 @@
 
     data, api_usd, equiv_usd = complete_json(client, model_id, system, prompt, schema, work_dir)
 
-- client가 ClaudeCodeClient면 `claude -p`(요금제), LocalClient(app.llm_local)면 내 PC 서버, 아니면 Anthropic API client.
+- client가 ClaudeCodeClient면 `claude -p`(요금제), LocalClient(app.llm_local)면 내 PC 서버,
+  GeminiClient(app.llm_gemini)면 Google Gemini API 키, 아니면 Anthropic API client.
 - 한도·과부하·네트워크 -> app.extract.Paused (다시 부르면 이어 간다)
 - 이 요청만의 문제 -> app.extract_cc.CardError (답이 잘림·깨짐이면 쓴 비용이 spent_usd·equiv_usd에 있다)
 - 로그인·키 문제 -> app.extract_cc.NotAvailable
@@ -38,6 +39,11 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
         if images:
             raise CardError("로컬 엔진은 그림을 보는 요청을 받지 않습니다")
         return client.ask_json(prompt, schema, model, system), 0.0, 0.0
+    if getattr(client, "engine", "api") == "gemini":  # Gemini API 키: 비용은 client가 프로젝트에 적는다
+        if images:
+            raise CardError("Gemini 엔진은 아직 그림을 보는 요청을 받지 않습니다")
+        data, spent = client.ask_json(prompt, schema, model, system)
+        return data, spent, 0.0
     if getattr(client, "engine", "api") == "claude-code":
         reply = client.ask_json(prompt, schema, model, system, work_dir, images=images)
         if not isinstance(reply.regions_json, dict):

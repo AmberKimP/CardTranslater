@@ -1282,7 +1282,8 @@ class SettingsDialog(QDialog):
         self.tr_engine = QComboBox()
         self.tr_engine.addItem("추출과 같음 (Claude)", "")
         self.tr_engine.addItem("로컬 (내 PC의 서버)", "local")
-        self.tr_engine.setCurrentIndex(1 if s.translate_engine == "local" else 0)
+        self.tr_engine.addItem("Gemini (Google API 키, 사용한 만큼 요금)", "gemini")
+        self.tr_engine.setCurrentIndex(max(0, self.tr_engine.findData(s.translate_engine or "")))
         self.local_url = QLineEdit(s.local_base_url)
         self.local_url.setPlaceholderText("http://localhost:11434/v1")
         self.local_model = QComboBox()
@@ -1293,8 +1294,28 @@ class SettingsDialog(QDialog):
         self.b_local.setAutoDefault(False)
         self.b_local.clicked.connect(self._test_local)
         self.local_note = grey_note("")
-        for w in (self.tr_engine, self.local_url, self.local_model, self.b_local):
+        # Gemini: 키는 암호화해 저장하고 칸에는 다시 보이지 않는다 (저장한 키는 앞뒤 몇 글자만 안내)
+        gk = service.gemini_key_status()
+        self.gemini_key = QLineEdit()
+        self.gemini_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.gemini_key.setPlaceholderText(f"저장됨 ({gk['where']}: {gk['masked']}) — 바꿀 때만 넣으세요" if gk["present"]
+                                           else "Google AI Studio에서 만든 API 키")
+        self.gemini_model = QComboBox()
+        self.gemini_model.setEditable(True)
+        self.gemini_model.setEditText(s.gemini_model)
+        self.gemini_model.lineEdit().setPlaceholderText("예: gemini-3.8-flash (‘연결 시험’을 누르면 고를 수 있습니다)")
+        self.b_gemini = QPushButton("연결 시험")
+        self.b_gemini.setAutoDefault(False)
+        self.b_gemini.clicked.connect(self._test_gemini)
+        for w in (self.tr_engine, self.local_url, self.local_model, self.b_local, self.gemini_key, self.gemini_model,
+                  self.b_gemini):
             w.setProperty("ui_code_last", True)  # ui_codes.LAST
+        grow, gmrow = QHBoxLayout(), QHBoxLayout()
+        grow.addWidget(QLabel("Gemini 키"))
+        grow.addWidget(self.gemini_key, 1)
+        grow.addWidget(self.b_gemini)
+        gmrow.addWidget(QLabel("Gemini 모델"))
+        gmrow.addWidget(self.gemini_model, 1)
         erow, urow, morow = QHBoxLayout(), QHBoxLayout(), QHBoxLayout()
         erow.addWidget(QLabel("번역 엔진"))
         erow.addWidget(self.tr_engine, 1)
@@ -1324,10 +1345,14 @@ class SettingsDialog(QDialog):
                           grey_note("게임·프로젝트가 저장되는 폴더입니다. 바꾸면 새 폴더의 프로젝트 목록이 보입니다 "
                                     "(예전 폴더의 자료는 옮기지 않습니다).")))
         bl.addWidget(card(section_title("Claude 연결"), info))
-        bl.addWidget(card(section_title("번역 엔진"), erow, urow, morow, self.local_note,
+        bl.addWidget(card(section_title("번역 엔진"), erow, urow, morow, self.local_note, grow, gmrow,
                           grey_note("로컬을 고르면 ③ 용어 후보와 ④ 번역을 Ollama·llama.cpp·LM Studio 같은 내 PC의 서버로 "
                                     "보냅니다. 글자 추출과 아이콘 이름은 그대로 Claude가 합니다. 서버 주소에 다른 컴퓨터를 "
-                                    "적으면 카드의 글이 그 컴퓨터로 갑니다. 이미 번역한 칸은 다시 번역하지 않습니다.")))
+                                    "적으면 카드의 글이 그 컴퓨터로 갑니다. 이미 번역한 칸은 다시 번역하지 않습니다."),
+                          grey_note("Gemini를 고르면 ③ 용어 후보와 ④ 번역을 구글로 보냅니다. 결제를 연결하지 않은 무료 "
+                                    "등급에서는 구글이 보낸 글로 제품을 개선하고 검토자가 읽을 수 있으니, 공개하면 안 되는 "
+                                    "카드는 결제한 프로젝트의 키로 하세요. 한도는 키가 아니라 구글 프로젝트마다 셉니다: 분당 "
+                                    "한도는 잠깐 쉬고 이어 하고, 하루 한도면 멈춘 뒤 다음 날(태평양 시간 자정 뒤) 이어 합니다.")))
         bl.addWidget(card(section_title("작업이 끝나면"), self.sound_on, srow))
         bl.addWidget(card(section_title("작업이 끝나면 다음 창 열기"), *self.auto_checks.values(),
                           grey_note("끄면 그 단계는 끝난 뒤 알림 한 줄만 남기고, 다음 창은 직접 엽니다. "
@@ -1354,6 +1379,28 @@ class SettingsDialog(QDialog):
         on = self.tr_engine.currentData() == "local"
         for w in (self.local_url, self.local_model, self.b_local):
             w.setEnabled(on)
+        for w in (self.gemini_key, self.gemini_model, self.b_gemini):
+            w.setEnabled(self.tr_engine.currentData() == "gemini")
+
+    def _test_gemini(self):
+        """‘연결 시험’: 키로 쓸 수 있는 Gemini 모델 목록을 불러 고르게 한다 (모델을 돌리지 않아 요금이 없다)."""
+        from app.qt import worker
+
+        self.local_note.setText("")
+        job = worker.Job(service.gemini_models, self.gemini_key.text(), with_progress=False, secret_args=True)
+        worker.run_with_dialog(self, "Gemini에 연결하는 중", job, self._gemini_models, self._gemini_failed,
+                               cancellable=False)
+
+    def _gemini_models(self, names: list):
+        now = self.gemini_model.currentText().strip()
+        self.gemini_model.clear()
+        self.gemini_model.addItems(names)
+        self.gemini_model.setEditText(now or (names[0] if names else ""))  # 고른 모델을 바꾸지 않는다 (없으면 알리기만)
+        self.local_note.setText(f"Gemini 연결됨 · 모델 {len(names)}개" + ("" if now in names or not now else
+                                f" · ‘{now}’는 목록에 없습니다"))
+
+    def _gemini_failed(self, msg: str):
+        show_problem(self, "Gemini에 연결하지 못했습니다", str(msg), "API 키와 인터넷 연결을 확인하세요.")
 
     def _test_local(self):
         """‘연결 시험’: 서버의 모델 목록을 불러 모델 이름 칸에서 고르게 한다 (모델을 돌리지는 않는다)."""
@@ -1402,9 +1449,19 @@ class SettingsDialog(QDialog):
         except OSError as e:
             show_problem(self, "데이터 폴더를 쓸 수 없습니다", str(e), "다른 폴더를 고르거나, 쓸 수 있는 폴더인지 확인하세요.")
             return
+        if self.gemini_key.text().strip():
+            try:
+                service.save_gemini_key(self.gemini_key.text())
+            except (OSError, ValueError) as e:
+                show_problem(self, "Gemini API 키를 저장하지 못했습니다", str(e), "다시 넣어 보세요.")
+                return
+        if self.tr_engine.currentData() == "gemini" and not service.gemini_key_status()["present"]:
+            show_problem(self, "Gemini API 키가 없습니다", "Gemini로 번역하려면 API 키가 필요합니다.",
+                         "Google AI Studio에서 키를 만들어 ‘Gemini 키’ 칸에 넣으세요.")
+            return
         try:
             service.save_translate_engine(self.tr_engine.currentData(), self.local_url.text(),
-                                          self.local_model.currentText())
+                                          self.local_model.currentText(), self.gemini_model.currentText())
         except ValueError as e:
             show_problem(self, "로컬 서버 주소가 맞지 않습니다", str(e), "예: http://localhost:11434/v1")
             return
