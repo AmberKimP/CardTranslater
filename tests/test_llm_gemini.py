@@ -1169,3 +1169,24 @@ def test_fallback_cost_is_not_recorded_even_after_pro_is_free_again(tmp_path, se
     r = service.translate_project(info.dir, engine="gemini", model="opus", client=c)
     assert r.state == "done" and r.spent_usd > 0
     assert not cache_path(info.dir).with_name(SPEND_FILE).exists()
+
+
+def test_retried_errors_are_counted_in_the_event_log_and_reset_per_request(serve, monkeypatch, caplog):
+    """다시 보내서 성공해도 어떤 오류였는지 남는다 (1.70.0에서 20분 걸린 요청의 까닭을 로그로 알 수 없었다)."""
+    n, added = {"i": 0}, []
+
+    def answer(p, b):
+        n["i"] += 1
+        return {1: _err(503, "UNAVAILABLE", "secret text"), 2: _err(500, "INTERNAL", "x"), 3: BUSY,
+                5: BUSY}.get(n["i"]) or _ok('{"a": "x"}')
+    srv = serve(answer)
+    monkeypatch.setattr(llm_gemini.eventlog, "add", lambda **f: added.append(f.get("http_errors")))
+    c = _client(srv)
+    with caplog.at_level("INFO", logger="cardtranslater.gemini"):
+        c.ask_json("p", SCHEMA, FLASH, "s")
+        assert [e for e in added if e][-1] == {"503": 2, "500": 1}
+        c.ask_json("p", SCHEMA, FLASH, "s")
+    assert [e for e in added if e][-1] == {"503": 1}
+    lines = [r.getMessage() for r in caplog.records if r.name == "cardtranslater.gemini"]
+    assert len(lines) == 4 and "503" in lines[0] and FLASH in lines[0]
+    assert not any("secret" in x or "test-key" in x for x in lines)

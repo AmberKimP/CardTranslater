@@ -362,6 +362,42 @@ def test_reread_failure_unlocks_window(qapp, tmp_path, monkeypatch):
     assert v.body.isEnabled() and v.edit.toPlainText() == "AB[[?]]CD"
 
 
+@pytest.mark.parametrize("double", [False, True])
+def test_reread_can_be_cancelled_and_unlocks_window(qapp, tmp_path, monkeypatch, double):
+    """진짜 진행 창의 취소 버튼을 누른다: 서버가 답하지 않아도 창이 풀리고 원문은 그대로다."""
+    import time
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QProgressDialog, QPushButton
+
+    info, fd, files, v = _viewer(qapp, tmp_path)
+    monkeypatch.setattr(service, "engine_status", lambda: {"claude-code": True, "api": True, "message": ""})
+    monkeypatch.setattr(service, "get_settings", lambda: SimpleNamespace(engine="claude-code"))
+
+    def never_answers(*_a, cancel=None, **_k):
+        end = time.monotonic() + 20
+        while time.monotonic() < end:
+            cancel.check()
+            time.sleep(0.01)
+        raise AssertionError("취소가 전해지지 않음")
+    monkeypatch.setattr(service, "reread_region", never_answers)
+    from app.qt.card_viewer import _nk
+
+    v._fresh_reread.add(_nk(v.key))
+    v._reread(double)
+    assert v._rereading and not v.body.isEnabled()
+    [button] = [b for d in v.findChildren(QProgressDialog) for b in d.findChildren(QPushButton)]
+    button.click()
+    end = time.monotonic() + 10
+    while v._rereading and time.monotonic() < end:
+        qapp.processEvents()
+        time.sleep(0.01)
+    assert not v._rereading and v.body.isEnabled()
+    assert "취소했습니다" in v.flash_label.text()
+    assert _nk(v.key) in v._fresh_reread  # 앞의 정밀 읽기는 그대로 유효: 확정할 때 돈을 들여 또 읽지 않는다
+    assert v.edit.toPlainText() == "AB[[?]]CD" and _source(fd, 1) == "AB[[?]]CD"
+
+
 def test_paragraph_mode_region_edits_keep_marks(qapp, tmp_path, monkeypatch):
     """문단 나눔 영역: 편집 칸은 [====] 줄을 보이고, 고쳐 확정하면 나눔을 함께 넘긴다."""
     info, fd, files, v = _viewer(qapp, tmp_path, pages=1)

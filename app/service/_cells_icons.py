@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import re
@@ -384,14 +385,17 @@ def reread_cells(cells: list[dict], *, model: str | None = None, engine: str | N
 
 
 def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = "opus",
-                  engine: str | None = None, client=None, double: bool = False) -> RereadResult:
+                  engine: str | None = None, client=None, double: bool = False,
+                  progress: _base.ProgressFn | None = None, cancel: _base.CancelToken | None = None) -> RereadResult:
     """원문 확인 화면에서 고른 칸 하나만 다시 읽는다. 결과는 그 칸의 rereads에 덧붙이고, 원문(source)·
     readings(두 번 읽기 결과)·확인 필요는 바꾸지 않는다 — 칸 상태는 사람이 보고 저장할 때 바뀐다.
     double=True: ② 원문 확인에서 아이콘 자리가 바뀐 칸 — 정밀 읽기(원문 추출 꼼꼼히 모드의 다시 확인 모델) 하나로만 읽어
     그 결과를 원문으로 쓴다 (_adopt_precise, 사용자 요청: 보통 읽기와 견주지 않는다). model은 쓰지 않는다.
     시험 모드·뺀 쪽이어도 읽는다(사람이 고른 칸).
-    한도·로그인 문제는 state="paused"·"blocked"로 돌려준다 (예외 아님)."""
+    한도·로그인 문제는 state="paused"·"blocked"로 돌려준다 (예외 아님). cancel: 답을 기다리는 동안에도 보고, 취소하면
+    칸을 바꾸지 않고 Cancelled (막 온 답도 버린다. 안 주면 부른 쪽의 cancelling을 따른다). progress는 쓰지 않는다 (칸 하나라 단계가 없다)."""
     from app.extract import resolve_model
+    from app.progress import call_or_leave
 
     log = logging.getLogger("cardtranslater.extract")
     fd = Path(file_dir)
@@ -413,7 +417,12 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
     entries: list[dict] = []
     spent = equiv = 0.0
     for model_id in model_ids:
-        got = _read_cell(client, proj, page, reg, model_id, fd / "extract")
+        read = functools.partial(_read_cell, client, proj, page, reg, model_id, fd / "extract")
+        if cancel is None:
+            got = read()
+        else:
+            with _base.cancelling(cancel):
+                got = call_or_leave(read, cancel)
         if isinstance(got, RereadResult):  # 멈춤·실패: 먼저 읽은 결과는 ‘이 칸 다시 읽기’ 결과로 남긴다 (쓴 돈을 버리지 않게)
             if entries:
                 _update_cell(fd, page, region, lambda cell: cell.setdefault("rereads", []).extend(entries))

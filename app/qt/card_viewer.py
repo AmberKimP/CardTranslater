@@ -1348,18 +1348,17 @@ class CardViewer(CardFillMixin, QDialog):
                        "‘파일 > 로그인 방식’에서 로그인하거나 다른 방식을 고른 뒤 다시 하세요.")
             return
         key = reg["key"]
-        self._fresh_reread.discard(_nk(key))  # 성공한 두 번 읽기 뒤에만 다시 넣는다 (_reread_done)
         if double:
             job = worker.Job(service.reread_region, reg["file_dir"], reg["page"], reg["region"], double=True,
-                             engine=eng, with_progress=False)
+                             engine=eng)
             title = f"아이콘을 모두 정했습니다 — {reg['page']}쪽 {reg['region']} 정밀 읽기로 다시 읽는 중"
         else:
             job = worker.Job(service.reread_region, reg["file_dir"], reg["page"], reg["region"],
-                             model=self.reread_model.currentData(), engine=eng, with_progress=False)
+                             model=self.reread_model.currentData(), engine=eng)
             title = f"{reg['page']}쪽 {reg['region']} 다시 읽는 중"
         self._lock(True)
         worker.run_with_dialog(self, title, job, lambda r: self._reread_done(r, key, double), self._reread_failed,
-                               cancellable=False, on_cancelled=lambda: self._lock(False))
+                               on_cancelled=self._reread_cancelled)
 
     def _lock(self, on: bool) -> None:
         self._rereading = on
@@ -1367,6 +1366,10 @@ class CardViewer(CardFillMixin, QDialog):
             self.body.setEnabled(not on)
         except RuntimeError:  # 창이 이미 지워짐
             pass
+
+    def _reread_cancelled(self) -> None:
+        self._lock(False)
+        self._flash("다시 읽기를 취소했습니다. 원문은 그대로입니다")
 
     def _reread_failed(self, msg: str) -> None:
         self._lock(False)
@@ -1379,6 +1382,7 @@ class CardViewer(CardFillMixin, QDialog):
                 show_problem(self, f"다시 읽지 못했습니다 ({state_label(r.state)})", r.reason or "",
                              retry_after=r.retry_after)
                 return
+            self._fresh_reread.discard(_nk(key))  # 취소·실패하면 앞의 정밀 읽기가 그대로 유효하다 (확정할 때 또 읽지 않게)
             if double:  # 확정할 때 또 읽지 않게 (원문 칸 글을 사람이 확인한 원문으로 저장한다: _confirm)
                 self._fresh_reread.add(_nk(key))
                 self._icons_touched.discard(_nk(key))

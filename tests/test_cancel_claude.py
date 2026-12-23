@@ -125,3 +125,39 @@ def test_reread_cells_passes_cancel_to_the_request(monkeypatch, tmp_path):
         seen.append(active_cancel()), service.RereadResult("done"))[1])
     service.reread_cells([{"file_dir": tmp_path, "page": 1, "region": "r"}], cancel=tok)
     assert seen == [tok] and active_cancel() is None
+
+
+@pytest.mark.parametrize("how", ["sees_cancel", "never_answers", "answer_just_arrived"])
+def test_reread_region_cancel_leaves_the_cell(monkeypatch, tmp_path, how):
+    """카드 보기의 ‘이 칸 다시 읽기’를 취소하면 곧 끝나고 칸은 그대로다: 요청이 취소를 보든, 취소를 못 보고 붙잡고 있든
+    (Claude API의 첫 조각), 취소한 순간 답이 왔든."""
+    from app import extract, progress
+    from app.progress import active_cancel
+    from tests.test_service import make_project
+
+    monkeypatch.setattr(progress, "CANCEL_GRACE_S", 0.2)
+    fd, tok, release = make_project(tmp_path, pages=1), CancelToken(), threading.Event()
+    (fd / "extract").mkdir(exist_ok=True)
+    (fd / "extract" / "page-001.json").write_text(
+        '{"page": 1, "regions": {"이름": {"source": "처음", "uncertain": false}}}', encoding="utf-8")
+    region = service.load_project(fd).template.regions_for(1)[0].name
+    seen = []
+
+    def read(*_a, **_k):
+        seen.append(active_cancel())
+        tok.cancel()
+        if how == "sees_cancel":
+            active_cancel().check()
+        if how == "never_answers":
+            release.wait(30)
+        return {region: {"source": "새로"}}, 0.0, 0.0
+    monkeypatch.setattr(extract, "_read_regions_once", read)
+    before = {p: p.read_bytes() for p in fd.rglob("*.json")}
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(Cancelled):
+            service.reread_region(fd, 1, region, client=object(), double=True, cancel=tok)
+        assert time.monotonic() - t0 < 10 and seen == [tok] and active_cancel() is None
+    finally:
+        release.set()
+    assert {p: p.read_bytes() for p in fd.rglob("*.json")} == before

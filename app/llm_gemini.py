@@ -42,6 +42,7 @@ import base64
 import hashlib
 import http.client
 import json
+import logging
 import re
 import threading
 import time
@@ -58,6 +59,8 @@ from app.extract import Paused
 from app.extract_cc import CardError, NotAvailable
 from app.llm_local import _FENCE, schema_error
 from app.progress import active_cancel
+
+log = logging.getLogger("cardtranslater.gemini")
 
 ENGINE = "gemini"
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -364,6 +367,7 @@ class GeminiClient:
              fallback: bool = True) -> tuple[dict, float, dict, str]:
         """(답, 쓴 비용 USD, 토큰 수, 실제로 쓴 모델). 모든 생성 요청이 여기를 지난다 (이벤트 로그의 ai 동작 하나)."""
         costs.check(self)  # 프로젝트 예산에 닿았으면 Paused
+        self._last.errors = {}
         asked = model
         # 이 요청이 model로 보내 본 키(번호)와 그 까닭. 한 키는 한 번씩, 마지막에 곧 풀리는 키 하나만 한 번 더(last):
         # 보낼 때마다 tried가 늘거나 last가 켜지거나 모델이 바뀌므로 끝없이 돌지 않는다
@@ -640,6 +644,17 @@ class GeminiClient:
                 cancel.check()
             self._sleep(min(1.0, left))
 
+    def _note_error(self, path: str, kind: str) -> None:
+        """생성 요청이 한 번 실패할 때마다: 오류 번호별 횟수를 이벤트 로그(http_errors)에, 한 줄을 동작 로그에 남긴다.
+        다시 보내서 끝내 성공해도 왜 오래 걸렸는지 남는다. 서버가 보낸 글과 키는 넣지 않는다."""
+        if not path.endswith(":generateContent"):
+            return
+        errors = getattr(self._last, "errors", None) or {}
+        self._last.errors = errors = {**errors, kind: errors.get(kind, 0) + 1}
+        eventlog.add(http_errors=errors)
+        log.info("Gemini 요청 실패: %s (%s, 이 요청에서 %d번째)", kind,
+                 path.removeprefix("/models/").removesuffix(":generateContent"), sum(errors.values()))
+
     def _late_cost(self, raw: bytes, model: str) -> None:
         """취소하고 버린 요청에 뒤늦게 온 답: 내용은 쓰지 않고 비용만 프로젝트에 적는다."""
         try:
@@ -701,12 +716,16 @@ class GeminiClient:
         try:
             raw = self._open(req, timeout, late)
         except urllib.error.HTTPError as e:
+            self._note_error(path, str(e.code))
             raise _http_error(e, body is not None, self._keys) from None
         except TimeoutError:
+            self._note_error(path, "timeout")
             raise slow from None
         except (OSError, http.client.HTTPException) as e:  # URLError 포함
             if isinstance(getattr(e, "reason", None), TimeoutError):
+                self._note_error(path, "timeout")
                 raise slow from None
+            self._note_error(path, "network")
             raise _Retry(Paused("Gemini 서버에 연결할 수 없습니다 (인터넷 연결을 확인하세요)", 120)) from None
         try:
             d = json.loads(raw)
