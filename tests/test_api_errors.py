@@ -356,6 +356,10 @@ def test_batch_errored_invalid_request_is_read_from_inner_error():
     ("Gemini 선불 잔액이 없거나 지출 한도에 닿았습니다 (429): x", "Gemini 선불 잔액"),
     ("이 Gemini 키(프로젝트)에는 이 모델의 한도가 없습니다", "이 모델을 쓸 수 없습니다"),
     ("Gemini가 300초 안에 답하지 않았습니다. 잠시 뒤 다시 하세요", "Gemini가 너무 오래"),
+    ("Traceback\napp.extract_cc.NotAvailable: Gemini를 쓸 수 없습니다: User location is not supported", "지역"),
+    ("Gemini 오류 (400): API key x", "Gemini가 요청을"),
+    ("로컬 서버가 300초 안에 답하지 않았습니다: http://localhost. 더 작은 모델을 쓰거나", "로컬 서버가"),
+    ("NotAvailable: 로컬 서버에 연결할 수 없습니다: http://localhost", "로컬 서버에 연결"),
 ])
 def test_gemini_errors_are_not_explained_as_claude(text, why):
     """Gemini 하루 한도가 ‘Claude 사용 한도’ 창으로 보였다 (2026-12-23)."""

@@ -3347,12 +3347,14 @@ def test_gemini_keys_dialog_lists_masked_keys(qapp, monkeypatch):
     from app.qt.dialogs import GeminiKeysDialog
 
     monkeypatch.setattr(service, "gemini_key_list",
-                        lambda: {"keys": ["aaaa…1111", "bbbb…2222"], "where": "저장한 키", "editable": True})
+                        lambda: {"keys": ["aaaa…1111", "bbbb…2222"], "where": "저장한 키", "editable": True,
+                                 "removable": True})
     d = GeminiKeysDialog()
     assert d.list.count() == 2 and "aaaa…1111" in d.list.item(0).text()
     d._checked([{"key": "aaaa…1111", "ok": True, "note": "쓸 수 있음"}, {"key": "bbbb…2222", "ok": False, "note": "403"}])
     assert "✔" in d.list.item(0).text() and "✘" in d.list.item(1).text()
-    monkeypatch.setattr(service, "gemini_key_list", lambda: {"keys": ["x"], "where": "환경 변수", "editable": False})
+    monkeypatch.setattr(service, "gemini_key_list", lambda: {"keys": ["x"], "where": "환경 변수", "editable": False,
+                                                             "removable": False})
     d._refresh()
     assert not d.b_add.isEnabled() and not d.b_remove.isEnabled() and d.b_check.isEnabled()
 
@@ -3377,4 +3379,4 @@ def test_progress_dialog_shows_wait_time_when_no_news(qapp, monkeypatch):
             if isinstance(d, QProgressDialog) and d.isVisible():
                 texts.add(d.labelText())
         time.sleep(0.05)
-    assert done and any("초째 답을 기다리는 중 · 취소할 수 있습니다" in t for t in texts)
+    assert done and any("초째 기다리는 중 · 취소할 수 있습니다" in t for t in texts)

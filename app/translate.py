@@ -467,8 +467,13 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
 
     def work(batch):
         """묶음 하나 번역 (작업 스레드: 모델 요청과 검사만, 캐시는 건드리지 않는다).
-        돌려줌: (칸별 결과, API 비용, 요금제 환산, 다시 묻다가 난 예외 또는 None)."""
+        돌려줌: (칸별 결과, API 비용, 요금제 환산, 다시 묻다가 난 예외 또는 None, 다른 모델이 대신 답했나)."""
+        def other_model() -> bool:  # Gemini: 이 스레드의 방금 답이 막힌 모델 대신 다른 모델에서 왔나
+            used = getattr(client, "last_model", None) if getattr(client, "engine", "api") == "gemini" else None
+            return used is not None and used != client.model_for(model)
+
         data, api, eq = ask(batch)
+        fell = other_model()
         got = {it["id"]: it["ko"] for it in data.get("items", [])}
         entries, retry = {}, []
         for i, (text, region, _k) in enumerate(batch):
@@ -485,8 +490,9 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             try:
                 data2, api2, eq2 = ask(retry, extra=f"Previous attempt broke these required terms/icons: {notes}")
             except Exception as e:  # noqa: BLE001 - 첫 번역은 저장하고 나서 멈춘다
-                return entries, api + getattr(e, "spent_usd", 0.0), eq + getattr(e, "equiv_usd", 0.0), e
-            api, eq = api + api2, eq + eq2
+                return (entries, api + getattr(e, "spent_usd", 0.0), eq + getattr(e, "equiv_usd", 0.0), e,
+                        fell or other_model())
+            api, eq, fell = api + api2, eq + eq2, fell or other_model()
             for it in data2.get("items", []):
                 # 답의 id가 숫자가 아니거나 범위 밖이면 그 답만 버린다 (예외로 멈추면 첫 번역까지 저장되지 않는다)
                 rid = str(it.get("id", "")) if isinstance(it, dict) else ""
@@ -497,7 +503,7 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
                 again = _judge_new(text, it["ko"], glossary, icons)
                 if len(_must_retry(again["status"])) <= len(_must_retry(entries[text]["status"])):
                     entries[text].update(again, retried=True)
-        return entries, api, eq, None
+        return entries, api, eq, None, fell
 
     size = BATCH_CELLS_LOCAL if getattr(client, "engine", "api") == "local" else BATCH_CELLS
     batches = [todo[i:i + size] for i in range(0, len(todo), size)]
@@ -518,12 +524,11 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             return
         if exc is not None:
             raise exc
-        entries, api, eq, late = out
+        entries, api, eq, late, fell_back = out
         res.spent_usd += api
         # API 키 엔진만 남긴다 (estimate_usd가 예상액을 맞추는 데 쓴다). 그 엔진의 모델 이름으로 적어 섞이지 않는다.
-        # Gemini가 막힌 모델 대신 다른 모델로 답했을 수 있는 동안은 적지 않는다 (싼 모델 비용이 Pro 예상을 낮추지 않게)
+        # Gemini가 막힌 모델 대신 다른 모델로 답했으면 적지 않는다 (싼 모델 비용이 Pro 예상을 낮추지 않게)
         eng = getattr(client, "engine", "api")
-        fell_back = eng == "gemini" and hasattr(client, "is_resting") and client.is_resting(client.model_for(model))
         if api > 0 and eng in ("api", "gemini") and not fell_back:
             _add_spend(project_dir, spend_model(eng, model), batch, api)
         res.equiv_usd += eq

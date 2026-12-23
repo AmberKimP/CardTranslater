@@ -249,8 +249,8 @@ def run_with_dialog(parent: QWidget | None, title: str, job: Job,
         s = since.elapsed() // 1000
         if s >= WAIT_NOTE_AFTER_S:
             more = " · 취소할 수 있습니다" if cancellable else ""
-            dlg.setLabelText(f"{label['text']}\n({s // 60}분 {s % 60:02d}초째 답을 기다리는 중{more})"
-                             if s >= 60 else f"{label['text']}\n({s}초째 답을 기다리는 중{more})")
+            dlg.setLabelText(f"{label['text']}\n({s // 60}분 {s % 60:02d}초째 기다리는 중{more})"
+                             if s >= 60 else f"{label['text']}\n({s}초째 기다리는 중{more})")
 
     tick.timeout.connect(show_wait)
     tick.start(1000)

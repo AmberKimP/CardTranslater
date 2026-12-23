@@ -162,7 +162,8 @@ def gemini_model_choices() -> list[str]:
     """설정 창의 Gemini 모델 목록 (단가를 아는 모델). ‘연결 시험’을 누르면 그 키로 쓸 수 있는 목록으로 바뀐다."""
     from app.llm_gemini import PRICE_PER_MTOK
 
-    return list(PRICE_PER_MTOK)
+    # gemini-helium은 쓸 수 있는 모델인지 확인하지 못했다: 연결 시험 목록에 나올 때만 고르게 한다
+    return [m for m in PRICE_PER_MTOK if m != "gemini-helium"]
 
 
 def local_models(base_url: str) -> list[str]:
@@ -243,15 +244,18 @@ def set_gemini_key(key: str, *, validate: bool = True) -> tuple[bool, str]:
 
 
 def gemini_key_list() -> dict:
-    """키 관리 창: {"keys": [가린 키, …], "where": 찾은 곳, "editable": 저장한 키를 쓰는가}.
-    환경 변수·.env의 키가 먼저 쓰이면 저장한 키를 고쳐도 소용없으므로 editable=False로 알린다."""
+    """키 관리 창: {"keys": [가린 키, …], "where": 찾은 곳, "editable": 더할 수 있나, "removable": 뺄 수 있나}.
+    환경 변수의 키는 저장한 키보다 먼저 쓰여 고쳐도 소용없으므로 둘 다 False. .env의 키는 저장한 키가 없을 때만 쓰여
+    더할 수는 있다 (그러면 저장한 키가 대신 쓰인다). 파일 안의 키라 여기서 빼지는 못한다."""
     from app.credentials import load_api_key, masked
     from app.llm_gemini import split_keys
 
     k, where = gemini_key_source()
     if where in ("환경 변수", ".env"):
-        return {"keys": [masked(x) for x in split_keys(k)], "where": where, "editable": False}
-    return {"keys": [masked(x) for x in split_keys(load_api_key("gemini"))], "where": "저장한 키", "editable": True}
+        return {"keys": [masked(x) for x in split_keys(k)], "where": where, "editable": where == ".env",
+                "removable": False}
+    return {"keys": [masked(x) for x in split_keys(load_api_key("gemini"))], "where": "저장한 키", "editable": True,
+            "removable": True}
 
 
 def add_gemini_key(key: str) -> tuple[bool, str]:

@@ -44,11 +44,11 @@ def install_korean(app=None) -> bool:
     return False
 
 
-# 화면 색 약속: 주 버튼 파랑, 끝난 단계 연두(#D9EAD3), 확인할 것 노랑(#FFE066)·주황(#F4B183)
 # Gemini 키 칸의 풍선 도움말 (로그인 창·설정 창)
 GEMINI_KEYS_TIP = ("키를 쉼표나 줄바꿈으로 여러 개 넣으면, 한 키가 한도·과부하로 막히거나 쓸 수 없게 되면 다음 키로 넘깁니다.\n"
                    "한도는 키가 아니라 구글 클라우드 프로젝트 단위라, 같은 프로젝트의 키는 함께 막혀 효과가 없습니다.\n"
                    "주의: 한도를 피하려고 무료 프로젝트를 여러 개 돌려 쓰면 구글 약관 위반으로 계정이 정지될 수 있습니다.")
+# 화면 색 약속: 주 버튼 파랑, 끝난 단계 연두(#D9EAD3), 확인할 것 노랑(#FFE066)·주황(#F4B183)
 PRIMARY_QSS = ("QPushButton { background: #0071E3; color: white; font-weight: bold; border: 1px solid #0071E3;"
                " border-radius: 8px; padding: 6px 18px; min-height: 22px; }"
                "QPushButton:hover { background: #0062C4; border-color: #0062C4; }"
@@ -223,6 +223,13 @@ _CAUSES = [
       "being used by another process", "액세스가 거부"),
      "파일이 다른 프로그램(엑셀·PDF 보기 등)에서 열려 있어 쓸 수 없습니다.",
      "이 프로젝트의 엑셀·PDF 파일을 닫고 다시 하세요."),
+    # 로컬 서버 (app.llm_local의 글): 아래 Gemini·Claude 항목보다 먼저 (‘초 안에 답하지’·NotAvailable이 겹친다)
+    (("로컬 서버가 요청을 받지 않습니다", "로컬 서버에 연결할 수 없습니다"),
+     "내 PC의 로컬 서버에 연결하지 못했습니다.",
+     "서버(Ollama 등)가 켜져 있는지, 설정의 ‘번역 엔진’에서 주소와 모델 이름이 맞는지 확인하세요."),
+    (("로컬 서버가",),
+     "내 PC의 로컬 서버가 답하지 못했거나 너무 오래 걸렸습니다.",
+     "잠시 뒤 다시 하고, 계속되면 더 작은 모델을 쓰거나 설정 파일의 local_timeout_s를 늘리세요."),
     # Gemini (app.llm_gemini의 글): 아래 Claude 항목보다 먼저. ‘한도’·‘API 키’ 낱말이 겹쳐 Claude 탓으로 보였다
     (("Gemini 하루 한도",),
      "Gemini 하루 한도를 다 썼습니다.",
@@ -249,6 +256,12 @@ _CAUSES = [
     (("초 안에 답하지 않았습니다",),
      "Gemini가 너무 오래 답하지 않았습니다.",
      "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
+    (("Gemini를 쓸 수 없습니다",),
+     "지금 지역이나 이 프로젝트의 결제 상태로는 Gemini를 쓸 수 없습니다.",
+     "Google AI Studio에서 결제를 연결했는지, 지금 지역에서 쓸 수 있는지 확인하세요."),
+    (("Gemini 오류", "Gemini가 요청을 거절", "Gemini가 일괄 요청을 거절"),
+     "Gemini가 요청을 처리하지 못했습니다.",
+     "다시 해 보고, 계속되면 설정 > AI 모델에서 다른 Gemini 모델을 골라 보세요."),
     (("쓸 수 없는 모델",),  # 아래 ‘API 키’보다 먼저: 키는 맞는데 모델이 안 되는 것이라 로그인을 다시 해도 같다
      "이 API 키로는 이 작업에 쓰는 Claude 모델을 쓸 수 없습니다.",
      "Anthropic 콘솔에서 그 모델을 쓸 수 있는지 확인하거나, 프로그램을 새 버전으로 바꾼 뒤 다시 하세요."),
@@ -1289,11 +1302,14 @@ class GeminiKeysDialog(QDialog):
             self.list.addItem(f"{i + 1}. {k}{mark}")
         n = len(info["keys"])
         self.where.setText(f"{info['where']}: 키 {n}개 (위에서부터 차례로 씁니다)" if n else "등록된 Gemini 키가 없습니다")
-        editable = info["editable"]
+        editable, removable = info["editable"], info["removable"]
         if not editable:
             self.where.setText(self.where.text() + f" — {info['where']}의 키가 먼저 쓰여 여기서 고칠 수 없습니다")
-        for w in (self.new_key, self.b_add, self.b_remove):
+        elif not removable:
+            self.where.setText(self.where.text() + " — 아래에서 키를 더하면 이 키 대신 더한 키만 씁니다")
+        for w in (self.new_key, self.b_add):
             w.setEnabled(editable)
+        self.b_remove.setEnabled(removable)
         self.b_check.setEnabled(n > 0)
 
     def _add(self):
@@ -1321,9 +1337,13 @@ class GeminiKeysDialog(QDialog):
         if row < 0:
             show_problem(self, "뺄 키를 고르세요", "목록에서 뺄 키를 누른 뒤 다시 하세요.")
             return
-        if QMessageBox.question(self, "키 빼기", f"{row + 1}번째 키를 뺄까요?") != QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, "키 빼기", f"{row + 1}번째 키를 뺄까요?\n\n이 키로 보낸 일괄 작업이 있으면, 키를 다시 "
+                                "넣기 전에는 결과를 받을 수 없습니다.") != QMessageBox.StandardButton.Yes:
             return
-        service.remove_gemini_key(row)
+        try:
+            service.remove_gemini_key(row)
+        except (OSError, IndexError) as e:  # 저장 파일을 쓰지 못함 / 그 사이 목록이 바뀜
+            show_problem(self, "키를 빼지 못했습니다", str(e))
         self._status = None
         self._refresh()
 
@@ -1504,8 +1524,8 @@ class SettingsDialog(QDialog):
         bl.addWidget(card(section_title("AI 연결 (로그인 방식)"), info))
         bl.addWidget(card(section_title("AI 모델"), *model_rows,
                           grey_note("저렴 모델은 보통 읽기·번역·아이콘 이름·글꼴 추천에, 고급 모델은 정밀 읽기·두 번째 "
-                                    "확인·용어 후보에 씁니다. 기본값은 처음 고른 모델(Claude Sonnet·Opus, Gemini Flash·Pro "
-                                    "미리 보기)입니다. Gemini 모델은 ‘연결 시험’을 누르면 목록에서 고를 수 있습니다. "
+                                    "확인·용어 후보에 씁니다. 기본값은 처음 고른 모델(Claude Sonnet·Opus, Gemini Flash Lite·"
+                                    "Pro 미리 보기)입니다. Gemini 모델은 ‘연결 시험’을 누르면 목록에서 고를 수 있습니다. "
                                     "단가를 모르는 모델의 사용료는 Claude는 Opus, Gemini는 Pro 미리 보기 단가로 "
                                     "어림합니다.")))
         bl.addWidget(card(section_title("번역 엔진"), erow, urow, morow, self.local_note, grow,

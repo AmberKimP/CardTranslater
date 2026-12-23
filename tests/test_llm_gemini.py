@@ -229,11 +229,11 @@ def test_no_fallback_when_not_allowed_or_nothing_to_fall_to(serve):
 def test_network_failure_does_not_fall_back(serve, monkeypatch):
     c = GeminiClient("k", model=FLASH)
     sent = []
-    monkeypatch.setattr(c, "_generate", lambda parts, schema, model, system, use_schema, key_no=0: (
+    monkeypatch.setattr(c, "_generate", lambda parts, schema, model, *_a, **_kw: (
         sent.append(model), (_ for _ in ()).throw(Paused("Gemini 서버에 연결할 수 없습니다", 120)))[1])
     with pytest.raises(Paused, match="연결"):
         c.ask_json("p", SCHEMA, "claude-opus-5-5", "s")
-    assert sent == [PRO] and not c._resting
+    assert sent == [PRO] and not c._rests
 
 
 def test_other_bad_request_is_card_error_and_keeps_schema(serve):
@@ -241,7 +241,7 @@ def test_other_bad_request_is_card_error_and_keeps_schema(serve):
     c = _client(srv)
     with pytest.raises(CardError, match="400"):
         c.ask_json("p", SCHEMA, "gemini-3.8-flash", "s")
-    assert len(srv.calls) == 1 and not c._schema_rejected  # 스키마 탓이 아니면 지시문 방식으로 바꾸지 않는다
+    assert len(srv.calls) == 2 and not c._schema_rejected and not c._thinking_rejected  # 생각 수준만 빼고 한 번 더. 스키마 탓이 아니면 지시문 방식으로 바꾸지 않는다
 
 
 def test_timeout_pauses_without_resending(serve):
@@ -665,7 +665,7 @@ def test_translate_spend_is_not_recorded_while_pro_rests(tmp_path, serve):
     serve(answer)
     _use_gemini()
     c = GeminiClient("k", model="gemini-3.8-flash")
-    c._resting[c.strong_model] = time.monotonic() + 600  # Pro가 막혀 Flash가 대신 답한다
+    c._rests[(0, c.strong_model)] = llm_gemini._Rest(time.monotonic() + 600, Paused("한도"))  # Pro가 막혀 Flash가 대신 답한다
     r = service.translate_project(info.dir, engine="gemini", model="opus", client=c)
     assert r.state == "done" and r.spent_usd > 0
     assert not cache_path(info.dir).with_name(SPEND_FILE).exists()
@@ -917,4 +917,255 @@ def test_key_list_add_remove_and_check(serve, monkeypatch):
 def test_env_keys_are_not_editable_in_key_list(serve, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "env-key-11111111,env-key-22222222")
     info = service.gemini_key_list()
-    assert info == {"keys": info["keys"], "where": "환경 변수", "editable": False} and len(info["keys"]) == 2
+    assert info == {"keys": info["keys"], "where": "환경 변수", "editable": False,
+                    "removable": False} and len(info["keys"]) == 2
+
+
+# ---------------------------------------------------------------- 1.70.1: 키 돌리기·판정 (가짜 시계로 쉬는 시간까지 본다)
+MINUTE30 = _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [
+    {"retryDelay": "30s", "violations": [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel"}]}])
+BUSY = _err(503, "UNAVAILABLE", "overloaded")
+
+
+class _Clock:
+    """app.llm_gemini의 time: sleep하면 시각이 그만큼 간다 (쉬는 시간이 끝나는 것까지 시험한다)."""
+
+    def __init__(self):
+        self.t = 1000.0
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def _rotate(monkeypatch, keys, answer, fallback=True, call_s=0.0, cap=60):
+    """answer(model, key, 시각) -> 답. (답한 모델 또는 예외, 보낸 [(모델, 키)], 걸린 초)."""
+    import io
+    import urllib.error
+
+    ck, sent = _Clock(), []
+    monkeypatch.setattr(llm_gemini, "time", ck)
+    c = GeminiClient(keys, model=FLASH, sleep=ck.sleep)
+
+    def call(method, path, body, timeout, key=None, late=None):
+        model = re.search(r"models/([^:]+):", path).group(1)
+        sent.append((model, key))
+        assert len(sent) <= cap, "끝없이 다시 보낸다"
+        ck.t += call_s
+        code, d = answer(model, key, ck.t - 1000)
+        if code == 200:
+            return d
+        raise llm_gemini._http_error(urllib.error.HTTPError("u", code, "r", {}, io.BytesIO(json.dumps(d).encode())), True)
+
+    monkeypatch.setattr(c, "_call", call)
+    try:
+        out = c._ask([{"text": "p"}], SCHEMA, PRO, "s", fallback)[3]
+    except (Paused, NotAvailable) as e:
+        out = e
+    return out, sent, ck.t - 1000
+
+
+@pytest.mark.parametrize("err", [MINUTE30, BUSY])
+@pytest.mark.parametrize("n, call_s", [(1, 0), (2, 0), (3, 0), (8, 0), (4, 25)])
+def test_rotation_ends_and_falls_back_when_every_key_stays_blocked(monkeypatch, err, n, call_s):
+    keys = ",".join(f"key{i}" for i in range(n))
+    out, sent, took = _rotate(monkeypatch, keys, lambda m, k, t: err if m == PRO else _ok('{"a": "f"}'), call_s=call_s)
+    assert out == FLASH and len(sent) <= n + llm_gemini.RETRIES + 2 and took < 600
+    assert {k for m, k in sent if m == PRO} == set(keys.split(","))  # 모든 키로 보내 봤다
+
+
+@pytest.mark.parametrize("err", [MINUTE30, BUSY])
+def test_rotation_ends_with_paused_when_no_fallback(monkeypatch, err):
+    out, sent, _t = _rotate(monkeypatch, "k1,k2,k3", lambda m, k, t: err, fallback=False)
+    assert isinstance(out, Paused) and len(sent) <= 8
+
+
+def test_short_minute_limit_is_waited_when_other_key_is_out_for_the_day(monkeypatch):
+    """키 1은 분당 한도(30초), 키 2는 하루 한도: 18시간 멈추지 않고 키 1을 기다렸다가 다시 보낸다."""
+    out, sent, took = _rotate(monkeypatch, "k1,k2", lambda m, k, t: DAILY if k == "k2" else (
+        MINUTE30 if t < 30 else _ok('{"a": "x"}')), fallback=False)
+    assert out == PRO and sent == [(PRO, "k1"), (PRO, "k2"), (PRO, "k1")] and took == pytest.approx(30)
+
+
+def test_pause_tells_the_earliest_reset(monkeypatch):
+    long = _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [{"retryDelay": "300s"}])
+    out, sent, _t = _rotate(monkeypatch, "k1,k2", lambda m, k, t: long if k == "k1" else DAILY, fallback=False)
+    assert isinstance(out, Paused) and "분당" in out.reason and out.retry_after_s == 300 and len(sent) == 2
+
+
+def test_parallel_workers_share_keys_and_all_finish(serve):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def answer(p, b):
+        k = srv.calls[-1][1]["x-goog-api-key"]
+        return {"k1": QUOTA_MIN, "k2": _err(403, "PERMISSION_DENIED")}.get(k) or _ok('{"a": "b"}')
+    srv = serve(answer)
+    c = GeminiClient("k1,k2,k3", base_url=srv.url)
+    with ThreadPoolExecutor(8) as ex:
+        got = list(ex.map(lambda _i: c.ask_json("p", SCHEMA, FLASH, "s")[0], range(24)))
+    assert got == [{"a": "b"}] * 24
+
+
+def test_last_key_dying_in_another_worker_stops_with_its_reason(serve):
+    srv = serve(lambda p, b: DAILY)
+    c = GeminiClient("k", base_url=srv.url)
+    real = c._send
+
+    def send(*a, **kw):
+        try:
+            return real(*a, **kw)
+        finally:
+            c._dead[0] = llm_gemini._KeyBad("다른 스레드의 403")
+    c._send = send
+    with pytest.raises(NotAvailable, match="403"):
+        c.ask_json("p", SCHEMA, FLASH, "s")
+
+
+@pytest.mark.parametrize("msg", ["Thinking level is not supported for this model.",
+                                 'Invalid JSON payload received. Unknown name "thinkingLevel"',
+                                 "Request contains an invalid argument."])
+def test_thinking_rejected_is_dropped_and_remembered(serve, msg):
+    srv = serve(lambda p, b: _err(400, "INVALID_ARGUMENT", msg) if "thinkingConfig" in b["generationConfig"]
+                else _ok('{"a": "b"}'))
+    c = _client(srv)
+    assert c.ask_json("p", SCHEMA, "gemini-next", "s")[0] == {"a": "b"}
+    assert c.ask_json("p", SCHEMA, "gemini-next", "s")[0] == {"a": "b"}
+    assert ["thinkingConfig" in b["generationConfig"] for b in srv.bodies] == [True, False, False]
+    assert all("responseJsonSchema" in b["generationConfig"] for b in srv.bodies)  # 스키마는 그대로 쓴다
+
+
+def test_old_generation_gets_no_thinking_level(serve):
+    srv = serve(lambda p, b: _ok('{"a": "b"}'))
+    _client(srv).ask_json("p", SCHEMA, "gemini-2.5-flash", "s")
+    assert "thinkingConfig" not in srv.bodies[0]["generationConfig"]
+
+
+def test_limit_zero_is_found_after_300_chars(serve):
+    msg = "You exceeded your current quota. " + "x" * 320 + " limit: 0, model: gemini-3.1-pro\nPlease retry in 20s."
+    srv = serve(lambda p, b: _err(429, "RESOURCE_EXHAUSTED", msg, [{"retryDelay": "20s"}]))
+    with pytest.raises(Paused, match="이 모델의 한도가 없습니다") as e:
+        _client(srv).ask_json("p", SCHEMA, FLASH, "s")
+    assert serve.waits == [] and len(str(e.value)) < 500  # 화면 글은 줄인다
+
+
+@pytest.mark.parametrize("key", ["AIza" + "x" * 35, "AQ.other-shape-key-123456"])
+def test_key_in_server_message_is_masked(serve, key):
+    serve(lambda p, b: _err(403, "PERMISSION_DENIED", f"Consumer 'api_key:{key}' has been suspended."))
+    service.save_gemini_key(key)
+    [st] = service.check_gemini_keys()
+    assert not st["ok"] and "suspended" in st["note"] and key not in str(st)
+
+
+def test_billing_precondition_uses_next_key(serve):
+    srv = serve(lambda p, b: _err(400, "FAILED_PRECONDITION", "Free tier is not available in your country.")
+                if srv.calls[-1][1]["x-goog-api-key"] == "k1" else _ok('{"a": "b"}'))
+    assert GeminiClient("k1,k2", base_url=srv.url).ask_json("p", SCHEMA, FLASH, "s")[0] == {"a": "b"}
+
+
+def test_cancelled_request_cost_is_recorded_when_answer_arrives(serve, monkeypatch):
+    import time
+
+    from app.progress import CancelToken, Cancelled, cancelling
+
+    go, added = threading.Event(), []
+    srv = serve(lambda p, b: (go.wait(10), _ok('{"a": "b"}'))[1])
+    monkeypatch.setattr(costs, "add", lambda _c, usd: added.append(usd))
+    tok = CancelToken()
+    threading.Timer(0.2, tok.cancel).start()
+    with cancelling(tok), pytest.raises(Cancelled):
+        _client(srv).ask_json("p", SCHEMA, FLASH, "s")
+    assert added == []
+    go.set()
+    end = time.monotonic() + 5
+    while not added and time.monotonic() < end:
+        time.sleep(0.02)
+    assert added == [pytest.approx(usage_cost(USAGE, FLASH))]
+
+
+def test_gemini_batch_uses_the_key_that_made_it(tmp_path, serve):
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    srv = serve(FakeBatch())
+    kw = dict(engine="gemini", batch=True, mode="opus", model="sonnet")
+    service.extract(proj, client=GeminiClient("k1"), **kw)
+    batch = _bstate(proj).batch
+    assert batch["key_id"] and "k1" not in str(batch["key_id"])
+    n = len(srv.calls)
+    r = service.extract(proj, client=GeminiClient("k2"), **kw)  # 만든 키를 뺌: 다시 보내지 않고 기록도 지우지 않는다
+    assert r.state == "paused" and "다시 넣으면" in r.reason and len(srv.calls) == n and _bstate(proj).batch == batch
+    service.extract(proj, client=GeminiClient("k2,k1"), **kw)  # 순서가 바뀌어도 만든 키로 묻는다
+    assert srv.calls[n][1]["x-goog-api-key"] == "k1"
+
+
+def test_gemini_batch_of_removed_key_is_resent_after_it_expired(tmp_path, serve, monkeypatch):
+    from app import extract
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    srv = serve(FakeBatch())
+    kw = dict(engine="gemini", batch=True, mode="opus", model="sonnet")
+    service.extract(proj, client=GeminiClient("k1"), **kw)
+    monkeypatch.setattr(extract, "GEMINI_BATCH_LIFE_S", 0)
+    r = service.extract(proj, client=GeminiClient("k2"), **kw)
+    assert r.state == "waiting_batch" and srv.calls[-1][1]["x-goog-api-key"] == "k2"
+
+
+def test_dotenv_key_can_be_replaced_in_key_list(serve, monkeypatch, tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("GEMINI_API_KEY=env-key-000000001\n", encoding="utf-8")
+    monkeypatch.setattr("app.settings.env_files", lambda: [env])
+    info = service.gemini_key_list()
+    assert (info["where"], info["editable"], info["removable"]) == (".env", True, False)
+    service.save_gemini_key("saved-key-0000000002")
+    info = service.gemini_key_list()
+    assert info["where"] == "저장한 키" and info["removable"] and len(info["keys"]) == 1
+
+
+def test_untried_key_that_frees_up_soon_is_waited(serve):
+    """다른 요청이 이미 기다려 본 키 1이 5초 뒤 풀리고 키 2는 하루 한도: 멈추지 않고 키 1을 기다린다."""
+    import time
+
+    srv = serve(lambda p, b: DAILY if srv.calls[-1][1]["x-goog-api-key"] == "k2" else _ok('{"a": "b"}'))
+    c = GeminiClient("k1,k2", base_url=srv.url)
+    c._rests[(0, FLASH)] = llm_gemini._Rest(time.monotonic() + 5, Paused("분당"))
+    assert c.ask_json("p", SCHEMA, FLASH, "s")[0] == {"a": "b"}
+    assert _keys_sent(srv) == ["k2", "k1"] and serve.waits == [pytest.approx(5, abs=1)]
+
+
+def test_old_batch_without_key_id_is_looked_up_with_every_key(tmp_path, serve):
+    from app.extract import ExtractState, extract_dir
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    fake = FakeBatch()
+    srv = serve(lambda p, b: _err(404, "NOT_FOUND") if p.startswith("/v1beta/batches/")
+                and srv.calls[-1][1]["x-goog-api-key"] != "k1" else fake(p, b))
+    kw = dict(engine="gemini", batch=True, mode="opus", model="sonnet")
+    service.extract(proj, client=GeminiClient("k1"), **kw)
+    path = extract_dir(proj) / "state.json"
+    st = ExtractState.load(path)
+    del st.batch["key_id"]  # 1.70.0까지의 기록
+    st.save(path)
+    r = service.extract(proj, client=GeminiClient("k2,k1"), **kw)
+    assert r.state == "waiting_batch" and _bstate(proj).batch["id"] == "batches/b1" and len(fake.created) == 1
+
+
+def test_fallback_cost_is_not_recorded_even_after_pro_is_free_again(tmp_path, serve):
+    from app.translate import SPEND_FILE, cache_path
+
+    def answer(p, b):
+        if PRO in p:
+            return DAILY
+        c._rests.clear()  # 대신 답하는 사이 Pro의 쉬는 시간이 끝났다
+        cells = [json.loads(x) for x in b["contents"][0]["parts"][0]["text"].splitlines() if x.startswith('{"id"')]
+        return _ok(json.dumps({"items": [{"id": x["id"], "ko": "[불꽃]의 판정"} for x in cells]}, ensure_ascii=False))
+    info, _ = _project(tmp_path, ["[炎]の判定"])
+    serve(answer)
+    _use_gemini()
+    c = GeminiClient("k", model=FLASH)
+    r = service.translate_project(info.dir, engine="gemini", model="opus", client=c)
+    assert r.state == "done" and r.spent_usd > 0
+    assert not cache_path(info.dir).with_name(SPEND_FILE).exists()

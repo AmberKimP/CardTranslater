@@ -1058,7 +1058,8 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
                         continue
                     st.spent_usd += _write_page(base, pno, regions, r.result.message, batch=True)
                     done.add(pno)
-                elif kind == "errored" and _batch_error_type(r.result) in ("invalid_request_error", "invalid_request"):
+                elif kind == "errored" and _batch_error_type(r.result) in (
+                        "invalid_request_error", "invalid_request", "request_too_large"):  # 다시 보내도 같다
                     st.failed[pno] = "요청 오류(일괄)"
                 # 그 밖(서버 오류·취소·만료)은 남은 카드로 두어 다시 보낸다
             op.add(cards=len(st.batch["pages"]), cost_usd=round(st.spent_usd - spent0, 6), **used)
@@ -1105,6 +1106,7 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
 
 
 BATCH_FIND_GRACE_S = 300  # 만든 작업이 목록에 보이기까지 기다려 주는 초 (그 전에는 다시 보내지 않는다)
+GEMINI_BATCH_LIFE_S = 48 * 3600  # 이때까지 끝나지 않은 작업은 만료된다 (공식 문서)
 _GEMINI_BATCH_ENDED = {"FAILED": "실패함", "CANCELLED": "취소됨", "EXPIRED": "48시간 안에 끝나지 않아 만료됨"}
 
 
@@ -1128,6 +1130,14 @@ def _run_batch_gemini(project, client, st, spath, done, kinds, src_doc, budget_u
         ct = base / "color_tags" / f"page-{pno:03d}.json"
         return json.loads(ct.read_text(encoding="utf-8")) if ct.exists() else {}
 
+    # 작업은 만든 키(프로젝트)에서만 보인다: 키 순서를 바꿨으면 그 키를 찾아 쓴다. 뺐으면 다시 보내지 않는다 (같은 카드를
+    # 두 번 청구하지 않게). 작업이 만료될 때가 지나면 잊고 새로 보낸다
+    if st.batch and st.batch.get("key_id") and not client.use_batch_key(st.batch["key_id"]):
+        if time.time() - st.batch.get("submitted_ts", 0) < GEMINI_BATCH_LIFE_S:
+            raise Paused("일괄 작업을 보낸 Gemini API 키가 없음. 그 키를 다시 넣으면 결과를 받아 온다 "
+                         "(보낸 지 48시간이 지나면 그 카드를 새로 보낸다)")
+        st.batch = None
+        st.save(spath)
     if st.batch and not st.batch.get("id"):  # 지난번 만들기의 답을 못 받음: 만들어졌나 먼저 본다
         with eventlog.op("ai", engine="gemini", model=gmodel, call="batch.find", purpose="extract"):
             found = client.batch_find(st.batch["token"])
@@ -1142,7 +1152,8 @@ def _run_batch_gemini(project, client, st, spath, done, kinds, src_doc, budget_u
         sent = st.batch.get("model") or gmodel
         try:
             with eventlog.op("ai", engine="gemini", model=sent, call="batch.get", purpose="extract"):
-                state, items = client.batch_get(st.batch["id"])
+                get = client.batch_get if st.batch.get("key_id") else client.batch_get_any
+                state, items = get(st.batch["id"])
         except BatchGone as e:  # 다른 키(프로젝트)로 보냈거나 오래되어 지워짐
             gone, st.batch = st.batch["id"], None
             raise Paused(f"보낸 일괄 작업 {gone}이 이 Gemini 키에 없음. 다시 실행하면 그 카드를 새로 보낸다") from e
@@ -1237,7 +1248,9 @@ def _run_batch_gemini(project, client, st, spath, done, kinds, src_doc, budget_u
         st.save(spath)
         return result("done")
     token = uuid.uuid4().hex[:16]
-    st.batch = {"id": None, "token": token, "engine": "gemini", "model": gmodel, "pages": pages_sent,
+    client.use_batch_key(None)  # 새 작업은 첫 키로
+    st.batch = {"id": None, "token": token, "key_id": client.batch_key_id, "engine": "gemini", "model": gmodel,
+                "pages": pages_sent,
                 "submitted_at": time.strftime("%Y-%m-%d %H:%M:%S"), "submitted_ts": time.time()}
     st.save(spath)  # 보내기 전에: 답을 못 받아도 다음 실행이 token으로 찾는다 (두 번 청구되지 않게)
     try:
