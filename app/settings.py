@@ -34,7 +34,7 @@ class Settings:
     local_base_url: str = "http://localhost:11434/v1"  # 로컬 서버 주소 (Ollama 기본값)
     local_model: str = ""
     local_timeout_s: int = 300  # 한 요청을 기다리는 시간
-    gemini_model: str = "gemini-3.8-flash"  # Gemini 저렴 모델: 보통 읽기·번역 등 (app.llm_gemini.DEFAULT_MODEL)
+    gemini_model: str = "gemini-3.5-flash-lite"  # Gemini 저렴 모델: 보통 읽기·번역 등 (app.llm_gemini.DEFAULT_MODEL)
     # 저렴 모델·고급 모델 (설정 창). 코드는 CHEAP_SLOT·STRONG_SLOT을 넘기고 보낼 때 이 모델로 바꾼다 (claude_model)
     gemini_strong_model: str = "gemini-3.1-pro-preview"  # 정밀 읽기·두 번째 확인·용어 후보 (llm_gemini.STRONG_MODEL)
     claude_cheap_model: str = "claude-sonnet-5-5"

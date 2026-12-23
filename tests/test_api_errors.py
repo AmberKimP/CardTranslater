@@ -347,3 +347,19 @@ def test_batch_errored_invalid_request_is_read_from_inner_error():
     r = MessageBatchErroredResult.model_validate({"type": "errored", "error": {
         "type": "error", "error": {"type": "invalid_request_error", "message": "bad"}}})
     assert _batch_error_type(r) == "invalid_request_error"
+
+
+@pytest.mark.parametrize("text, why", [
+    ("Gemini 하루 한도에 닿았습니다. 태평양 시간 자정(약 20시간 뒤)에 다시 채워집니다.", "Gemini 하루 한도"),
+    ("Gemini 분당 한도에 닿았습니다. 잠시 뒤 다시 하세요: x", "Gemini 분당 한도"),
+    ("Gemini API 키를 쓸 수 없습니다 (403): x", "Gemini API 키"),
+    ("Gemini 선불 잔액이 없거나 지출 한도에 닿았습니다 (429): x", "Gemini 선불 잔액"),
+    ("이 Gemini 키(프로젝트)에는 이 모델의 한도가 없습니다", "이 모델을 쓸 수 없습니다"),
+    ("Gemini가 300초 안에 답하지 않았습니다. 잠시 뒤 다시 하세요", "Gemini가 너무 오래"),
+])
+def test_gemini_errors_are_not_explained_as_claude(text, why):
+    """Gemini 하루 한도가 ‘Claude 사용 한도’ 창으로 보였다 (2026-12-23)."""
+    from app.qt.dialogs import explain_error
+
+    got = explain_error(text)
+    assert got and why in got[0] and "Claude" not in got[0] + got[1]

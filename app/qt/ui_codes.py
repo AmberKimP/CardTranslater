@@ -40,6 +40,7 @@ WINDOW_CODES: dict[str, tuple[str, str]] = {
     "CutPreviewDialog": ("0L", "자를 자리 미리 보기"),
     "TrashDialog": ("0M", "휴지통"),
     "CardSizeDialog": ("0N", "실제 카드 크기"),
+    "GeminiKeysDialog": ("0O", "Gemini 키 관리"),
     "QProgressDialog": ("0Y", "진행 중"),
     "QMessageBox": ("0Z", "알림·질문"),
     "ExtractDialog": ("1A", "글자 추출"),

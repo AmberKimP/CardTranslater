@@ -56,7 +56,8 @@ from app.progress import active_cancel
 
 ENGINE = "gemini"
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_MODEL = "gemini-3.8-flash"  # 안정 버전 Flash (2026-12-23 공식 모델 목록)
+DEFAULT_MODEL = "gemini-3.5-flash-lite"  # 저렴 모델 기본값: Flash의 약 1/3~1/5 값 (2026-12-23 공식 가격표)
+TEXT_THINKING = "low"  # 그림 없는 요청의 생각 수준 (Gemini 3 thinkingLevel)
 # Claude의 Opus 자리(다시 확인·정밀 읽기·처음부터 정밀 읽기)에 쓰는 모델. Pro는 미리 보기만 있다 (2026-12-23).
 # 한도·과부하로 막히면 설정의 모델로 넘긴다 (두 번째 확인·칸 다시 읽기는 넘기지 않고 그 단계만 멈춘다)
 STRONG_MODEL = "gemini-3.1-pro-preview"
@@ -71,6 +72,16 @@ PRICE_PER_MTOK = {
     "gemini-3.1-pro-preview": (2.00, 12.00),
     "gemini-helium": (1.50, 7.50),
 }
+# 글·그림을 읽고 JSON으로 답하는 Gemini 모델만 고를 수 있게 한다 (음성·그림 만들기·실시간·임베딩·Gemma 등은 뺀다)
+_NOT_TEXT = re.compile(r"tts|audio|image|live|embed|aqa|veo|imagen|lyria|robotics|computer-use|nano-banana|gemma",
+                       re.I)
+
+
+def gemini_text_model(name: str) -> bool:
+    """이 앱이 쓸 수 있는 Gemini 모델 이름이면 True (gemini-로 시작하고 음성·그림 생성 등 특수 모델이 아님)."""
+    return name.startswith("gemini-") and not _NOT_TEXT.search(name)
+
+
 UNKNOWN_PRICE = (2.00, 12.00)  # 표에 없는 모델: 아는 것 중 가장 비싼 값으로 어림한다 (적게 세지 않게)
 # 카드 한 장 읽기의 어림 토큰 (입력, 출력+생각). Gemini로 읽은 기록이 아직 없어 짐작한 값이다: 영역 그림마다 입력이
 # 들고 생각 토큰이 출력으로 청구된다. 같은 모델로 읽은 카드가 프로젝트에 쌓이면 그 평균을 쓴다 (app.service._costs)
@@ -253,7 +264,7 @@ class GeminiClient:
             token = d.get("nextPageToken") if isinstance(d, dict) else None
             if not token:
                 break
-        return sorted(n for n in names if n)
+        return sorted(n for n in names if n and gemini_text_model(n))
 
     def ask_json(self, prompt: str, schema: dict, model: str, system: str,
                  images: list | None = None) -> tuple[dict, float]:
@@ -486,6 +497,9 @@ class GeminiClient:
         body = {"systemInstruction": {"parts": [{"text": system}]},
                 "contents": [{"role": "user", "parts": parts}],
                 "generationConfig": cfg}
+        if not any("inlineData" in p for p in parts):
+            # 글만 보내는 요청(번역·용어집): 생각을 줄여 대기를 줄인다. 그림 읽기는 모델 기본(높음) 그대로
+            cfg["thinkingConfig"] = {"thinkingLevel": TEXT_THINKING}
         return body
 
     def _generate(self, parts: list[dict], schema: dict, model: str, system: str, use_schema: bool,

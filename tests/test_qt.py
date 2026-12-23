@@ -3341,3 +3341,40 @@ def test_region_editor_save_button_bottom_right_keeps_code(qapp, tmp_path):
     assert ui_codes.button_code(ed.save_btn) == "0F-04"
     ed.dirty = False
     ed.close()
+
+
+def test_gemini_keys_dialog_lists_masked_keys(qapp, monkeypatch):
+    from app.qt.dialogs import GeminiKeysDialog
+
+    monkeypatch.setattr(service, "gemini_key_list",
+                        lambda: {"keys": ["aaaa…1111", "bbbb…2222"], "where": "저장한 키", "editable": True})
+    d = GeminiKeysDialog()
+    assert d.list.count() == 2 and "aaaa…1111" in d.list.item(0).text()
+    d._checked([{"key": "aaaa…1111", "ok": True, "note": "쓸 수 있음"}, {"key": "bbbb…2222", "ok": False, "note": "403"}])
+    assert "✔" in d.list.item(0).text() and "✘" in d.list.item(1).text()
+    monkeypatch.setattr(service, "gemini_key_list", lambda: {"keys": ["x"], "where": "환경 변수", "editable": False})
+    d._refresh()
+    assert not d.b_add.isEnabled() and not d.b_remove.isEnabled() and d.b_check.isEnabled()
+
+
+def test_progress_dialog_shows_wait_time_when_no_news(qapp, monkeypatch):
+    """AI가 답을 붙잡고 있으면 진행 창에 기다린 시간이 보인다 (멈춘 것처럼 보였다, 2026-12-23)."""
+    import time
+
+    from PySide6.QtWidgets import QProgressDialog
+
+    from app.qt import worker
+
+    monkeypatch.setattr(worker, "WAIT_NOTE_AFTER_S", 1)
+    done = []
+    job = worker.Job(lambda: time.sleep(2.5), with_progress=False, chime=False)
+    worker.run_with_dialog(None, "번역 중", job, lambda r: done.append(r))
+    texts = set()
+    end = time.monotonic() + 6
+    while not done and time.monotonic() < end:
+        qapp.processEvents()
+        for d in qapp.topLevelWidgets():
+            if isinstance(d, QProgressDialog) and d.isVisible():
+                texts.add(d.labelText())
+        time.sleep(0.05)
+    assert done and any("초째 답을 기다리는 중 · 취소할 수 있습니다" in t for t in texts)

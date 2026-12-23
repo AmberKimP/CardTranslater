@@ -99,7 +99,8 @@ def test_json_schema_request_cost_and_key_header(serve):
     [(path, headers, body)] = srv.calls
     assert path == "/v1beta/models/gemini-3.8-flash:generateContent"
     assert headers["x-goog-api-key"] == "test-key-123" and "key=" not in path  # 키는 주소에 넣지 않는다
-    assert body["generationConfig"] == {"responseMimeType": "application/json", "responseJsonSchema": SCHEMA}
+    assert body["generationConfig"] == {"responseMimeType": "application/json", "responseJsonSchema": SCHEMA,
+                                        "thinkingConfig": {"thinkingLevel": "low"}}  # 글만 보내면 생각을 줄인다
     assert body["systemInstruction"]["parts"][0]["text"] == "지시"
     assert body["contents"][0]["parts"][0]["text"] == "원문"
 
@@ -272,6 +273,9 @@ def test_models_list_keeps_generate_models(serve):
     srv = serve(lambda p, b: (200, {"models": [
         {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent", "countTokens"]},
         {"name": "models/text-embedding-9", "supportedGenerationMethods": ["embedContent"]},
+        {"name": "models/gemini-3.8-flash-lite-tts", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemini-3.8-flash-image", "supportedGenerationMethods": ["generateContent"]},
+        {"name": "models/gemma-4-27b-it", "supportedGenerationMethods": ["generateContent"]},
         {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]}]}))
     assert _client(srv).models() == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
 
@@ -309,7 +313,8 @@ def test_complete_json_routes_and_sends_images(serve, tmp_path):
     assert parts[1]["inlineData"]["mimeType"] == "image/png"
     assert base64.b64decode(parts[1]["inlineData"]["data"]) == b"\x89PNG fake"
     assert parts[-1] == {"text": "p"}
-    assert path.endswith("/models/gemini-3.8-flash:generateContent")  # Claude 보통 읽기 자리 -> 설정의 모델
+    assert "thinkingConfig" not in body["generationConfig"]  # 그림 읽기는 모델 기본 생각 수준
+    assert path.endswith("/models/gemini-3.5-flash-lite:generateContent")  # Claude 보통 읽기 자리 -> 설정의 모델
 
 
 def test_model_for_maps_claude_slots():
@@ -677,8 +682,8 @@ def test_translate_estimate_uses_gemini_prices_and_records(tmp_path):
     pro = translate.estimate_usd(tmp_path, "claude-opus-5-5", texts, "gemini")  # 고급 자리 -> Pro 미리 보기
     assert 0 < flash < pro and flash != claude
     assert flash / translate.estimate_usd(tmp_path, "gemini-3.1-flash-lite", texts, "gemini") == pytest.approx(
-        price_of("gemini-3.8-flash")[1] / price_of("gemini-3.1-flash-lite")[1], rel=0.3)
-    translate._add_spend(tmp_path, "gemini-3.8-flash", [(t, "본문", "text") for t in texts], flash * 2)
+        price_of("gemini-3.5-flash-lite")[1] / price_of("gemini-3.1-flash-lite")[1], rel=0.3)
+    translate._add_spend(tmp_path, "gemini-3.5-flash-lite", [(t, "본문", "text") for t in texts], flash * 2)
     assert translate.estimate_usd(tmp_path, "claude-sonnet-5-5", texts, "gemini") == pytest.approx(flash * 2, rel=1e-3)
     assert translate.estimate_usd(tmp_path, "claude-sonnet-5-5", texts) == claude  # Claude 예상은 그대로
 
@@ -693,13 +698,13 @@ def test_extract_estimate_for_gemini_uses_its_models_and_history(tmp_path, serve
     g = e["engines"]["gemini"]
     assert e["per_card"] == e["engines"]["api"] and g != e["per_card"]
     assert g["opus"] == pytest.approx(card_cost_estimate("gemini-3.1-pro-preview"))
-    assert g["double-check"] > card_cost_estimate("gemini-3.8-flash")  # 두 번째 확인 몫
+    assert g["double-check"] > card_cost_estimate("gemini-3.5-flash-lite")  # 두 번째 확인 몫
     serve(_card_answer(uncertain_on=()))  # 확인할 칸 없이 Flash로 다 읽기
-    r = service.extract_project(info.dir, engine="gemini", client=GeminiClient("k", model="gemini-3.8-flash"))
+    r = service.extract_project(info.dir, engine="gemini", client=GeminiClient("k", model="gemini-3.5-flash-lite"))
     assert r.state == "done"
     monkeypatch.setattr(_costs, "MIN_HISTORY", 2)
     after = service.extract_estimate(info.dir)
-    assert after["engines"]["gemini"]["double-check"] == pytest.approx(usage_cost(USAGE, "gemini-3.8-flash"))
+    assert after["engines"]["gemini"]["double-check"] == pytest.approx(usage_cost(USAGE, "gemini-3.5-flash-lite"))
     assert after["engines"]["api"] == e["engines"]["api"]  # Gemini 기록은 Claude 예상에 섞이지 않는다
 
 
@@ -887,3 +892,29 @@ def test_daily_quota_on_all_keys_then_falls_back_to_flash(serve):
     assert c.ask_json("p", SCHEMA, PRO, "s")[0] == {"a": "f"}
     assert list(zip(_models_sent(srv), _keys_sent(srv))) == [(PRO, "k1"), (PRO, "k2"), (FLASH, "k1")]
     assert c.is_resting(PRO)
+
+
+# ---------------------------------------------------------------- 키 관리 (더하기·빼기·상태)
+def test_key_list_add_remove_and_check(serve, monkeypatch):
+    srv = serve(lambda p, b: _err(403, "PERMISSION_DENIED") if "bad" in srv.calls[-1][1]["x-goog-api-key"]
+                else (200, {"models": [{"name": "models/gemini-3.8-flash",
+                                        "supportedGenerationMethods": ["generateContent"]}]}))
+    service.save_gemini_key("good-key-aaaaaaaa")
+    assert service.add_gemini_key("good-key-bbbbbbbb")[0]
+    assert service.add_gemini_key("good-key-bbbbbbbb") == (False, "이미 등록된 키입니다")
+    assert not service.add_gemini_key("bad-key-cccccccc")[0]  # 확인이 안 되면 더하지 않는다
+    info = service.gemini_key_list()
+    assert info["editable"] and len(info["keys"]) == 2 and all("…" in k for k in info["keys"])
+    service.save_gemini_key("good-key-aaaaaaaa, bad-key-cccccccc")
+    st = service.check_gemini_keys()
+    assert [s["ok"] for s in st] == [True, False] and "good-key" not in str(st)  # 키 값은 내보내지 않는다
+    service.remove_gemini_key(1)
+    assert len(service.gemini_key_list()["keys"]) == 1
+    service.remove_gemini_key(0)
+    assert not service.gemini_key_status()["present"]
+
+
+def test_env_keys_are_not_editable_in_key_list(serve, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "env-key-11111111,env-key-22222222")
+    info = service.gemini_key_list()
+    assert info == {"keys": info["keys"], "where": "환경 변수", "editable": False} and len(info["keys"]) == 2

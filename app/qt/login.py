@@ -106,8 +106,12 @@ class LoginDialog(QDialog):
         grow = QHBoxLayout()
         grow.addWidget(self.g_key, 1)
         grow.addWidget(self.b_g_save)
+        self.b_g_keys = QPushButton("키 관리…")
+        self.b_g_keys.setProperty("ui_code_last", True)
+        self.b_g_keys.clicked.connect(self._manage_gemini_keys)
+        grow.addWidget(self.b_g_keys)
         g_note = QLabel("글자 추출·다시 읽기·아이콘 이름·글꼴 추천을 Gemini로 합니다. 보통 읽기는 설정의 Gemini 모델"
-                        "(기본 gemini-3.8-flash), 정밀 읽기는 Pro 미리 보기입니다. 결제를 연결하지 않은 무료 등급은 구글이 "
+                        "(기본 gemini-3.5-flash-lite), 정밀 읽기는 Pro 미리 보기입니다. 결제를 연결하지 않은 무료 등급은 구글이 "
                         "보낸 카드로 제품을 개선하고 검토자가 읽을 수 있습니다. 지시문이 Claude에 맞춰져 있어 읽기 품질이 "
                         "다를 수 있습니다.")
         g_note.setStyleSheet("color: #6E6E73")
@@ -158,6 +162,13 @@ class LoginDialog(QDialog):
             return "gemini"
         return "api" if self.r_api.isChecked() else "claude-code"
 
+    def _manage_gemini_keys(self):
+        from app.qt.dialogs import GeminiKeysDialog
+
+        GeminiKeysDialog(self).exec()
+        self._refresh_gemini()
+        self._sync()
+
     def _refresh_gemini(self):
         st = service.gemini_key_status()
         if st["present"]:
@@ -195,7 +206,7 @@ class LoginDialog(QDialog):
         gem = self.r_gemini.isChecked()
         for w in (self.key, self.b_save, self.b_clear, self.api_status):
             w.setEnabled(api if w is not self.b_clear else api and self._api["source"] == "저장한 키")
-        for w in (self.g_key, self.b_g_save, self.g_status):
+        for w in (self.g_key, self.b_g_save, self.b_g_keys, self.g_status):
             w.setEnabled(gem)
         for w in (self.b_install, self.b_check, self.b_login, self.claude_status):
             needs_cc = w in (self.b_check, self.b_login)

@@ -17,7 +17,7 @@ from tests.test_service import make_project
 def test_defaults_are_the_models_used_until_now():
     m = settings.ai_models()
     assert m == {"claude_cheap": "claude-sonnet-5-5", "claude_strong": "claude-opus-5-5",
-                 "gemini_cheap": "gemini-3.8-flash", "gemini_strong": "gemini-3.1-pro-preview"}
+                 "gemini_cheap": "gemini-3.5-flash-lite", "gemini_strong": "gemini-3.1-pro-preview"}
     assert claude_model(STRONG_SLOT) == STRONG_SLOT and claude_model(CHEAP_SLOT) == CHEAP_SLOT
     assert claude_model("claude-haiku-5-5") == "claude-haiku-5-5"  # 자리가 아닌 모델은 그대로
 
@@ -26,7 +26,7 @@ def test_saved_models_are_used_and_blank_keeps_default():
     service.save_ai_models(" claude-haiku-5-5 ", "claude-opus-9-0", "", "gemini-3.6-flash")
     s = settings.load()
     assert (s.claude_cheap_model, s.claude_strong_model) == ("claude-haiku-5-5", "claude-opus-9-0")
-    assert (s.gemini_model, s.gemini_strong_model) == ("gemini-3.8-flash", "gemini-3.6-flash")
+    assert (s.gemini_model, s.gemini_strong_model) == ("gemini-3.5-flash-lite", "gemini-3.6-flash")
     assert claude_model(CHEAP_SLOT) == "claude-haiku-5-5" and claude_model(STRONG_SLOT) == "claude-opus-9-0"
     assert actual_model(object(), STRONG_SLOT) == "claude-opus-9-0"
     assert model_slot("claude-opus-9-0") == "strong" and model_slot("GEMINI-3.6-FLASH") == "strong"

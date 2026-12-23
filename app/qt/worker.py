@@ -17,6 +17,8 @@ from PySide6.QtWidgets import QProgressDialog, QWidget
 from app import service
 from app.service import eventlog
 
+WAIT_NOTE_AFTER_S = 15  # 진행 창: 진행 소식 없이 이만큼 지나면 기다린 시간을 붙인다
+
 log = logging.getLogger("cardtranslater.job")
 
 
@@ -234,12 +236,34 @@ def run_with_dialog(parent: QWidget | None, title: str, job: Job,
     dlg.setAutoClose(False)
     dlg.setAutoReset(False)
 
+    # 오래 소식이 없으면 기다린 시간을 붙인다: AI가 답을 붙잡고 있는 몇 분 동안 창이 멈춘 것처럼 보였다
+    # (Gemini 번역 한 묶음이 시간 초과 300초까지 아무 표시 없이 기다림, 2026-12-23)
+    from PySide6.QtCore import QElapsedTimer, QTimer
+
+    label = {"text": title}
+    since = QElapsedTimer()
+    since.start()
+    tick = QTimer(dlg)
+
+    def show_wait():
+        s = since.elapsed() // 1000
+        if s >= WAIT_NOTE_AFTER_S:
+            more = " · 취소할 수 있습니다" if cancellable else ""
+            dlg.setLabelText(f"{label['text']}\n({s // 60}분 {s % 60:02d}초째 답을 기다리는 중{more})"
+                             if s >= 60 else f"{label['text']}\n({s}초째 답을 기다리는 중{more})")
+
+    tick.timeout.connect(show_wait)
+    tick.start(1000)
+
     def on_progress(ev):
         dlg.setMaximum(max(ev.total, 1))
         dlg.setValue(min(ev.done, ev.total))
-        dlg.setLabelText(ev.message or ev.stage)
+        label["text"] = ev.message or ev.stage
+        since.restart()
+        dlg.setLabelText(label["text"])
 
     def finish():
+        tick.stop()
         dlg.reset()
         dlg.close()
 

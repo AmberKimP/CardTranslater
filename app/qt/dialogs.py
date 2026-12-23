@@ -223,6 +223,32 @@ _CAUSES = [
       "being used by another process", "액세스가 거부"),
      "파일이 다른 프로그램(엑셀·PDF 보기 등)에서 열려 있어 쓸 수 없습니다.",
      "이 프로젝트의 엑셀·PDF 파일을 닫고 다시 하세요."),
+    # Gemini (app.llm_gemini의 글): 아래 Claude 항목보다 먼저. ‘한도’·‘API 키’ 낱말이 겹쳐 Claude 탓으로 보였다
+    (("Gemini 하루 한도",),
+     "Gemini 하루 한도를 다 썼습니다.",
+     "태평양 시간 자정(한국 시간 오후 4~5시)에 다시 채워집니다. 그때 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다. "
+     "Google AI Studio에서 결제를 연결하면 한도가 크게 오릅니다."),
+    (("이 모델의 한도가 없습니다",),
+     "이 Gemini 키(프로젝트)로는 이 모델을 쓸 수 없습니다 (무료 등급에서 못 쓰는 모델일 수 있음).",
+     "설정 > AI 모델에서 다른 Gemini 모델을 고르거나, Google AI Studio에서 결제를 연결하세요."),
+    (("Gemini 분당 한도",),
+     "Gemini 분당 한도에 걸렸습니다.",
+     "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
+    (("Gemini 선불 잔액",),
+     "Gemini 선불 잔액이 없거나 지출 한도에 닿았습니다.",
+     "Google AI Studio에서 결제를 확인한 뒤 다시 하세요. 이미 끝낸 부분은 다시 하지 않습니다."),
+    (("Gemini API 키",),
+     "Gemini API 키를 쓸 수 없습니다 (없거나, 틀렸거나, 권한이 없음).",
+     "‘파일 > 로그인 방식’이나 설정의 ‘번역 엔진’에서 Gemini 키를 확인하세요."),
+    (("Gemini 모델을 찾을 수 없",),
+     "설정한 Gemini 모델을 찾을 수 없습니다.",
+     "설정에서 ‘연결 시험’을 누른 뒤 목록에서 모델을 고르세요."),
+    (("Gemini 서버가 바쁩니다",),
+     "Gemini 서버가 바쁘거나 오류가 났습니다.",
+     "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
+    (("초 안에 답하지 않았습니다",),
+     "Gemini가 너무 오래 답하지 않았습니다.",
+     "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
     (("쓸 수 없는 모델",),  # 아래 ‘API 키’보다 먼저: 키는 맞는데 모델이 안 되는 것이라 로그인을 다시 해도 같다
      "이 API 키로는 이 작업에 쓰는 Claude 모델을 쓸 수 없습니다.",
      "Anthropic 콘솔에서 그 모델을 쓸 수 있는지 확인하거나, 프로그램을 새 버전으로 바꾼 뒤 다시 하세요."),
@@ -1213,6 +1239,106 @@ AUTO_OPEN_LABELS = (
 )
 
 
+class GeminiKeysDialog(QDialog):
+    """Gemini 키 관리: 저장한 키 목록(가린 값), 키 하나 더하기(연결해 확인한 뒤), 고른 키 빼기, 모든 키 상태 확인
+    (모델 목록 받기라 요금 없음). 키 값은 화면에 다시 보이지 않는다."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Gemini 키 관리")
+        self.setMinimumWidth(560)
+        self.list = QListWidget()
+        self.where = grey_note("")
+        self.new_key = QLineEdit()
+        self.new_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.new_key.setPlaceholderText("더할 키 하나 (Google AI Studio에서 만든 API 키)")
+        self.b_add = QPushButton("확인하고 더하기")
+        self.b_add.clicked.connect(self._add)
+        self.b_remove = QPushButton("고른 키 빼기")
+        self.b_remove.clicked.connect(self._remove)
+        self.b_check = QPushButton("상태 확인")
+        self.b_check.setToolTip("키마다 연결해 쓸 수 있는지 봅니다 (요금 없음). 남은 한도는 구글이 알려 주지 않습니다.")
+        self.b_check.clicked.connect(self._check)
+        for b in (self.b_add, self.b_remove, self.b_check):
+            b.setAutoDefault(False)
+        add_row = QHBoxLayout()
+        add_row.addWidget(self.new_key, 1)
+        add_row.addWidget(self.b_add)
+        btn_row = QHBoxLayout()
+        btn_row.addWidget(self.b_remove)
+        btn_row.addWidget(self.b_check)
+        btn_row.addStretch(1)
+        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.where)
+        lay.addWidget(self.list, 1)
+        lay.addLayout(btn_row)
+        lay.addLayout(add_row)
+        lay.addWidget(grey_note(GEMINI_KEYS_TIP))
+        lay.addWidget(close)
+        self._status: list[dict] | None = None
+        self._refresh()
+
+    def _refresh(self):
+        info = service.gemini_key_list()
+        self.list.clear()
+        for i, k in enumerate(info["keys"]):
+            st = self._status[i] if self._status and i < len(self._status) else None
+            mark = "" if st is None else ("  ✔ " if st["ok"] else "  ✘ ") + st["note"]
+            self.list.addItem(f"{i + 1}. {k}{mark}")
+        n = len(info["keys"])
+        self.where.setText(f"{info['where']}: 키 {n}개 (위에서부터 차례로 씁니다)" if n else "등록된 Gemini 키가 없습니다")
+        editable = info["editable"]
+        if not editable:
+            self.where.setText(self.where.text() + f" — {info['where']}의 키가 먼저 쓰여 여기서 고칠 수 없습니다")
+        for w in (self.new_key, self.b_add, self.b_remove):
+            w.setEnabled(editable)
+        self.b_check.setEnabled(n > 0)
+
+    def _add(self):
+        from app.qt import worker
+
+        key = self.new_key.text().strip()
+        if not key:
+            show_problem(self, "키를 넣으세요", "더할 키를 붙여 넣으세요.")
+            return
+        job = worker.Job(service.add_gemini_key, key, with_progress=False, secret_args=True)
+        worker.run_with_dialog(self, "Gemini 키 확인 중", job, self._added,
+                               lambda msg: show_problem(self, "키를 더하지 못했습니다", msg), cancellable=False)
+
+    def _added(self, result):
+        ok, msg = result
+        if not ok:
+            show_problem(self, "키를 더하지 못했습니다", msg)
+            return
+        self.new_key.clear()
+        self._status = None
+        self._refresh()
+
+    def _remove(self):
+        row = self.list.currentRow()
+        if row < 0:
+            show_problem(self, "뺄 키를 고르세요", "목록에서 뺄 키를 누른 뒤 다시 하세요.")
+            return
+        if QMessageBox.question(self, "키 빼기", f"{row + 1}번째 키를 뺄까요?") != QMessageBox.StandardButton.Yes:
+            return
+        service.remove_gemini_key(row)
+        self._status = None
+        self._refresh()
+
+    def _check(self):
+        from app.qt import worker
+
+        job = worker.Job(service.check_gemini_keys, with_progress=False)
+        worker.run_with_dialog(self, "Gemini 키 상태 확인 중", job, self._checked,
+                               lambda msg: show_problem(self, "상태를 확인하지 못했습니다", msg), cancellable=False)
+
+    def _checked(self, status: list):
+        self._status = status
+        self._refresh()
+
+
 class SettingsDialog(QDialog):
     """데이터 폴더와 기본 엔진."""
 
@@ -1308,7 +1434,7 @@ class SettingsDialog(QDialog):
         self.gemini_model = QComboBox()
         self.gemini_model.setEditable(True)
         self.gemini_model.setEditText(s.gemini_model)
-        self.gemini_model.lineEdit().setPlaceholderText("예: gemini-3.8-flash (‘연결 시험’을 누르면 고를 수 있습니다)")
+        self.gemini_model.lineEdit().setPlaceholderText("예: gemini-3.5-flash-lite (‘연결 시험’을 누르면 고를 수 있습니다)")
         self.b_gemini = QPushButton("연결 시험")
         self.b_gemini.setAutoDefault(False)
         self.b_gemini.clicked.connect(self._test_gemini)
@@ -1317,6 +1443,10 @@ class SettingsDialog(QDialog):
         self.gemini_strong.setEditable(True)
         self.gemini_strong.setEditText(s.gemini_strong_model)
         self.gemini_strong.lineEdit().setPlaceholderText("예: gemini-3.1-pro-preview")
+        # 연결 시험 전에도 펼쳐 고를 수 있게 아는 모델을 넣어 둔다 (목록이 비면 펼침 단추가 아무것도 열지 않았다)
+        for box, now in ((self.gemini_model, s.gemini_model), (self.gemini_strong, s.gemini_strong_model)):
+            box.addItems(service.gemini_model_choices())
+            box.setEditText(now)
         self.claude_cheap, self.claude_strong = QComboBox(), QComboBox()
         for box, now in ((self.claude_cheap, s.claude_cheap_model), (self.claude_strong, s.claude_strong_model)):
             box.setEditable(True)
@@ -1328,6 +1458,11 @@ class SettingsDialog(QDialog):
         grow = QHBoxLayout()
         grow.addWidget(QLabel("Gemini 키"))
         grow.addWidget(self.gemini_key, 1)
+        self.b_gemini_keys = QPushButton("키 관리…")
+        self.b_gemini_keys.setAutoDefault(False)
+        self.b_gemini_keys.setProperty("ui_code_last", True)
+        self.b_gemini_keys.clicked.connect(self._manage_gemini_keys)
+        grow.addWidget(self.b_gemini_keys)
         grow.addWidget(self.b_gemini)
         model_rows = []
         for label, box in (("Claude 저렴 모델", self.claude_cheap), ("Claude 고급 모델", self.claude_strong),
@@ -1413,6 +1548,12 @@ class SettingsDialog(QDialog):
         gem = self.tr_engine.currentData() == "gemini" or self.engine == "gemini"
         for w in (self.gemini_key, self.b_gemini):  # 모델 칸(‘AI 모델’)은 미리 고를 수 있게 늘 켠다
             w.setEnabled(gem)
+
+    def _manage_gemini_keys(self):
+        GeminiKeysDialog(self).exec()
+        gk = service.gemini_key_status()  # 더하거나 뺀 뒤 안내 글을 맞춘다
+        self.gemini_key.setPlaceholderText(f"저장됨 ({gk['where']}: {gk['masked']}) — 바꿀 때만 넣으세요"
+                                           if gk["present"] else "Google AI Studio에서 만든 API 키 (여러 개는 쉼표로)")
 
     def _test_gemini(self):
         """‘연결 시험’: 키로 쓸 수 있는 Gemini 모델 목록을 불러 고르게 한다 (모델을 돌리지 않아 요금이 없다)."""

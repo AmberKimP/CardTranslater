@@ -158,6 +158,13 @@ def claude_model_choices() -> list[str]:
     return list(PRICE_PER_MTOK)
 
 
+def gemini_model_choices() -> list[str]:
+    """설정 창의 Gemini 모델 목록 (단가를 아는 모델). ‘연결 시험’을 누르면 그 키로 쓸 수 있는 목록으로 바뀐다."""
+    from app.llm_gemini import PRICE_PER_MTOK
+
+    return list(PRICE_PER_MTOK)
+
+
 def local_models(base_url: str) -> list[str]:
     """연결 시험: 로컬 서버의 모델 이름들. 연결할 수 없으면 예외 (메시지가 이유)."""
     from app.llm_local import LocalClient
@@ -233,6 +240,69 @@ def set_gemini_key(key: str, *, validate: bool = True) -> tuple[bool, str]:
                       "같은 프로젝트의 키는 함께 막히며, 한도를 피하려고 무료 프로젝트를 여러 개 쓰면 "
                       "구글 약관 위반으로 계정이 정지될 수 있습니다")
     return True, "Gemini API 키를 확인하고 저장했습니다"
+
+
+def gemini_key_list() -> dict:
+    """키 관리 창: {"keys": [가린 키, …], "where": 찾은 곳, "editable": 저장한 키를 쓰는가}.
+    환경 변수·.env의 키가 먼저 쓰이면 저장한 키를 고쳐도 소용없으므로 editable=False로 알린다."""
+    from app.credentials import load_api_key, masked
+    from app.llm_gemini import split_keys
+
+    k, where = gemini_key_source()
+    if where in ("환경 변수", ".env"):
+        return {"keys": [masked(x) for x in split_keys(k)], "where": where, "editable": False}
+    return {"keys": [masked(x) for x in split_keys(load_api_key("gemini"))], "where": "저장한 키", "editable": True}
+
+
+def add_gemini_key(key: str) -> tuple[bool, str]:
+    """저장한 키 목록 끝에 키 하나를 더한다 (연결해 확인한 뒤). 이미 있으면 더하지 않는다."""
+    from app.credentials import load_api_key
+    from app.llm_gemini import split_keys
+
+    new = split_keys(key)
+    if len(new) != 1:
+        return False, "키를 하나만 붙여 넣으세요"
+    keys = split_keys(load_api_key("gemini"))
+    if new[0] in keys:
+        return False, "이미 등록된 키입니다"
+    try:
+        if not gemini_models(new[0]):
+            return False, "이 키로 쓸 수 있는 Gemini 모델이 없습니다"
+    except Exception as e:  # noqa: BLE001
+        return False, f"키를 확인하지 못했습니다: {getattr(e, 'reason', e)}"
+    save_gemini_key("\n".join([*keys, new[0]]))
+    return True, f"키를 더했습니다 (모두 {len(keys) + 1}개)"
+
+
+def remove_gemini_key(index: int) -> None:
+    """저장한 키 목록에서 index번째(0부터)를 뺀다. 마지막 키를 빼면 저장한 키를 지운다."""
+    from app.credentials import load_api_key
+    from app.llm_gemini import split_keys
+
+    keys = split_keys(load_api_key("gemini"))
+    if not 0 <= index < len(keys):
+        raise IndexError(index)
+    del keys[index]
+    if keys:
+        save_gemini_key("\n".join(keys))
+    else:
+        delete_gemini_key()
+
+
+def check_gemini_keys() -> list[dict]:
+    """지금 쓰는 키마다 연결 시험(모델 목록 받기: 요금 없음) -> [{"key": 가린 키, "ok": bool, "note": 글}].
+    한도가 남았는지는 구글이 알려 주지 않아 여기서는 키를 쓸 수 있는지만 본다."""
+    from app.credentials import masked
+    from app.llm_gemini import split_keys
+
+    out = []
+    for k in split_keys(gemini_key_source()[0]):
+        try:
+            n = len(gemini_models(k))
+            out.append({"key": masked(k), "ok": n > 0, "note": f"쓸 수 있음 · 모델 {n}개" if n else "쓸 수 있는 모델 없음"})
+        except Exception as e:  # noqa: BLE001
+            out.append({"key": masked(k), "ok": False, "note": str(getattr(e, "reason", e))[:200]})
+    return out
 
 
 def delete_gemini_key() -> None:
@@ -358,9 +428,14 @@ __all__ = [
     "save_translate_engine",
     "save_ai_models",
     "claude_model_choices",
+    "gemini_model_choices",
     "model_slot",
     "local_models",
     "gemini_key_status",
+    "gemini_key_list",
+    "add_gemini_key",
+    "remove_gemini_key",
+    "check_gemini_keys",
     "save_gemini_key",
     "set_gemini_key",
     "delete_gemini_key",
