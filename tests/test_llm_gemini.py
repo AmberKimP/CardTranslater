@@ -228,7 +228,7 @@ def test_no_fallback_when_not_allowed_or_nothing_to_fall_to(serve):
 def test_network_failure_does_not_fall_back(serve, monkeypatch):
     c = GeminiClient("k", model=FLASH)
     sent = []
-    monkeypatch.setattr(c, "_generate", lambda parts, schema, model, system, use_schema: (
+    monkeypatch.setattr(c, "_generate", lambda parts, schema, model, system, use_schema, key_no=0: (
         sent.append(model), (_ for _ in ()).throw(Paused("Gemini 서버에 연결할 수 없습니다", 120)))[1])
     with pytest.raises(Paused, match="연결"):
         c.ask_json("p", SCHEMA, "claude-opus-5-5", "s")
@@ -733,7 +733,7 @@ def test_key_is_stored_encrypted_apart_from_anthropic_key(serve):
     if sys.platform == "win32":  # DPAPI로 암호화해 파일에 키가 그대로 보이지 않는다
         assert b"my-gemini-key" not in credentials.key_path("gemini").read_bytes()
     st = service.gemini_key_status()
-    assert st == {"present": True, "where": "저장한 키", "masked": "my-gemi…cdef"}
+    assert st == {"present": True, "where": "저장한 키", "masked": "my-gemi…cdef", "count": 1}
     service.delete_gemini_key()
     assert not service.gemini_key_status()["present"]
 
@@ -781,3 +781,109 @@ def test_cell_table_knows_gemini_reading_kinds():
     assert _reader_kind("gemini-3.1-pro-preview") == "opus"
     assert _reader_kind("gemini-3.8-flash") == "sonnet" and _reader_kind("gemini-3.5-flash-lite") == "sonnet"
     assert _reader_kind("claude-opus-5-5") == "opus" and _reader_kind("지금 원문") == ""
+
+
+def test_cancel_works_while_waiting_for_answer(monkeypatch):
+    """서버가 답하지 않고 붙잡고 있어도 취소하면 1초 안팎에 멈춘다 (예전에는 시간 초과 300초까지 기다렸다)."""
+    import time
+
+    from app.progress import CancelToken, Cancelled, cancelling
+
+    release = threading.Event()
+
+    def hang(req, timeout):
+        release.wait(10)
+        raise TimeoutError
+
+    monkeypatch.setattr(llm_gemini.urllib.request, "urlopen", hang)
+    c = GeminiClient("k")
+    tok = CancelToken()
+    threading.Timer(0.2, tok.cancel).start()
+    t0 = time.monotonic()
+    with cancelling(tok), pytest.raises(Cancelled):
+        c._call("POST", "/models/m:generateContent", {}, 300)
+    release.set()
+    assert time.monotonic() - t0 < 3
+
+
+# ---------------------------------------------------------------- Downloader-Translator에서 가져온 판정
+def test_spending_cap_429_is_not_retried(serve):
+    srv = serve(lambda p, b: _err(429, "RESOURCE_EXHAUSTED", "Your project has exceeded its monthly spending cap."))
+    with pytest.raises(NotAvailable, match="지출 한도"):
+        _client(srv).ask_json("p", SCHEMA, FLASH, "s")
+    assert len(srv.calls) == 1 and serve.waits == []
+
+
+def test_limit_zero_falls_back_without_waiting(serve):
+    srv = serve(lambda p, b: _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded for metric x, limit: 0, model: pro")
+                if PRO in p else _ok('{"a": "f"}'))
+    data, _spent = GeminiClient("k", model=FLASH, base_url=srv.url).ask_json("p", SCHEMA, PRO, "s")
+    assert data == {"a": "f"} and serve.waits == [] and _models_sent(srv) == [PRO, FLASH]
+
+
+def test_location_not_supported_is_not_available(serve):
+    srv = serve(lambda p, b: _err(400, "INVALID_ARGUMENT", "User location is not supported for the API use."))
+    with pytest.raises(NotAvailable):
+        _client(srv).ask_json("p", SCHEMA, FLASH, "s")
+
+
+def test_batch_item_grpc_code_becomes_http():
+    assert llm_gemini._batch_item({"key": "page-1", "error": {"code": 3, "message": "bad"}})[2].startswith("400")
+    assert llm_gemini._batch_item({"key": "page-1", "error": {"code": 14, "message": "x"}})[2].startswith("503")
+
+
+def test_batch_get_retries_transient_error(serve):
+    n = {"i": 0}
+
+    def answer(p, b):
+        n["i"] += 1
+        return _err(503, "UNAVAILABLE", "busy") if n["i"] == 1 else (200, {"state": "JOB_STATE_RUNNING"})
+    srv = serve(answer)
+    assert GeminiClient("k", base_url=srv.url).batch_get("batches/x") == ("RUNNING", None)
+    assert serve.waits == [llm_gemini.BATCH_GET_WAITS[0]]
+
+
+# ---------------------------------------------------------------- 키 여러 개 (막히면 다음 키로)
+QUOTA_MIN = _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [
+    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "20s"}])
+
+
+def _keys_sent(srv):
+    return [h["x-goog-api-key"] for _p, h, b in srv.calls if b is not None]
+
+
+def test_split_keys():
+    assert llm_gemini.split_keys(" a, b\nc ;a ") == ["a", "b", "c"] and llm_gemini.split_keys("") == []
+
+
+def test_minute_quota_switches_key_without_waiting_and_remembers(serve):
+    srv = serve(lambda p, b: QUOTA_MIN if b is not None and srv.calls[-1][1]["x-goog-api-key"] == "k1"
+                else _ok('{"a": "b"}'))
+    c = GeminiClient("k1, k2", base_url=srv.url)
+    assert c.ask_json("p", SCHEMA, FLASH, "s")[0] == {"a": "b"}
+    assert c.ask_json("p", SCHEMA, FLASH, "s")[0] == {"a": "b"}
+    assert _keys_sent(srv) == ["k1", "k2", "k2"] and serve.waits == []  # 막힌 k1은 다시 두드리지 않는다
+
+
+def test_bad_key_is_dropped_and_next_key_used(serve):
+    srv = serve(lambda p, b: _err(403, "PERMISSION_DENIED") if srv.calls[-1][1]["x-goog-api-key"] == "k1"
+                else _ok('{"a": "b"}'))
+    c = GeminiClient("k1\nk2", base_url=srv.url)
+    c.ask_json("p", SCHEMA, FLASH, "s")
+    c.ask_json("p", SCHEMA, FLASH, "s")
+    assert _keys_sent(srv) == ["k1", "k2", "k2"]
+
+
+def test_all_keys_bad_stops(serve):
+    srv = serve(lambda p, b: _err(403, "PERMISSION_DENIED"))
+    with pytest.raises(NotAvailable, match="키"):
+        GeminiClient("k1,k2", base_url=srv.url).ask_json("p", SCHEMA, FLASH, "s")
+    assert _keys_sent(srv) == ["k1", "k2"]
+
+
+def test_daily_quota_on_all_keys_then_falls_back_to_flash(serve):
+    srv = serve(lambda p, b: DAILY if PRO in p else _ok('{"a": "f"}'))
+    c = GeminiClient("k1,k2", model=FLASH, base_url=srv.url)
+    assert c.ask_json("p", SCHEMA, PRO, "s")[0] == {"a": "f"}
+    assert list(zip(_models_sent(srv), _keys_sent(srv))) == [(PRO, "k1"), (PRO, "k2"), (FLASH, "k1")]
+    assert c.is_resting(PRO)

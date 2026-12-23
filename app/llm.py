@@ -64,7 +64,7 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
             raise CardError(f"요청 오류: {getattr(e, 'message', e)}") from e
         raise p from e
     spent = message_cost(msg, params["model"])
-    if getattr(msg, "stop_reason", None) in ("refusal", "max_tokens"):
+    if getattr(msg, "stop_reason", None) in ("refusal", "max_tokens", "model_context_window_exceeded"):
         raise CardError(f"응답이 끝나지 않음: {msg.stop_reason}", spent_usd=spent)
     try:
         text = next(b.text for b in msg.content if getattr(b, "type", "") == "text")

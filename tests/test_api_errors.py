@@ -327,3 +327,23 @@ def test_refusal_without_output_is_billed_only_for_some_categories():
 def test_price_of_dated_and_unknown_models():
     assert price_of("claude-opus-5-20990101") == (5.0, 25.0) and price_of(MODEL) == (4.0, 20.0)
     assert price_of("claude-new", "claude-sonnet-5-5") == (2.0, 10.0)
+
+
+# ---------------------------------------------------------------- Downloader-Translator와 비교해 고친 것
+def test_403_permission_stops_instead_of_failing_each_card():
+    req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    resp = httpx2.Response(403, request=req, json={"type": "error", "error": {
+        "type": "permission_error", "message": "Your API key does not have permission to use the specified resource."}})
+    err = anthropic.PermissionDeniedError("denied", response=resp, body=resp.json())
+    with pytest.raises(NotAvailable, match="403"):
+        classify_error(err)
+
+
+def test_batch_errored_invalid_request_is_read_from_inner_error():
+    from anthropic.types.messages import MessageBatchErroredResult
+
+    from app.extract import _batch_error_type
+
+    r = MessageBatchErroredResult.model_validate({"type": "errored", "error": {
+        "type": "error", "error": {"type": "invalid_request_error", "message": "bad"}}})
+    assert _batch_error_type(r) == "invalid_request_error"

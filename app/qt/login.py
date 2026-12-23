@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 
 from app import service
 from app.qt import worker
-from app.qt.dialogs import PRIMARY_QSS, card, open_log_folder, page_title, show_error, show_failure, show_problem
+from app.qt.dialogs import GEMINI_KEYS_TIP, PRIMARY_QSS, card, open_log_folder, page_title, show_error, show_failure, show_problem
 
 
 # 시작 화면 그림 (exe에서는 assets/가 함께 묶인다: packaging/build.py)
@@ -95,7 +95,8 @@ class LoginDialog(QDialog):
         # ---- Gemini API 키 (새 단추·칸은 맨 뒤에 센다: 기존 단추 번호를 밀지 않게)
         self.g_key = QLineEdit()
         self.g_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.g_key.setPlaceholderText("Google AI Studio에서 만든 API 키 (붙여 넣기)")
+        self.g_key.setPlaceholderText("Google AI Studio에서 만든 API 키 (붙여 넣기, 여러 개는 쉼표로)")
+        self.g_key.setToolTip(GEMINI_KEYS_TIP)
         self.b_g_save = QPushButton("확인하고 저장")
         self.b_g_save.clicked.connect(self.save_gemini_key)
         self.g_status = QLabel()

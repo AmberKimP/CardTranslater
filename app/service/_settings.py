@@ -193,30 +193,45 @@ def gemini_key_status() -> dict:
     """{"present": bool, "where": 찾은 곳, "masked": 앞뒤 몇 글자만}. 키 값 자체는 돌려주지 않는다."""
     from app.credentials import masked
 
+    from app.llm_gemini import split_keys
+
     k, where = gemini_key_source()
-    return {"present": bool(k), "where": where, "masked": masked(k)}
+    keys = split_keys(k)
+    shown = masked(keys[0]) if keys else masked(k)
+    return {"present": bool(keys), "where": where, "count": len(keys),
+            "masked": shown + (f" 외 {len(keys) - 1}개" if len(keys) > 1 else "")}
 
 
 def save_gemini_key(key: str) -> Path:
     """Gemini API 키를 이 PC의 이 사용자만 풀 수 있게 암호화해 저장한다. 비었으면 ValueError."""
     from app.credentials import save_api_key
+    from app.llm_gemini import split_keys
 
-    return save_api_key(key, "gemini")
+    return save_api_key("\n".join(split_keys(key)), "gemini")  # 키 여러 개는 한 줄에 하나
 
 
 def set_gemini_key(key: str, *, validate: bool = True) -> tuple[bool, str]:
-    """Gemini API 키를 확인(모델 목록 받기: 요금 없음)한 뒤 암호화해 저장한다. (성공, 메시지)."""
-    key = (key or "").strip()
-    if not key:
+    """Gemini API 키를 확인(모델 목록 받기: 요금 없음)한 뒤 암호화해 저장한다. (성공, 메시지).
+    키 여러 개(쉼표·줄바꿈으로 나눔)는 하나씩 확인하고, 하나라도 안 되면 저장하지 않는다 (몇 번째인지 알린다)."""
+    from app.llm_gemini import split_keys
+
+    keys = split_keys(key)
+    if not keys:
         return False, "키를 붙여 넣으세요"
     if validate:
-        try:
-            names = gemini_models(key)
-        except Exception as e:  # noqa: BLE001
-            return False, f"키를 확인하지 못했습니다: {getattr(e, 'reason', e)}"
-        if not names:
-            return False, "이 키로 쓸 수 있는 Gemini 모델이 없습니다"
-    save_gemini_key(key)
+        for i, k in enumerate(keys, 1):
+            which = f"{i}번째 키" if len(keys) > 1 else "키"
+            try:
+                names = gemini_models(k)
+            except Exception as e:  # noqa: BLE001
+                return False, f"{which}를 확인하지 못했습니다: {getattr(e, 'reason', e)}"
+            if not names:
+                return False, f"{which}로 쓸 수 있는 Gemini 모델이 없습니다"
+    save_gemini_key("\n".join(keys))
+    if len(keys) > 1:
+        return True, (f"Gemini API 키 {len(keys)}개를 확인하고 저장했습니다. 한도는 구글 클라우드 프로젝트 단위라 "
+                      "같은 프로젝트의 키는 함께 막히며, 한도를 피하려고 무료 프로젝트를 여러 개 쓰면 "
+                      "구글 약관 위반으로 계정이 정지될 수 있습니다")
     return True, "Gemini API 키를 확인하고 저장했습니다"
 
 

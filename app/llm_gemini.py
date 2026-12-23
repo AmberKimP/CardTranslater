@@ -13,13 +13,20 @@
 - JSON은 generationConfig.responseJsonSchema로 요청하고, 거절되면 responseMimeType과 지시문의 스키마 설명으로 다시 묻는다.
   답은 늘 schema_error로 검사한다.
 - 오류: 키·권한·결제·모델 이름 -> NotAvailable, 한도(429)·과부하(5xx)·네트워크 -> 잠깐 쉬고 같은 키로 다시, 그래도
-  안 되면 Paused, 깨진 답·스키마 불일치·안전 차단 -> CardError.
+  안 되면 Paused, 깨진 답·스키마 불일치·안전 차단 -> CardError. 429라도 선불 크레딧 소진·지출 한도는 NotAvailable,
+  ‘limit: 0’(그 모델 한도가 아예 없음)은 기다리지 않고 다른 모델로 넘긴다. 일괄 작업 상태 보기(GET)는 일시 오류면
+  그 자리에서 몇 번 다시 본다. (Downloader-Translator의 오류 판정에서 가져옴, 2026-12-23)
 - 다른 모델로 넘기기 (조사 문서 4장): 한 모델의 한도·과부하가 다시 보내도 안 풀리면 Pro -> 설정의 모델로 한 번 넘긴다
   (모델마다 한도가 따로라 키를 바꾸는 것과 다르다). 막힌 모델은 다시 채워질 때까지 곧바로 대체 모델로 보낸다.
   네트워크·시간 초과·예산은 모델 탓이 아니라 넘기지 않는다. 두 번째 확인·칸 다시 읽기(fallback=False)는 넘기지 않는다:
   1차와 같은 모델로 다시 읽어 ‘같음’이 되면 확인이 아닌데 확인한 것처럼 남는다. 실제로 읽은 모델은 GeminiReply.model.
-- 한도는 키가 아니라 구글 클라우드 프로젝트 단위로 센다 (공식 문서, 2026-12-23). 키를 바꿔 한도를 피하지 않는다:
-  분당 한도는 알려 준 시간만 쉬고, 하루 한도는 태평양 시간 자정(다시 채워지는 때)까지 멈춘다.
+- 한도는 키가 아니라 구글 클라우드 프로젝트 단위로 센다 (공식 문서, 2026-12-23). 분당 한도는 알려 준 시간만 쉬고,
+  하루 한도는 태평양 시간 자정(다시 채워지는 때)까지 멈춘다.
+- 키 여러 개 (사용자 결정, 2026-12-23): 쉼표·줄바꿈으로 여러 키를 넣으면 한도·과부하가 난 키는 (키, 모델)마다
+  다시 채워질 때까지 쉬게 하고 다음 키로 같은 모델을 다시 보낸다 (분당 한도는 쉬지 않고 바로 넘긴다). 쓸 수 없는 키
+  (무효·권한·잔액·지출 한도)는 이 작업에서 뺀다. 모든 키가 막혀야 다른 모델로 넘기거나 멈춘다. 같은 프로젝트의 키는
+  한도를 함께 쓰므로 효과가 없고, 한도를 피하려고 무료 프로젝트를 여러 개 쓰는 것은 약관 위반이 될 수 있다
+  (화면에 알린다). 연결 시험·일괄 처리는 첫 키만 쓴다.
 - 일괄 처리 (조사 문서 6장): 바로 넣기 방식(요청을 몸통에 싣기)만 쓴다. 만들기는 멱등이 아니라 display_name에
   표시(token)를 붙여, 답을 못 받았으면 batch_find로 찾아본다. 결과의 비용은 BATCH_DISCOUNT를 곱한다. 상태·결과 필드는
   공식 문서 안에서도 이름이 달라(state·metadata.state, dest·response) 두 곳을 다 본다 (실제 키로 시험하지 못함).
@@ -32,6 +39,7 @@ import base64
 import http.client
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -77,6 +85,14 @@ MINUTE_WAIT_MAX_S = 65  # 분당 한도: 이보다 오래 기다리라면 멈춘
 RETRIES = 3  # 한도·과부하에서 같은 요청을 다시 보내는 횟수
 BUSY_WAITS = (5, 15, 30)  # 과부하(5xx)·네트워크에서 다시 보내기 전에 쉬는 초
 _DAILY = re.compile(r"per\s*day|perday|daily", re.I)
+# 선불 크레딧 소진·지출 한도 (429로 온다). 보통 429 문구에도 'billing details'가 있어 'billing'으로는 가리지 않는다
+_BILLING = re.compile(r"prepayment credits|credits are depleted|spending cap", re.I)
+# 이 키(프로젝트)에는 이 모델 한도가 아예 없음 (무료 등급에서 못 쓰는 모델 등): 기다려도 풀리지 않는다
+_NO_QUOTA = re.compile(r"\blimit:\s*0\b", re.I)
+_LOCATION = re.compile(r"location is not supported|user location|not available in your country", re.I)
+# 일괄 결과의 오류 번호는 gRPC 번호로 올 수 있다 (14=UNAVAILABLE 등): HTTP 번호로 바꿔 같은 판정을 쓴다
+_GRPC_TO_HTTP = {"3": 400, "4": 504, "5": 404, "7": 403, "8": 429, "9": 400, "13": 500, "14": 503, "16": 401}
+BATCH_GET_WAITS = (5, 15, 30)  # 일괄 작업 상태·결과를 볼 때 일시 오류면 그 자리에서 쉬고 다시 보는 초
 _SCHEMA_WORDS = re.compile(r"schema|response_?json|responseMimeType|response_?mime", re.I)
 
 
@@ -121,6 +137,11 @@ def _duration_s(text) -> float | None:
     return float(m.group(1)) if m else None
 
 
+def split_keys(text: str | None) -> list[str]:
+    """저장한 키 글 -> 키 목록 (쉼표·줄바꿈·빈칸으로 나눈다, 같은 키는 한 번만, 적은 순서대로)."""
+    return list(dict.fromkeys(k for k in re.split(r"[\s,;]+", text or "") if k))
+
+
 class BatchGone(Exception):
     """일괄 작업이 이 키(프로젝트)에 없음 (404): 다른 키로 보냈거나 지워짐."""
 
@@ -133,9 +154,14 @@ class _Retry(Exception):
     """잠깐 쉬고 다시 보낼 오류. wait_s: 쉴 초 (None이면 BUSY_WAITS), final: 다 쓰면 낼 Paused,
     model: 그 모델의 한도·과부하 (다 쓰면 다른 모델로 넘길 수 있다. 네트워크는 False)."""
 
-    def __init__(self, final: Paused, wait_s: float | None = None, model: bool = False):
+    def __init__(self, final: Paused, wait_s: float | None = None, model: bool = False, quota: bool = False):
         super().__init__(final.reason)
-        self.final, self.wait_s, self.model = final, wait_s, model
+        self.final, self.wait_s, self.model, self.quota = final, wait_s, model, quota  # quota: 분당 한도(429)
+
+
+class _KeyBad(NotAvailable):
+    """이 키를 쓸 수 없음 (무효·권한 없음·잔액 없음·지출 한도). 키가 여러 개면 이 키를 빼고 다음 키로 넘긴다.
+    NotAvailable이라 키가 하나뿐인 곳(연결 시험·일괄 처리)에서는 예전처럼 그대로 멈춘다."""
 
 
 class _ModelOut(Exception):
@@ -166,16 +192,20 @@ class GeminiClient:
 
     def __init__(self, api_key: str, timeout_s: float = TIMEOUT_S, base_url: str | None = None,
                  sleep=time.sleep, model: str | None = None, strong_model: str | None = None):
-        if not (api_key or "").strip():
+        self._keys = split_keys(api_key)
+        if not self._keys:
             raise NotAvailable(f"Gemini API 키가 없습니다 — {KEY_WHERE} 키를 넣으세요")
-        self._key = api_key.strip()
+        self._key = self._keys[0]  # 연결 시험·일괄 처리는 첫 키만 쓴다 (일괄 작업은 만든 키(프로젝트)에서만 보인다)
+        # 키 여러 개: 쓸 수 없는 키(번호)와 그 이유, (키 번호, 모델) -> 한도·과부하로 다시 써 볼 때 (time.monotonic)
+        self._dead: dict[int, NotAvailable] = {}
+        self._key_resting: dict[tuple[int, str], float] = {}
         self.timeout_s = timeout_s
         self.base_url = (base_url or BASE_URL).rstrip("/")  # 부를 때 읽는다 (테스트가 가짜 서버로 바꾼다)
         self._sleep = sleep
         # responseJsonSchema를 거절한 모델 (그 모델은 다시 보내지 않는다). 모델마다 따로이고, 여러 작업 스레드가
         # 함께 쓰므로 더하기만 한다 (한 스레드의 성공이 다른 스레드가 본 거절을 지우지 않게)
         self._schema_rejected: set[str] = set()
-        # 한도·과부하로 막힌 모델 -> 다시 보내 볼 때 (time.monotonic). 그때까지 넘길 수 있는 요청은 곧바로 대체 모델로
+        # 모든 키에서 한도·과부하로 막힌 모델 -> 다시 보내 볼 때. 그때까지 넘길 수 있는 요청은 곧바로 대체 모델로
         self._resting: dict[str, float] = {}
         self.model = (model or "").strip() or DEFAULT_MODEL
         self.strong_model = (strong_model or "").strip() or STRONG_MODEL
@@ -193,7 +223,20 @@ class GeminiClient:
 
     def is_resting(self, model: str) -> bool:
         """model이 한도·과부하로 막혀 있나 (그동안 넘길 수 있는 요청은 대체 모델이 답한다)."""
-        return self._resting.get(model, 0.0) > time.monotonic()
+        return self._fresh_key(model) is None
+
+    def _alive(self) -> list[int]:
+        return [i for i in range(len(self._keys)) if i not in self._dead]
+
+    def _fresh_key(self, model: str, but: int | None = None) -> int | None:
+        """model을 지금 보낼 수 있는 키 번호 (막히지 않은 첫 키, but은 빼고). 없으면 None."""
+        now = time.monotonic()
+        if self._resting.get(model, 0.0) > now:
+            return None
+        for i in self._alive():
+            if i != but and self._key_resting.get((i, model), 0.0) <= now:
+                return i
+        return None
 
     def models(self) -> list[str]:
         """키로 쓸 수 있는 생성 모델 이름들 (연결 시험: 키가 있는지만 확인된다)."""
@@ -261,15 +304,34 @@ class GeminiClient:
         costs.check(self)  # 프로젝트 예산에 닿았으면 Paused
         asked = model
         alt = self.fallback_for(model) if fallback else None
-        if alt and self._resting.get(model, 0.0) > time.monotonic():  # 막힌 모델: 다시 두드리지 않는다
+        if alt and self._fresh_key(model) is None:  # 모든 키에서 막힌 모델: 다시 두드리지 않는다
             model = alt
+        switched = 0
         while True:
+            alive = self._alive()
+            if not alive:  # 모든 키를 쓸 수 없음: 마지막 이유로 멈춘다
+                raise list(self._dead.values())[-1]
+            k = self._fresh_key(model)
+            k = alive[0] if k is None else k  # 넘길 모델이 없으면 막혔어도 한 번 보내 본다 (예전과 같다)
             try:
-                d = self._send(parts, schema, model, system)
+                d = self._send(parts, schema, model, system, k)
                 break
+            except _KeyBad as e:
+                self._dead[k] = e
+                if not self._alive():
+                    raise
+                switched += 1
+                eventlog.add(key_switches=switched)
             except _ModelOut as e:
                 wait = e.final.retry_after_s or 60.0
-                self._resting[model] = max(self._resting.get(model, 0.0), time.monotonic() + wait)
+                until = time.monotonic() + wait
+                self._key_resting[(k, model)] = max(self._key_resting.get((k, model), 0.0), until)
+                if self._fresh_key(model) is not None:  # 다른 키(프로젝트)로 같은 모델을 다시
+                    switched += 1
+                    eventlog.add(key_switches=switched)
+                    continue
+                self._resting[model] = max(self._resting.get(model, 0.0),
+                                           min(self._key_resting.get((i, model), until) for i in self._alive()))
                 alt = self.fallback_for(model) if fallback and model == asked else None  # 한 번만 넘긴다
                 if not alt:
                     raise e.final from None
@@ -365,12 +427,20 @@ class GeminiClient:
         return GeminiReply(data, model, spent, usage)
 
     def _batch_call(self, method: str, path: str, body: dict | None) -> dict:
-        try:
-            return self._call(method, path, body, self.timeout_s)
-        except (_Retry, _ModelOut) as r:  # 일괄 요청은 그 자리에서 다시 보내지 않는다 (다시 실행하면 이어 간다)
-            raise r.final from None
-        except _Rejected as e:
-            raise CardError(f"Gemini가 일괄 요청을 거절했습니다: {e}") from None
+        # 만들기(POST)는 그 자리에서 다시 보내지 않는다 (멱등이 아니다. 다시 실행하면 batch_find로 찾아 이어 간다).
+        # 상태 보기(GET)는 몇 번 쉬고 다시 본다: 한 번의 일시 오류로 일괄 작업 받아 오기 전체를 멈추지 않게
+        waits = BATCH_GET_WAITS if method == "GET" else ()
+        for attempt in range(len(waits) + 1):
+            try:
+                return self._call(method, path, body, self.timeout_s)
+            except (_Retry, _ModelOut) as r:
+                if attempt == len(waits) or isinstance(r, _ModelOut):
+                    raise r.final from None
+                eventlog.add(retries=attempt + 1)
+                self._wait(waits[attempt])
+            except _Rejected as e:
+                raise CardError(f"Gemini가 일괄 요청을 거절했습니다: {e}") from None
+        raise AssertionError("닿지 않음")
 
     def _download_jsonl(self, file_name: str) -> list[dict]:
         root = self.base_url.rsplit("/", 1)[0]  # …/v1beta -> …
@@ -394,12 +464,12 @@ class GeminiClient:
                 rows.append(x)
         return rows
 
-    def _send(self, parts: list[dict], schema: dict, model: str, system: str) -> dict:
+    def _send(self, parts: list[dict], schema: dict, model: str, system: str, key_no: int = 0) -> dict:
         """스키마 방식으로 보내고, 모델이 스키마 필드를 거절하면 지시문 방식으로 다시 보낸다."""
         use_schema = model not in self._schema_rejected
         while True:
             try:
-                return self._generate(parts, schema, model, system, use_schema)
+                return self._generate(parts, schema, model, system, use_schema, key_no)
             except _Rejected as e:
                 if not use_schema:
                     raise CardError(f"Gemini가 요청을 거절했습니다: {e}") from None
@@ -418,15 +488,18 @@ class GeminiClient:
                 "generationConfig": cfg}
         return body
 
-    def _generate(self, parts: list[dict], schema: dict, model: str, system: str, use_schema: bool) -> dict:
+    def _generate(self, parts: list[dict], schema: dict, model: str, system: str, use_schema: bool,
+                  key_no: int = 0) -> dict:
         body = self._body(parts, schema, system, use_schema)
         path = f"/models/{urllib.parse.quote(model, safe='-._')}:generateContent"
         waited = 0.0
         for attempt in range(RETRIES + 1):
             try:
-                return self._call("POST", path, body, self.timeout_s)
+                return self._call("POST", path, body, self.timeout_s, self._keys[key_no])
             except _Retry as r:
-                if attempt == RETRIES or (r.wait_s or 0) > MINUTE_WAIT_MAX_S:
+                # 분당 한도에 다른 키가 있으면 쉬지 않고 바로 그 키로 (_ask가 넘긴다)
+                other = r.quota and self._fresh_key(model, but=key_no) is not None
+                if other or attempt == RETRIES or (r.wait_s or 0) > MINUTE_WAIT_MAX_S:
                     raise (_ModelOut(r.final) if r.model else r.final) from None
                 wait = r.wait_s if r.wait_s is not None else BUSY_WAITS[min(attempt, len(BUSY_WAITS) - 1)]
                 waited += wait
@@ -442,15 +515,41 @@ class GeminiClient:
                 cancel.check()
             self._sleep(min(1.0, left))
 
-    def _call(self, method: str, path: str, body: dict | None, timeout: float) -> dict:
+    def _open(self, req, timeout: float) -> bytes:
+        """요청을 보내고 답을 받는다. 작업에 취소가 걸려 있으면 답을 기다리는 동안에도 1초마다 취소를 본다
+        (서버가 요청을 받아 놓고 답하지 않으면 시간 초과까지 몇 분 동안 취소가 먹지 않았다). 취소하면 그 요청은 버린다."""
+        def fetch() -> bytes:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+
+        cancel = active_cancel()
+        if cancel is None:
+            return fetch()
+        box: dict = {}
+
+        def run():
+            try:
+                box["raw"] = fetch()
+            except BaseException as e:  # 기다리는 쪽에서 다시 낸다
+                box["err"] = e
+
+        t = threading.Thread(target=run, name="gemini-request", daemon=True)
+        t.start()
+        while t.is_alive():
+            cancel.check()
+            t.join(1.0)
+        if "err" in box:
+            raise box["err"]
+        return box["raw"]
+
+    def _call(self, method: str, path: str, body: dict | None, timeout: float, key: str | None = None) -> dict:
         req = urllib.request.Request(
             self.base_url + path, None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            {"Content-Type": "application/json", "x-goog-api-key": self._key}, method=method)
+            {"Content-Type": "application/json", "x-goog-api-key": key or self._key}, method=method)
         # 시간 초과는 다시 보내지 않고 멈춘다: 긴 답·긴 생각 탓이면 다시 보내도 또 넘기고, 그동안 취소도 못 한다
         slow = Paused(f"Gemini가 {timeout:g}초 안에 답하지 않았습니다. 잠시 뒤 다시 하세요", 120)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                raw = r.read()
+            raw = self._open(req, timeout)
         except urllib.error.HTTPError as e:
             raise _http_error(e, body is not None) from None
         except TimeoutError:
@@ -494,7 +593,9 @@ def _batch_item(x: dict) -> tuple[str | None, dict | None, str]:
     msg = ""
     if x.get("error") or resp is None:
         e = x["error"] if isinstance(x.get("error"), dict) else {"message": str(x.get("error") or "답 없음")}
-        msg = eventlog.outside_text(f"{e.get('code', '')} {e.get('message', '')}".strip()[:300])
+        code = str(e.get("code", ""))
+        code = str(_GRPC_TO_HTTP.get(code, code))
+        msg = eventlog.outside_text(f"{code} {e.get('message', '')}".strip()[:300])
     return (str(key) if key else None), resp, msg
 
 
@@ -525,12 +626,13 @@ def _http_error(e: urllib.error.HTTPError, is_post: bool) -> Exception:
     details = err.get("details") if isinstance(err.get("details"), list) else []
     reasons = {str(x.get("reason")) for x in details if isinstance(x, dict) and x.get("reason")}
     if "API_KEY_INVALID" in reasons or e.code in (401, 403):
-        return NotAvailable(f"Gemini API 키를 쓸 수 없습니다 ({e.code}): {msg}. {KEY_WHERE} 키를 확인하세요")
-    if e.code == 402:
-        return NotAvailable(f"Gemini 선불 잔액이 없습니다 (402): {msg}. Google AI Studio에서 결제를 확인하세요")
+        return _KeyBad(f"Gemini API 키를 쓸 수 없습니다 ({e.code}): {msg}. {KEY_WHERE} 키를 확인하세요")
+    if e.code == 402 or _BILLING.search(msg):
+        return _KeyBad(f"Gemini 선불 잔액이 없거나 지출 한도에 닿았습니다 ({e.code}): {msg}. "
+                            "Google AI Studio에서 결제를 확인하세요")
     if e.code == 404:
         return NotAvailable(f"Gemini 모델을 찾을 수 없습니다 (404): {msg}. 설정에서 ‘연결 시험’으로 모델을 고르세요")
-    if e.code == 400 and status == "FAILED_PRECONDITION":
+    if e.code == 400 and (status == "FAILED_PRECONDITION" or _LOCATION.search(msg)):
         return NotAvailable(f"Gemini를 쓸 수 없습니다: {msg}")
     if e.code == 429:
         return _quota(details, msg)
@@ -553,12 +655,16 @@ def _quota(details: list, msg: str) -> Exception:
             if isinstance(v, dict):
                 quota_ids.append(f"{v.get('quotaId', '')} {v.get('quotaMetric', '')}")
     eventlog.add(quota=" | ".join(q.strip() for q in quota_ids)[:200] or None)
+    if _NO_QUOTA.search(msg):
+        return _ModelOut(Paused(f"이 Gemini 키(프로젝트)에는 이 모델의 한도가 없습니다 (무료 등급에서 못 쓰는 모델일 수 "
+                                f"있습니다). 설정에서 다른 모델을 고르거나 결제를 연결하세요: {msg}",
+                                seconds_to_pacific_midnight()))
     if any(_DAILY.search(q) for q in quota_ids) or (not quota_ids and _DAILY.search(msg)):
         wait = seconds_to_pacific_midnight()
         return _ModelOut(Paused(f"Gemini 하루 한도에 닿았습니다. 태평양 시간 자정(약 {wait / 3600:.0f}시간 뒤)에 다시 "
                                 f"채워집니다. 결제를 연결하면 한도가 크게 오릅니다: {msg}", wait))
     return _Retry(Paused(f"Gemini 분당 한도에 닿았습니다. 잠시 뒤 다시 하세요: {msg}", max(60.0, retry or 60)),
-                  wait_s=retry if retry is not None else 30, model=True)
+                  wait_s=retry if retry is not None else 30, model=True, quota=True)
 
 
 def _error_body(e: urllib.error.HTTPError) -> dict:

@@ -380,8 +380,8 @@ def parse_response(msg, region_kinds: dict, no_icons=()) -> dict:
     """응답 -> {영역: {"source", "uncertain", "note"}}. 태그 영역은 줄마다 하나씩 목록으로."""
     if getattr(msg, "stop_reason", None) == "refusal":
         raise ValueError("모델이 응답을 거절함")
-    if getattr(msg, "stop_reason", None) == "max_tokens":
-        raise ValueError("응답이 max_tokens에서 잘림")
+    if getattr(msg, "stop_reason", None) in ("max_tokens", "model_context_window_exceeded"):
+        raise ValueError(f"응답이 잘림 ({msg.stop_reason})")
     text = next(b.text for b in msg.content if getattr(b, "type", "") == "text")
     return regions_from_json(json.loads(text), region_kinds, no_icons)
 
@@ -706,6 +706,14 @@ STREAM_ERROR_STATUS = {  # 응답을 받는 중에 온 오류의 종류(error.ty
 }
 
 
+def _batch_error_type(result) -> str:
+    """일괄 결과(errored)의 오류 종류. SDK는 ErrorResponse(type="error") 안의 error.type에 둔다
+    (예전에는 바깥 type만 봐서 늘 "error"였고, 잘못된 요청의 카드를 실패로 두지 않아 다시 실행할 때마다 또 보냈다)."""
+    outer = getattr(result, "error", None)
+    inner = getattr(outer, "error", None)
+    return str(getattr(inner, "type", None) or getattr(outer, "type", "") or "")
+
+
 def classify_error(e: Exception) -> Paused | None:
     """멈추고 나중에 이어 할 오류면 Paused, 그 카드만 실패로 볼 오류면 None. 모델·주소를 찾지 못하면 NotAvailable을,
     그 밖은 그대로 던진다.
@@ -739,7 +747,11 @@ def classify_error(e: Exception) -> Paused | None:
         from app.extract_cc import NotAvailable
 
         raise NotAvailable(f"이 API 키로 쓸 수 없는 모델이거나 주소가 틀렸습니다(404): {e.message}") from e
-    if code in (400, 403, 413, 422):
+    if code == 403:  # 키에 권한이 없음 (크레딧 부족은 위에서 갈랐다): 카드마다 실패로 쌓지 않고 멈춘다
+        from app.extract_cc import NotAvailable
+
+        raise NotAvailable(f"이 API 키로는 이 요청을 할 권한이 없습니다(403): {e.message}") from e
+    if code in (400, 413, 422):
         return None  # 이 카드의 요청 문제(너무 큼 등): 그 카드만 실패로 표시하고 계속
     raise e  # 키 문제(401) 등: 기다려도 안 풀린다
 
@@ -864,7 +876,8 @@ class ExtractRunResult:
 
 
 @eventlog.traced("file", lambda project, pages, client, *, batch=False, model=MODEL, **k: {
-    "step": "extract", **eventlog.where(project.root), "pages": len(pages), "batch": batch, "model": model,
+    "step": "extract", **eventlog.where(project.root), "pages": len(pages), "batch": batch,
+    "model": client.model_for(model) if hasattr(client, "model_for") else model,
     "engine": getattr(client, "engine", "api")})
 def run_extract(project, pages: list[int], client, *, batch: bool = False, budget_usd: float | None = None,
                 retry_failed: bool = False, model: str = MODEL, out_dir: Path | None = None,
@@ -1045,7 +1058,7 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
                         continue
                     st.spent_usd += _write_page(base, pno, regions, r.result.message, batch=True)
                     done.add(pno)
-                elif kind == "errored" and getattr(r.result.error, "type", "") == "invalid_request":
+                elif kind == "errored" and _batch_error_type(r.result) in ("invalid_request_error", "invalid_request"):
                     st.failed[pno] = "요청 오류(일괄)"
                 # 그 밖(서버 오류·취소·만료)은 남은 카드로 두어 다시 보낸다
             op.add(cards=len(st.batch["pages"]), cost_usd=round(st.spent_usd - spent0, 6), **used)
@@ -1264,18 +1277,25 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
     engine = getattr(client, "engine", "claude-code")
     who = ENGINE_NAMES.get(engine, engine)
 
+    # 지금 답을 기다리는 쪽들: 여러 장을 함께 읽을 때 마지막 쪽만 보이면 그 쪽에서 멈춘 것처럼 보인다
+    reading: list[int] = []
+
     def before(i, pno):
+        reading.append(pno)
         if progress:
-            progress(ProgressEvent("extract", i, len(todo), f"{pno}쪽 글자 읽는 중 ({who})", pno))
+            pages_txt = "·".join(map(str, sorted(reading)))
+            progress(ProgressEvent("extract", i, len(todo), f"{pages_txt}쪽 글자 읽는 중 ({who})", pno))
 
     def prepare(pno):  # 주 스레드: 영역 이미지 만들기 (PyMuPDF)
         if not project.template.has_regions(pno):
+            reading.remove(pno)  # 보내지 않는 쪽: finish가 불리지 않는다
             st.failed[pno] = NO_REGIONS
             st.save(spath)
             return None
         color_tags = tags_from_colors(project, pno, src_doc)
         to_read = [r for r in project.template.regions_for(pno) if r.name not in color_tags]
         if not to_read:
+            reading.remove(pno)
             _write_plain(base, pno, color_tags, model, "colors")
             done.add(pno)
             st.save(spath)
@@ -1298,6 +1318,8 @@ def _run_claude_code(project, pages, client, st, spath, done, kinds, src_doc, re
 
     def finish(pno, reply, exc):  # 주 스레드: 결과 저장·상태
         color_tags = tags_of.pop(pno, {})
+        if pno in reading:
+            reading.remove(pno)
         if exc is not None:
             if isinstance(exc, CardError):
                 st.failed[pno] = str(exc)

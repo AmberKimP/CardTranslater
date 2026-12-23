@@ -45,6 +45,10 @@ def install_korean(app=None) -> bool:
 
 
 # 화면 색 약속: 주 버튼 파랑, 끝난 단계 연두(#D9EAD3), 확인할 것 노랑(#FFE066)·주황(#F4B183)
+# Gemini 키 칸의 풍선 도움말 (로그인 창·설정 창)
+GEMINI_KEYS_TIP = ("키를 쉼표나 줄바꿈으로 여러 개 넣으면, 한 키가 한도·과부하로 막히거나 쓸 수 없게 되면 다음 키로 넘깁니다.\n"
+                   "한도는 키가 아니라 구글 클라우드 프로젝트 단위라, 같은 프로젝트의 키는 함께 막혀 효과가 없습니다.\n"
+                   "주의: 한도를 피하려고 무료 프로젝트를 여러 개 돌려 쓰면 구글 약관 위반으로 계정이 정지될 수 있습니다.")
 PRIMARY_QSS = ("QPushButton { background: #0071E3; color: white; font-weight: bold; border: 1px solid #0071E3;"
                " border-radius: 8px; padding: 6px 18px; min-height: 22px; }"
                "QPushButton:hover { background: #0062C4; border-color: #0062C4; }"
@@ -1299,7 +1303,8 @@ class SettingsDialog(QDialog):
         self.gemini_key = QLineEdit()
         self.gemini_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.gemini_key.setPlaceholderText(f"저장됨 ({gk['where']}: {gk['masked']}) — 바꿀 때만 넣으세요" if gk["present"]
-                                           else "Google AI Studio에서 만든 API 키")
+                                           else "Google AI Studio에서 만든 API 키 (여러 개는 쉼표로)")
+        self.gemini_key.setToolTip(GEMINI_KEYS_TIP)
         self.gemini_model = QComboBox()
         self.gemini_model.setEditable(True)
         self.gemini_model.setEditText(s.gemini_model)
