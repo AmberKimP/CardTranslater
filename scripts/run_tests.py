@@ -27,6 +27,7 @@ PARTS = 4  # 전체를 돌릴 때 동시에 띄우는 pytest 수
 GROUPS: dict[str, list[str]] = {
     "base": ["layers", "service_exports", "licenses", "version"],  # 1초 남짓이라 늘 함께 돈다
     "extract": ["extract", "api_*", "cancel_claude", "reread_settle", "region_text_only", "local_read_script", "llm_local", "llm_gemini",
+                "ai_models",
                 "source_check*", "big_icon_lines", "safe_results", "icon_reread_*", "claude_setup"],
     "icons": ["icon*", "source_check*", "big_icon_lines", "card_*", "fill_icon_names_rows", "keep_paragraphs",
               "compose_*icon*", "reread_settle", "erase_speed"],

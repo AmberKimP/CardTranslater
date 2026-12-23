@@ -31,6 +31,7 @@ from app import costs, eventlog, formats
 from app.jsonio import write_json
 from app.progress import Cancelled, active_cancel
 from app.regions import text_only
+from app.settings import claude_model
 
 log = logging.getLogger("cardtranslater.extract")
 
@@ -301,7 +302,7 @@ def build_params(project, page_no: int, src_doc, model: str = MODEL, regions=Non
         }})
     content.append({"type": "text", "text": "Return one entry per region, in the order given."})
     return {
-        "model": model,
+        "model": claude_model(model),  # 저렴·고급 자리 -> 설정의 모델
         "max_tokens": 16000,
         "system": SYSTEM_PROMPT,
         "messages": [{"role": "user", "content": content}],
@@ -656,6 +657,8 @@ def send_message(client, params: dict, fallback: bool = False):
     완성된 메시지를 돌려준다. fallback이면 거절 시 서버가 대체 모델로 다시 하는 베타를 쓴다.
     stream이 없는 클라이언트(테스트의 가짜 등)는 create로.
     취소하면(active_cancel) 다음 응답 조각이 올 때 연결을 닫고 Cancelled: 첫 조각을 기다리는 동안은 바로 끊지 못한다."""
+    # 부르는 쪽은 자리(설정 전) 모델로 정한다: 설정에서 대체를 못 쓰는 모델(Haiku 등)을 골랐으면 끈다
+    fallback = fallback and params.get("model") in SERVER_FALLBACK_MODELS
     api = client.beta.messages if fallback else client.messages
     kw = {"betas": [FALLBACK_BETA], "fallbacks": "default"} if fallback else {}
     stream = getattr(api, "stream", None)
@@ -752,9 +755,10 @@ ENGINE_NAMES = {"claude-code": "Claude Code", "gemini": "Gemini", "api": "Claude
 
 
 def actual_model(client, model: str) -> str:
-    """client가 실제로 쓸 모델 (Gemini는 Claude 모델 ID를 자기 모델로 바꾼다: app.llm_gemini.GeminiClient.model_for)."""
-    f = getattr(client, "model_for", None)
-    return f(model) if callable(f) else model
+    """client가 실제로 쓸 모델 (Gemini는 Claude 모델 ID를 자기 모델로 바꾼다: app.llm_gemini.GeminiClient.model_for.
+    Claude는 저렴·고급 자리를 설정의 모델로: app.settings.claude_model)."""
+    f =getattr(client, "model_for", None)
+    return f(model) if callable(f) else claude_model(model)
 
 
 def extract_workers(engine: str) -> int:
@@ -956,7 +960,7 @@ def run_extract(project, pages: list[int], client, *, batch: bool = False, budge
                 regions = {**parse_response(msg, kinds, no_icon_names(project, pno)), **color_tags}
             except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:
                 st.failed[pno] = f"응답 오류: {e}"
-                st.spent_usd += message_cost(msg, model)
+                st.spent_usd += message_cost(msg, claude_model(model))
                 st.save(spath)
                 return
             with tm.part("저장"):
@@ -1023,7 +1027,7 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
                             regions.update(json.loads(ct.read_text(encoding="utf-8")))
                     except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:
                         st.failed[pno] = f"응답 오류: {e}"
-                        st.spent_usd += message_cost(r.result.message, model, batch=True)
+                        st.spent_usd += message_cost(r.result.message, claude_model(model), batch=True)
                         continue
                     st.spent_usd += _write_page(base, pno, regions, r.result.message, batch=True)
                     done.add(pno)
@@ -1040,7 +1044,8 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
         return result("done")
     costs.check(client)  # 일괄 처리는 send_message를 지나지 않는다
     if budget_usd is not None:
-        est = _avg_cost(base, model) or _default_cost(model) * 0.5
+        sent = claude_model(model)  # 기록에는 설정의 모델 이름이 남는다
+        est = _avg_cost(base, sent) or _default_cost(sent) * 0.5
         can = int(max(0.0, budget_usd - st.spent_usd) // est)
         if can <= 0:
             raise Paused(f"정한 예산(${budget_usd:.2f})에 도달")
@@ -1246,8 +1251,8 @@ def learn_tag_colors(project, src_doc, known: dict, tol: float = TAG_COLOR_TOL) 
 
 
 def _default_cost(model: str) -> float:
-    """카드 한 장 추정 비용 (입력 2,000 + 출력 600 토큰)."""
-    pin, pout = PRICE_PER_MTOK[model]
+    """카드 한 장 추정 비용 (입력 2,000 + 출력 600 토큰). 단가를 모르는 모델(설정 창에서 적은 ID)은 Opus 단가."""
+    pin, pout = price_of(model)
     return (2000 * pin + 600 * pout) / 1_000_000
 
 
@@ -1503,11 +1508,14 @@ def _prepare_read(client, project, pno, src_doc, model, base, regions):
     no_icons = {r.name for r in regions if text_only(r)}
     if getattr(client, "engine", "api") in CARD_BY_CARD_ENGINES:
         args = (project, pno, src_doc, model, base, output_schema(regions), regions)
+        # 두 번째 확인·칸 다시 읽기: 고른 모델이 막혀도 다른 모델로 넘기지 않는다 (1차와 같은 모델로 다시 읽어
+        # ‘같음’이 되면 확인한 것처럼 남고, 기록의 모델 이름도 틀린다). Gemini만 넘기기가 있다
+        kw = {"fallback": False} if getattr(client, "engine", "") == "gemini" else {}
         if hasattr(client, "prepare_card") and hasattr(client, "run_card"):
-            prepared = client.prepare_card(*args)
+            prepared = client.prepare_card(*args, **kw)
             call = lambda: client.run_card(prepared)  # noqa: E731
         else:
-            reply0 = client.read_card(*args)  # 나눠 부를 수 없는 클라이언트: 여기서 읽는다
+            reply0 = client.read_card(*args, **kw)  # 나눠 부를 수 없는 클라이언트: 여기서 읽는다
             call = lambda: reply0  # noqa: E731
 
         def run_cc():
@@ -1528,7 +1536,7 @@ def _prepare_read(client, project, pno, src_doc, model, base, regions):
             if p is None:
                 raise CardError(f"요청 오류: {getattr(e, 'message', e)}") from e
             raise p from e
-        c = message_cost(msg, model)
+        c = message_cost(msg, claude_model(model))
         try:
             return parse_response(msg, kinds, no_icons), c, 0.0
         except (ValueError, KeyError, StopIteration, json.JSONDecodeError) as e:

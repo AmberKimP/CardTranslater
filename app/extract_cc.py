@@ -170,7 +170,9 @@ class ClaudeCodeClient:
                      regions=None) -> tuple:
         """영역 이미지를 만들고 실행할 명령을 정한다 (PDF를 다루므로 주 스레드에서). run_card로 실행한다."""
         from app.extract import region_hint
+        from app.settings import claude_model
 
+        model = claude_model(model)  # 저렴·고급 자리 -> 설정의 모델 (답의 model도 실제로 쓴 모델)
         regions = project.template.regions_for(page_no) if regions is None else regions
         crop_dir = Path(work_dir) / "crops" / f"page-{page_no:03d}"
         crop_dir.mkdir(parents=True, exist_ok=True)
@@ -219,6 +221,9 @@ class ClaudeCodeClient:
         images가 있으면 작업 폴더에 복사해 두고 Read 도구로 열게 한다 (예: 아이콘 이름 제안)."""
         import shutil
 
+        from app.settings import claude_model
+
+        model = claude_model(model)  # 저렴·고급 자리 -> 설정의 모델
         work_dir = Path(work_dir)
         work_dir.mkdir(parents=True, exist_ok=True)
         tools = ""

@@ -51,11 +51,15 @@ def extract_estimate(project_dir: Path | str, files: list | None = None) -> dict
                 seen.setdefault(rec.get("model"), []).append(
                     rec["cost_usd"] + ((rec.get("recheck") or {}).get("cost_usd") or 0.0))
         pages.append([p in done for p in workspace.included_pages(fd, limited=False)])
+    from app.settings import claude_model
+
     per_card = {}
     for mode, (first, check) in _extract.EXTRACT_MODES.items():
-        past = seen.get(MODELS[first], [])
+        m1 = claude_model(MODELS[first])  # 설정 창에서 고른 저렴·고급 모델 (기록에도 그 이름이 남는다)
+        m2 = claude_model(MODELS[check]) if check else None
+        past = seen.get(m1, [])
         per_card[mode] = (sum(past) / len(past) if len(past) >= MIN_HISTORY else
-                          _default_cost(MODELS[first]) + (RECHECK_SHARE * _default_cost(MODELS[check]) if check else 0.0))
+                          _default_cost(m1) + (RECHECK_SHARE * _default_cost(m2) if m2 else 0.0))
     return {"files": pages, "per_card": per_card}
 
 

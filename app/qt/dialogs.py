@@ -1307,15 +1307,32 @@ class SettingsDialog(QDialog):
         self.b_gemini = QPushButton("연결 시험")
         self.b_gemini.setAutoDefault(False)
         self.b_gemini.clicked.connect(self._test_gemini)
+        # 저렴 모델(보통 읽기·번역 등)·고급 모델(정밀 읽기·두 번째 확인·용어 후보): 목록에 없는 ID도 적을 수 있다
+        self.gemini_strong = QComboBox()
+        self.gemini_strong.setEditable(True)
+        self.gemini_strong.setEditText(s.gemini_strong_model)
+        self.gemini_strong.lineEdit().setPlaceholderText("예: gemini-3.1-pro-preview")
+        self.claude_cheap, self.claude_strong = QComboBox(), QComboBox()
+        for box, now in ((self.claude_cheap, s.claude_cheap_model), (self.claude_strong, s.claude_strong_model)):
+            box.setEditable(True)
+            box.addItems(service.claude_model_choices())
+            box.setEditText(now)
         for w in (self.tr_engine, self.local_url, self.local_model, self.b_local, self.gemini_key, self.gemini_model,
-                  self.b_gemini):
+                  self.b_gemini, self.claude_cheap, self.claude_strong, self.gemini_strong):
             w.setProperty("ui_code_last", True)  # ui_codes.LAST
-        grow, gmrow = QHBoxLayout(), QHBoxLayout()
+        grow = QHBoxLayout()
         grow.addWidget(QLabel("Gemini 키"))
         grow.addWidget(self.gemini_key, 1)
         grow.addWidget(self.b_gemini)
-        gmrow.addWidget(QLabel("Gemini 모델"))
-        gmrow.addWidget(self.gemini_model, 1)
+        model_rows = []
+        for label, box in (("Claude 저렴 모델", self.claude_cheap), ("Claude 고급 모델", self.claude_strong),
+                           ("Gemini 저렴 모델", self.gemini_model), ("Gemini 고급 모델", self.gemini_strong)):
+            r = QHBoxLayout()
+            lab = QLabel(label)
+            lab.setMinimumWidth(110)
+            r.addWidget(lab)
+            r.addWidget(box, 1)
+            model_rows.append(r)
         erow, urow, morow = QHBoxLayout(), QHBoxLayout(), QHBoxLayout()
         erow.addWidget(QLabel("번역 엔진"))
         erow.addWidget(self.tr_engine, 1)
@@ -1345,13 +1362,19 @@ class SettingsDialog(QDialog):
                           grey_note("게임·프로젝트가 저장되는 폴더입니다. 바꾸면 새 폴더의 프로젝트 목록이 보입니다 "
                                     "(예전 폴더의 자료는 옮기지 않습니다).")))
         bl.addWidget(card(section_title("AI 연결 (로그인 방식)"), info))
-        bl.addWidget(card(section_title("번역 엔진"), erow, urow, morow, self.local_note, grow, gmrow,
+        bl.addWidget(card(section_title("AI 모델"), *model_rows,
+                          grey_note("저렴 모델은 보통 읽기·번역·아이콘 이름·글꼴 추천에, 고급 모델은 정밀 읽기·두 번째 "
+                                    "확인·용어 후보에 씁니다. 기본값은 처음 고른 모델(Claude Sonnet·Opus, Gemini Flash·Pro "
+                                    "미리 보기)입니다. Gemini 모델은 ‘연결 시험’을 누르면 목록에서 고를 수 있습니다. "
+                                    "단가를 모르는 모델의 사용료는 Claude는 Opus, Gemini는 Pro 미리 보기 단가로 "
+                                    "어림합니다.")))
+        bl.addWidget(card(section_title("번역 엔진"), erow, urow, morow, self.local_note, grow,
                           grey_note("로컬을 고르면 ③ 용어 후보와 ④ 번역을 Ollama·llama.cpp·LM Studio 같은 내 PC의 서버로 "
                                     "보냅니다. 글자 추출과 아이콘 이름은 그대로 로그인 방식으로 합니다. 서버 주소에 다른 "
                                     "컴퓨터를 적으면 카드의 글이 그 컴퓨터로 갑니다. 이미 번역한 칸은 다시 번역하지 않습니다."),
                           grey_note("Gemini를 고르면 ③ 용어 후보와 ④ 번역을 구글로 보냅니다. 로그인 방식이 Gemini면 글자 "
-                                    "추출·아이콘 이름·글꼴 추천도 구글로 갑니다 (보통 읽기는 위의 모델, 정밀 읽기는 Pro 미리 "
-                                    "보기). 결제를 연결하지 않은 무료 등급에서는 구글이 보낸 글로 제품을 개선하고 검토자가 "
+                                    "추출·아이콘 이름·글꼴 추천도 구글로 갑니다 (보통 읽기는 Gemini 저렴 모델, 정밀 읽기는 "
+                                    "고급 모델). 결제를 연결하지 않은 무료 등급에서는 구글이 보낸 글로 제품을 개선하고 검토자가 "
                                     "읽을 수 있으니, 공개하면 안 되는 카드는 결제한 프로젝트의 키로 하세요. 한도는 키가 아니라 "
                                     "구글 프로젝트마다 셉니다: 분당 한도는 잠깐 쉬고 이어 하고, 하루 한도면 멈춘 뒤 다음 날"
                                     "(태평양 시간 자정 뒤) 이어 합니다.")))
@@ -1383,7 +1406,7 @@ class SettingsDialog(QDialog):
             w.setEnabled(on)
         # 로그인 방식이 Gemini면 번역 엔진과 상관없이 키·모델을 쓴다 (카드 읽기의 보통 읽기 모델)
         gem = self.tr_engine.currentData() == "gemini" or self.engine == "gemini"
-        for w in (self.gemini_key, self.gemini_model, self.b_gemini):
+        for w in (self.gemini_key, self.b_gemini):  # 모델 칸(‘AI 모델’)은 미리 고를 수 있게 늘 켠다
             w.setEnabled(gem)
 
     def _test_gemini(self):
@@ -1396,12 +1419,16 @@ class SettingsDialog(QDialog):
                                cancellable=False)
 
     def _gemini_models(self, names: list):
-        now = self.gemini_model.currentText().strip()
-        self.gemini_model.clear()
-        self.gemini_model.addItems(names)
-        self.gemini_model.setEditText(now or (names[0] if names else ""))  # 고른 모델을 바꾸지 않는다 (없으면 알리기만)
-        self.local_note.setText(f"Gemini 연결됨 · 모델 {len(names)}개" + ("" if now in names or not now else
-                                f" · ‘{now}’는 목록에 없습니다"))
+        missing = []
+        for box in (self.gemini_model, self.gemini_strong):
+            now = box.currentText().strip()
+            box.clear()
+            box.addItems(names)
+            box.setEditText(now or (names[0] if names else ""))  # 고른 모델을 바꾸지 않는다 (없으면 알리기만)
+            if now and now not in names:
+                missing.append(now)
+        self.local_note.setText(f"Gemini 연결됨 · 모델 {len(names)}개"
+                                + "".join(f" · ‘{m}’는 목록에 없습니다" for m in missing))
 
     def _gemini_failed(self, msg: str):
         show_problem(self, "Gemini에 연결하지 못했습니다", str(msg), "API 키와 인터넷 연결을 확인하세요.")
@@ -1469,6 +1496,8 @@ class SettingsDialog(QDialog):
         except ValueError as e:
             show_problem(self, "로컬 서버 주소가 맞지 않습니다", str(e), "예: http://localhost:11434/v1")
             return
+        service.save_ai_models(self.claude_cheap.currentText(), self.claude_strong.currentText(),
+                               self.gemini_model.currentText(), self.gemini_strong.currentText())
         service.save_settings(d, self.engine)
         service.save_done_sound(self.sound_on.isChecked(), self.sound_path.text().strip())
         service.save_auto_open({k: cb.isChecked() for k, cb in self.auto_checks.items()})

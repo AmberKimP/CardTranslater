@@ -47,8 +47,10 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
         if not isinstance(reply.regions_json, dict):
             raise CardError("구조화 출력이 없음", equiv_usd=reply.cost_equiv_usd)
         return reply.regions_json, 0.0, reply.cost_equiv_usd
+    from app.settings import claude_model
+
     params = {
-        "model": model,
+        "model": claude_model(model),  # 저렴·고급 자리 -> 설정의 모델
         "max_tokens": 32000,
         "system": system,
         "messages": [{"role": "user", "content": _content(prompt, images)}],
@@ -61,7 +63,7 @@ def complete_json(client, model: str, system: str, prompt: str, schema: dict,
         if p is None:
             raise CardError(f"요청 오류: {getattr(e, 'message', e)}") from e
         raise p from e
-    spent = message_cost(msg, model)
+    spent = message_cost(msg, params["model"])
     if getattr(msg, "stop_reason", None) in ("refusal", "max_tokens"):
         raise CardError(f"응답이 끝나지 않음: {msg.stop_reason}", spent_usd=spent)
     try:

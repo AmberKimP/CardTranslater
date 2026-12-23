@@ -339,6 +339,7 @@ def cmd_ai(runs, args, live):
     for r, e in _finished(runs, "ai"):
         outer = [(o.get("end") or o["start"]) for o in (r.ops.get(e.get("parent")), r.ops.get(e.get("job"))) if o]
         val = {"step": lambda: _step(r, e), "version": lambda: r.info.get("version"),
+               "model": lambda: e.get("model_used") or e.get("model"),  # Gemini가 다른 모델로 넘겼으면 실제 모델
                **{k: lambda k=k: next((x[k] for x in outer if x.get(k)), None) for k in ("project", "file")}}
         by[tuple(val[k]() if k in val else e.get(k) for k in args.by)].append(e)
     out = []

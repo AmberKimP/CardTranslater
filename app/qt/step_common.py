@@ -74,6 +74,11 @@ def label_text(label: str) -> str:
 def reader_name(model: str) -> str:
     """Sonnet·claude-opus-5-5 같은 모델 이름을 ‘보통 읽기’·‘정밀 읽기’로.
     Gemini는 Pro가 정밀 읽기, Flash가 보통 읽기 자리다 (app.llm_gemini.GeminiClient.model_for)."""
+    from app import service
+
+    slot = service.model_slot(model)  # 설정 창에서 고른 저렴·고급 모델 (이름에 opus·pro가 없어도)
+    if slot:
+        return READER_NAMES["opus" if slot == "strong" else "sonnet"]
     low = (model or "").lower()
     if low.startswith("gemini"):
         return READER_NAMES["opus"] if "-pro" in low else READER_NAMES["sonnet"] if "flash" in low else model

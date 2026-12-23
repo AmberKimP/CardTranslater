@@ -5,8 +5,20 @@ Claude 말고 Gemini로도 AI 요청을 보낼 수 있게 하려면 무엇이 �
 **진행 (1.64.0, 이슈 #29):** A 방식으로 ③ 용어 후보·④ 번역을 구현했다 (`app/llm_gemini.py`, 3장 1~4·6·7).
 **진행 (1.65.0, 이슈 #30):** 카드 읽기(3장 5)를 구현했다. 로그인 방식(`EXTRACT_ENGINES`)에 gemini를 넣어 글자 추출·두 번째 확인·
 칸 다시 읽기·아이콘 이름 제안·글꼴 추천이 Gemini로 간다 (`app.service._settings.ai_client`). 부르는 쪽은 Claude 모델 ID를
-그대로 넘기고 `GeminiClient.model_for`가 바꾼다: Opus 자리 → `STRONG_MODEL`(gemini-3.1-pro-preview), 나머지 → 설정의 모델.
-일괄 처리, 다른 모델로 넘기기(4장 표 셋째 줄), 시작 전 예상 사용료는 아직 하지 않았다.
+그대로 넘기고 `GeminiClient.model_for`가 바꾼다: Opus 자리 → `STRONG_MODEL`(gemini-3.1-pro-preview, 1.66.0부터 설정의 고급 모델), 나머지 → 설정의 모델.
+**진행 (1.66.0, 이슈 #31):** 다른 모델로 넘기기(4장 표 셋째·넷째 줄)를 구현했다. 한 모델의 429(하루 한도, 또는 다시
+보내도 안 풀린 분당 한도)·5xx가 다시 보내도 안 풀리면 `GeminiClient.fallback_for`로 Pro → 설정의 모델로 한 번 넘기고,
+막힌 모델은 다시 채워질 때까지(`_resting`) 곧바로 대체 모델로 보낸다. 네트워크·시간 초과·예산은 넘기지 않는다.
+두 번째 확인·칸 다시 읽기(`app.extract._prepare_read`)는 `fallback=False`라 넘기지 않는다 (같은 모델끼리 ‘같음’이
+확인처럼 남는 것을 막는다). Flash가 막혔을 때 넘길 모델(예: Flash-Lite)은 품질이 달라 정하지 않았다.
+일괄 처리, 시작 전 예상 사용료는 아직 하지 않았다.
+**진행 (1.66.0, 이슈 #32):** 설정 > AI 모델에서 Claude·Gemini의 저렴 모델·고급 모델을 고른다. 기본값은 지금까지 쓰던
+모델이다 (Claude `claude-sonnet-5-5`·`claude-opus-5-5`, Gemini `gemini-3.8-flash`·`gemini-3.1-pro-preview`).
+코드는 계속 자리 ID(`app.settings.CHEAP_SLOT`·`STRONG_SLOT`)를 넘기고, 보내는 곳 한 군데에서 설정 모델로 바꾼다
+(API: `extract.build_params`·`llm.complete_json`, 로그인: `extract_cc`, Gemini: `GeminiClient.model_for`와 설정의
+`gemini_strong_model`). 화면의 ‘보통 읽기·정밀 읽기’는 `settings.model_slot`으로 설정을 따라 정한다. 단가표에 없는 모델은
+Opus 단가로 센다. 바뀐 점: Gemini 용어 후보·Opus로 고른 번역이 이제 Gemini 고급 모델로 간다 (전에는 늘 Flash).
+사용료를 예전처럼 하려면 Gemini 고급 모델을 Flash로 둔다. 번역 예상 사용료 기록은 API 엔진만 남긴다.
 
 **공식 문서로 확인한 것 (2026-12-23, ai.google.dev → aistudio.google.com/docs):**
 - 한도는 키가 아니라 **프로젝트** 단위다 (“Rate limits are applied per project, not per API key”). RPM·TPM·RPD로 세고,

@@ -33,7 +33,8 @@ def ai_client(engine: str | None = None):
     if eng == "gemini":
         from app.llm_gemini import GeminiClient
 
-        return GeminiClient(gemini_key_source()[0] or "", model=get_settings().gemini_model)
+        s = get_settings()
+        return GeminiClient(gemini_key_source()[0] or "", model=s.gemini_model, strong_model=s.gemini_strong_model)
     if eng == "claude-code":
         from app.extract_cc import ClaudeCodeClient
 
@@ -76,10 +77,16 @@ def text_client(engine: str, model: str):
     if engine == "gemini":
         from app.llm_gemini import DEFAULT_MODEL, GeminiClient
 
-        name = get_settings().gemini_model.strip() or DEFAULT_MODEL
-        return GeminiClient(gemini_key_source()[0] or "", model=name), name, f"gemini:{name}"
+        # Claude와 같은 자리로: 고급 자리(용어 후보·Opus 번역) -> Gemini 고급 모델, 저렴 자리 -> 저렴 모델
+        s = get_settings()
+        c = GeminiClient(gemini_key_source()[0] or "", model=s.gemini_model.strip() or DEFAULT_MODEL,
+                         strong_model=s.gemini_strong_model)
+        return c, model, f"gemini:{c.model_for(model)}"
     if engine != "local":
-        return (ClaudeCodeClient() if engine == "claude-code" else make_client()), model, model
+        from app.settings import claude_model
+
+        # 보낼 때 저렴·고급 자리를 설정의 모델로 바꾼다: 기록에는 그 모델 이름을 남긴다
+        return (ClaudeCodeClient() if engine == "claude-code" else make_client()), model, claude_model(model)
     from app.llm_local import LocalClient
 
     s = get_settings()
@@ -123,6 +130,32 @@ def save_translate_engine(engine: str, base_url: str, model: str, gemini_model: 
         if engine == "local":
             raise  # 로컬을 쓰지 않으면 예전 주소를 그대로 두고 나머지 설정은 저장한다
     return settings.save(s)
+
+
+def save_ai_models(claude_cheap: str, claude_strong: str, gemini_cheap: str, gemini_strong: str) -> Path:
+    """설정 창의 저렴 모델·고급 모델 (Claude·Gemini). 빈 칸은 기본값(지금 쓰는 모델)으로."""
+    from app import settings
+
+    s, d = settings.load(), settings.Settings()
+    s.claude_cheap_model = claude_cheap.strip() or d.claude_cheap_model
+    s.claude_strong_model = claude_strong.strip() or d.claude_strong_model
+    s.gemini_model = gemini_cheap.strip() or d.gemini_model
+    s.gemini_strong_model = gemini_strong.strip() or d.gemini_strong_model
+    return settings.save(s)
+
+
+def model_slot(model: str) -> str:
+    """모델 이름이 설정의 고급 모델이면 "strong", 저렴 모델이면 "cheap", 아니면 "" (app.settings.model_slot)."""
+    from app import settings
+
+    return settings.model_slot(model)
+
+
+def claude_model_choices() -> list[str]:
+    """설정 창의 Claude 모델 목록 (단가를 아는 모델. 칸에 다른 ID를 적어도 된다)."""
+    from app.extract import PRICE_PER_MTOK
+
+    return list(PRICE_PER_MTOK)
 
 
 def local_models(base_url: str) -> list[str]:
@@ -308,6 +341,9 @@ __all__ = [
     "translate_engine",
     "translate_engine_status",
     "save_translate_engine",
+    "save_ai_models",
+    "claude_model_choices",
+    "model_slot",
     "local_models",
     "gemini_key_status",
     "save_gemini_key",

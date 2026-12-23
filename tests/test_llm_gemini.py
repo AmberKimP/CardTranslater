@@ -184,6 +184,57 @@ def test_overload_retries_then_pauses(serve):
     assert len(srv.calls) == 1 + llm_gemini.RETRIES and serve.waits == list(llm_gemini.BUSY_WAITS)
 
 
+# ---------------------------------------------------------------- 다른 모델로 넘기기 (조사 문서 4장)
+PRO, FLASH = "gemini-3.1-pro-preview", "gemini-3.8-flash"
+DAILY = _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [
+    {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+     "violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}])
+
+
+def _models_sent(srv):
+    return [re.search(r"models/([^:]+):", p).group(1) for p, _h, b in srv.calls if b is not None]
+
+
+def test_pro_daily_quota_falls_back_to_flash_and_stays_there(serve):
+    srv = serve(lambda p, b: DAILY if PRO in p else _ok('{"a": "f"}'))
+    c = GeminiClient("k", model=FLASH)
+    assert c.ask_json("p", SCHEMA, "claude-opus-5-5", "s")[0] == {"a": "f"}
+    assert c.ask_json("p", SCHEMA, "claude-opus-5-5", "s")[0] == {"a": "f"}
+    assert _models_sent(srv) == [PRO, FLASH, FLASH]  # 막힌 Pro는 다시 두드리지 않는다
+    assert {h["x-goog-api-key"] for _p, h, _b in srv.calls} == {"k"}  # 키는 그대로
+    assert serve.waits == []
+
+
+def test_pro_overload_falls_back_after_retries(serve):
+    srv = serve(lambda p, b: _err(503, "UNAVAILABLE", "overloaded") if PRO in p else _ok('{"a": "f"}'))
+    reply = GeminiClient("k", model=FLASH).run_card(([{"text": "x"}], SCHEMA, PRO, "s", True))
+    assert reply.model == FLASH and reply.spent_usd == pytest.approx(usage_cost(USAGE, FLASH))  # 실제로 읽은 모델
+    assert _models_sent(srv) == [PRO] * (1 + llm_gemini.RETRIES) + [FLASH]
+
+
+def test_no_fallback_when_not_allowed_or_nothing_to_fall_to(serve):
+    srv = serve(lambda p, b: DAILY)
+    c = GeminiClient("k", model=FLASH)
+    with pytest.raises(Paused, match="하루 한도"):
+        c.run_card(([{"text": "x"}], SCHEMA, PRO, "s", False))  # 두 번째 확인·다시 읽기
+    with pytest.raises(Paused, match="하루 한도"):
+        c.ask_json("p", SCHEMA, "claude-sonnet-5-5", "s")  # Flash 자리: 넘길 모델이 없다
+    with pytest.raises(Paused, match="하루 한도"):
+        c.ask_json("p", SCHEMA, "claude-opus-5-5", "s")  # 둘 다 막힘: 한 번만 넘기고 멈춘다
+    assert _models_sent(srv) == [PRO, FLASH, FLASH]
+    assert GeminiClient("k", model=PRO).fallback_for(PRO) is None  # 설정의 모델이 Pro면 넘길 곳이 없다
+
+
+def test_network_failure_does_not_fall_back(serve, monkeypatch):
+    c = GeminiClient("k", model=FLASH)
+    sent = []
+    monkeypatch.setattr(c, "_generate", lambda parts, schema, model, system, use_schema: (
+        sent.append(model), (_ for _ in ()).throw(Paused("Gemini 서버에 연결할 수 없습니다", 120)))[1])
+    with pytest.raises(Paused, match="연결"):
+        c.ask_json("p", SCHEMA, "claude-opus-5-5", "s")
+    assert sent == [PRO] and not c._resting
+
+
 def test_other_bad_request_is_card_error_and_keeps_schema(serve):
     srv = serve(lambda p, b: _err(400, "INVALID_ARGUMENT", "Request contains an invalid argument."))
     c = _client(srv)
@@ -329,6 +380,29 @@ def test_extract_with_gemini_refuses_batch_and_needs_key(tmp_path, serve):
     assert r.state == "blocked" and "일괄" in r.reason
     r = service.extract(proj, engine="gemini")  # 키 없음: 보내지 않고 막힌다
     assert r.state == "blocked" and "키" in r.reason
+
+
+def test_precise_reading_falls_back_but_recheck_does_not(tmp_path, serve):
+    from app.extract import extract_dir, load_extracted, page_file
+    from app.formats import read_page
+    from tests.test_service import make_project
+
+    # 정밀 읽기(Pro 자리)가 하루 한도: Flash로 읽고 기록에는 Flash가 남는다
+    proj = make_project(tmp_path / "a", pages=2)
+    srv = serve(lambda p, b: DAILY if PRO in p else _card_answer(uncertain_on=())(p, b))
+    r = service.extract(proj, engine="gemini", mode="opus", client=GeminiClient("k", model=FLASH))
+    assert r.state == "done" and r.done_pages == [1, 2]
+    sent = _models_sent(srv)  # 두 쪽을 동시에 보내면 둘 다 Pro를 한 번씩 두드릴 수 있다
+    assert sent[0] == PRO and sent.count(FLASH) == 2 and set(sent) == {PRO, FLASH}
+    assert read_page(page_file(extract_dir(proj), 1))["model"] == FLASH
+
+    # 꼼꼼히: Flash가 불확실 -> Pro로 두 번째 확인이 하루 한도면 Flash로 다시 읽지 않고 멈춘다 (확인 필요는 그대로)
+    proj2 = make_project(tmp_path / "b", pages=1)
+    srv2 = serve(lambda p, b: DAILY if PRO in p else _card_answer()(p, b))
+    r2 = service.extract(proj2, engine="gemini", client=GeminiClient("k", model=FLASH))
+    assert r2.done_pages == [1] and r2.recheck_agreed == 0
+    assert _models_sent(srv2) == [FLASH, PRO]
+    assert load_extracted(proj2)[1]["이름"]["uncertain"]
 
 
 def test_reread_cell_with_gemini_records_actual_model(tmp_path, serve):

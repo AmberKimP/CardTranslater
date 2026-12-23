@@ -73,6 +73,11 @@ def drop_icon_review(project_dir: Path | str) -> None:
 def _reader_kind(model: str) -> str:
     """읽은 방식: opus(정밀 읽기) | sonnet(보통 읽기) | haiku | "" (모르는 이름·‘지금 원문’).
     Gemini는 Pro가 정밀 읽기, Flash가 보통 읽기 자리다 (app.llm_gemini.GeminiClient.model_for)."""
+    from app.settings import model_slot
+
+    slot = model_slot(model)  # 설정 창에서 고른 저렴·고급 모델 (이름에 opus·pro가 없어도)
+    if slot:
+        return "opus" if slot == "strong" else "sonnet"
     low = (model or "").lower()
     if low.startswith("gemini"):
         return "opus" if "-pro" in low else "sonnet" if "flash" in low else ""

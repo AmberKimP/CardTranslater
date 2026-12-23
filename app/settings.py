@@ -34,7 +34,11 @@ class Settings:
     local_base_url: str = "http://localhost:11434/v1"  # 로컬 서버 주소 (Ollama 기본값)
     local_model: str = ""
     local_timeout_s: int = 300  # 한 요청을 기다리는 시간
-    gemini_model: str = "gemini-3.8-flash"  # Gemini 엔진으로 번역할 모델 (app.llm_gemini.DEFAULT_MODEL)
+    gemini_model: str = "gemini-3.8-flash"  # Gemini 저렴 모델: 보통 읽기·번역 등 (app.llm_gemini.DEFAULT_MODEL)
+    # 저렴 모델·고급 모델 (설정 창). 코드는 CHEAP_SLOT·STRONG_SLOT을 넘기고 보낼 때 이 모델로 바꾼다 (claude_model)
+    gemini_strong_model: str = "gemini-3.1-pro-preview"  # 정밀 읽기·두 번째 확인·용어 후보 (llm_gemini.STRONG_MODEL)
+    claude_cheap_model: str = "claude-sonnet-5-5"
+    claude_strong_model: str = "claude-opus-5-5"
     last_project: str = ""
     done_sound_on: bool = True  # 5초 넘게 걸린 작업이 끝나면 소리
     done_sound: str = ""  # 소리 파일 (mp3·wav). 비우면 Windows 기본 알림 소리
@@ -84,6 +88,48 @@ def load() -> Settings:
     return Settings()
 
 
+# 코드 안에서 ‘저렴 모델·고급 모델 자리’를 가리키는 ID (예전부터 쓰던 Claude 모델 ID). 보낼 때 claude_model로 바꾼다
+CHEAP_SLOT, STRONG_SLOT = "claude-sonnet-5-5", "claude-opus-5-5"
+_models_cache: tuple | None = None  # (설정 파일 경로, 바뀐 시각, 모델 dict): 칸마다 부르는 곳이 있어 파일을 매번 읽지 않는다
+
+
+def ai_models() -> dict[str, str]:
+    """설정의 저렴·고급 모델: {"claude_cheap", "claude_strong", "gemini_cheap", "gemini_strong"} (비면 기본값)."""
+    global _models_cache
+    p = settings_path()
+    try:
+        stamp = p.stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    if _models_cache and _models_cache[:2] == (p, stamp):
+        return _models_cache[2]
+    s, d = load(), Settings()
+    out = {"claude_cheap": str(s.claude_cheap_model or "").strip() or d.claude_cheap_model,  # 파일의 null도 기본값
+           "claude_strong": str(s.claude_strong_model or "").strip() or d.claude_strong_model,
+           "gemini_cheap": str(s.gemini_model or "").strip() or d.gemini_model,
+           "gemini_strong": str(s.gemini_strong_model or "").strip() or d.gemini_strong_model}
+    _models_cache = (p, stamp, out)
+    return out
+
+
+def claude_model(model: str) -> str:
+    """보낼 Claude 모델: 고급 자리 -> 설정의 고급 모델, 저렴 자리 -> 설정의 저렴 모델, 그 밖(Haiku 등)은 그대로."""
+    m = ai_models()
+    return m["claude_strong"] if model == STRONG_SLOT else m["claude_cheap"] if model == CHEAP_SLOT else model
+
+
+def model_slot(model: str) -> str:
+    """모델 이름이 설정의 고급 모델이면 "strong", 저렴 모델이면 "cheap", 모르면 "" (읽은 방식 이름 붙이기)."""
+    m, low = ai_models(), (model or "").strip().lower()
+    # 화면용 이름(app.extract.MODEL_LABEL의 Opus·Sonnet·Haiku)은 그 모델 ID로 되돌려 견준다
+    low = {"opus": STRONG_SLOT, "sonnet": CHEAP_SLOT, "haiku": "claude-haiku-5-5"}.get(low, low)
+    if low and low in (m["claude_strong"].lower(), m["gemini_strong"].lower()):
+        return "strong"
+    if low and low in (m["claude_cheap"].lower(), m["gemini_cheap"].lower()):
+        return "cheap"
+    return ""
+
+
 def save(s: Settings) -> Path:
     if s.engine not in EXTRACT_ENGINES:
         raise ValueError(f"모르는 엔진: {s.engine}")  # local은 그림을 볼 수 없어 로그인 방식이 될 수 없다
@@ -91,8 +137,10 @@ def save(s: Settings) -> Path:
         raise ValueError(f"모르는 번역 엔진: {s.translate_engine}")
     if not (isinstance(s.local_timeout_s, (int, float)) and s.local_timeout_s > 0):
         raise ValueError(f"로컬 서버를 기다리는 시간은 0보다 커야 합니다: {s.local_timeout_s}")
+    global _models_cache
     p = settings_path()
     write_json(p, asdict(s))
+    _models_cache = None  # 같은 시각에 두 번 저장해도 새 모델을 읽게
     return p
 
 

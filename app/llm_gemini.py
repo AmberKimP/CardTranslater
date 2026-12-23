@@ -14,6 +14,10 @@
   답은 늘 schema_error로 검사한다.
 - 오류: 키·권한·결제·모델 이름 -> NotAvailable, 한도(429)·과부하(5xx)·네트워크 -> 잠깐 쉬고 같은 키로 다시, 그래도
   안 되면 Paused, 깨진 답·스키마 불일치·안전 차단 -> CardError.
+- 다른 모델로 넘기기 (조사 문서 4장): 한 모델의 한도·과부하가 다시 보내도 안 풀리면 Pro -> 설정의 모델로 한 번 넘긴다
+  (모델마다 한도가 따로라 키를 바꾸는 것과 다르다). 막힌 모델은 다시 채워질 때까지 곧바로 대체 모델로 보낸다.
+  네트워크·시간 초과·예산은 모델 탓이 아니라 넘기지 않는다. 두 번째 확인·칸 다시 읽기(fallback=False)는 넘기지 않는다:
+  1차와 같은 모델로 다시 읽어 ‘같음’이 되면 확인이 아닌데 확인한 것처럼 남는다. 실제로 읽은 모델은 GeminiReply.model.
 - 한도는 키가 아니라 구글 클라우드 프로젝트 단위로 센다 (공식 문서, 2026-12-23). 키를 바꿔 한도를 피하지 않는다:
   분당 한도는 알려 준 시간만 쉬고, 하루 한도는 태평양 시간 자정(다시 채워지는 때)까지 멈춘다.
 - 비용은 app.costs로 프로젝트에 적고 예산을 본다 (Anthropic API와 같은 자리). 무료 등급이면 실제로는 청구되지 않는다.
@@ -43,7 +47,7 @@ ENGINE = "gemini"
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODEL = "gemini-3.8-flash"  # 안정 버전 Flash (2026-12-23 공식 모델 목록)
 # Claude의 Opus 자리(다시 확인·정밀 읽기·처음부터 정밀 읽기)에 쓰는 모델. Pro는 미리 보기만 있다 (2026-12-23).
-# 무료 등급에서 막히면 그 단계만 멈춘다 (다른 모델로 넘기기는 아직 하지 않음: 조사 문서 4장)
+# 한도·과부하로 막히면 설정의 모델로 넘긴다 (두 번째 확인·칸 다시 읽기는 넘기지 않고 그 단계만 멈춘다)
 STRONG_MODEL = "gemini-3.1-pro-preview"
 # (입력, 출력) $/100만 토큰, 유료 등급 표준 (2026-12-23 공식 가격표). 생각(thinking) 토큰은 출력으로 센다.
 # gemini-3.8-flash는 2026-12-31까지 0.75/3.75이고 2027-01-01부터 아래 값이다: 높은 쪽으로 어림한다.
@@ -107,11 +111,20 @@ class _Rejected(Exception):
 
 
 class _Retry(Exception):
-    """잠깐 쉬고 다시 보낼 오류. wait_s: 쉴 초 (None이면 BUSY_WAITS), final: 다 쓰면 낼 Paused."""
+    """잠깐 쉬고 다시 보낼 오류. wait_s: 쉴 초 (None이면 BUSY_WAITS), final: 다 쓰면 낼 Paused,
+    model: 그 모델의 한도·과부하 (다 쓰면 다른 모델로 넘길 수 있다. 네트워크는 False)."""
 
-    def __init__(self, final: Paused, wait_s: float | None = None):
+    def __init__(self, final: Paused, wait_s: float | None = None, model: bool = False):
         super().__init__(final.reason)
-        self.final, self.wait_s = final, wait_s
+        self.final, self.wait_s, self.model = final, wait_s, model
+
+
+class _ModelOut(Exception):
+    """이 모델이 한도·과부하로 막힘 (다시 보내도 안 풀림). final: 넘길 모델이 없으면 낼 Paused."""
+
+    def __init__(self, final: Paused):
+        super().__init__(final.reason)
+        self.final = final
 
 
 @dataclass
@@ -143,6 +156,8 @@ class GeminiClient:
         # responseJsonSchema를 거절한 모델 (그 모델은 다시 보내지 않는다). 모델마다 따로이고, 여러 작업 스레드가
         # 함께 쓰므로 더하기만 한다 (한 스레드의 성공이 다른 스레드가 본 거절을 지우지 않게)
         self._schema_rejected: set[str] = set()
+        # 한도·과부하로 막힌 모델 -> 다시 보내 볼 때 (time.monotonic). 그때까지 넘길 수 있는 요청은 곧바로 대체 모델로
+        self._resting: dict[str, float] = {}
         self.model = (model or "").strip() or DEFAULT_MODEL
         self.strong_model = (strong_model or "").strip() or STRONG_MODEL
 
@@ -153,12 +168,19 @@ class GeminiClient:
             return m
         return self.strong_model if "opus" in m else self.model
 
+    def fallback_for(self, model: str) -> str | None:
+        """model이 한도·과부하로 막혔을 때 넘길 모델 (없으면 None). 지금은 Pro 자리 -> 설정의 모델만."""
+        return self.model if model == self.strong_model and self.model != model else None
+
     def models(self) -> list[str]:
         """키로 쓸 수 있는 생성 모델 이름들 (연결 시험: 키가 있는지만 확인된다)."""
         names, token = [], ""
         for _ in range(20):  # 쪽 수 상한
             q = "?pageSize=1000" + (f"&pageToken={urllib.parse.quote(token)}" if token else "")
-            d = self._call("GET", "/models" + q, None, MODELS_TIMEOUT_S)
+            try:
+                d = self._call("GET", "/models" + q, None, MODELS_TIMEOUT_S)
+            except (_Retry, _ModelOut) as r:  # 연결 시험은 다시 보내지 않는다
+                raise r.final from None
             for m in d.get("models") or [] if isinstance(d, dict) else []:
                 if isinstance(m, dict) and "generateContent" in (m.get("supportedGenerationMethods") or []):
                     names.append(str(m.get("name", "")).removeprefix("models/"))
@@ -174,13 +196,14 @@ class GeminiClient:
         parts: list[dict] = []
         for p in images or []:
             parts += [{"text": f"Image file: {Path(p).name}"}, _png_part(Path(p).read_bytes())]
-        data, spent, _usage = self._ask([*parts, {"text": prompt}], schema, self.model_for(model), system)
+        data, spent, _usage, _used = self._ask([*parts, {"text": prompt}], schema, self.model_for(model), system)
         return data, spent
 
     def prepare_card(self, project, page_no: int, src_doc, model: str, work_dir, schema: dict,
-                     regions=None) -> tuple:
+                     regions=None, fallback: bool = True) -> tuple:
         """카드 한 장의 요청을 만든다 (PDF를 다루므로 주 스레드에서). run_card로 보낸다.
-        app.extract.build_params(Anthropic 요청)와 같은 지시문·같은 순서다. work_dir은 쓰지 않는다 (그림을 요청에 싣는다)."""
+        app.extract.build_params(Anthropic 요청)와 같은 지시문·같은 순서다. work_dir은 쓰지 않는다 (그림을 요청에 싣는다).
+        fallback=False: 이 모델이 막혀도 다른 모델로 넘기지 않는다 (두 번째 확인·칸 다시 읽기)."""
         from app.extract import SYSTEM_PROMPT, ocr_excludes, region_crop_png, region_hint
 
         page = src_doc[page_no - 1]
@@ -192,34 +215,44 @@ class GeminiClient:
             parts.append({"text": f"Region name: {reg.name} (kind: {reg.kind}). {region_hint(reg)}"})
             parts.append(_png_part(region_crop_png(page, reg, exclude=ocr_excludes(project.template, page_no))))
         parts.append({"text": "Return one entry per region, in the order given."})
-        return parts, schema, self.model_for(model), SYSTEM_PROMPT
+        return parts, schema, self.model_for(model), SYSTEM_PROMPT, fallback
 
     def run_card(self, prepared: tuple) -> GeminiReply:
-        """prepare_card로 만든 요청을 보낸다 (PDF를 다루지 않아 여러 스레드에서 동시에 불러도 된다)."""
-        parts, schema, model, system = prepared
-        data, spent, usage = self._ask(parts, schema, model, system)
-        return GeminiReply(data, model, spent, usage)
+        """prepare_card로 만든 요청을 보낸다 (PDF를 다루지 않아 여러 스레드에서 동시에 불러도 된다).
+        답의 model은 실제로 읽은 모델이다 (다른 모델로 넘겼으면 그 모델)."""
+        parts, schema, model, system, fallback = prepared
+        data, spent, usage, used = self._ask(parts, schema, model, system, fallback)
+        return GeminiReply(data, used, spent, usage)
 
     def read_card(self, project, page_no: int, src_doc, model: str, work_dir, schema: dict,
-                  regions=None) -> GeminiReply:
-        return self.run_card(self.prepare_card(project, page_no, src_doc, model, work_dir, schema, regions))
+                  regions=None, fallback: bool = True) -> GeminiReply:
+        return self.run_card(self.prepare_card(project, page_no, src_doc, model, work_dir, schema, regions,
+                                               fallback))
 
-    @eventlog.traced("ai", lambda self, parts, schema, model, system: {
+    @eventlog.traced("ai", lambda self, parts, schema, model, system, fallback=True: {
         "engine": ENGINE, "model": model, "images": sum(1 for p in parts if "inlineData" in p) or None,
         "in_chars": sum(len(p.get("text", "")) for p in parts) + len(system)})
-    def _ask(self, parts: list[dict], schema: dict, model: str, system: str) -> tuple[dict, float, dict]:
-        """(답, 쓴 비용 USD, 토큰 수). 모든 생성 요청이 여기를 지난다 (이벤트 로그의 ai 동작 하나)."""
+    def _ask(self, parts: list[dict], schema: dict, model: str, system: str,
+             fallback: bool = True) -> tuple[dict, float, dict, str]:
+        """(답, 쓴 비용 USD, 토큰 수, 실제로 쓴 모델). 모든 생성 요청이 여기를 지난다 (이벤트 로그의 ai 동작 하나)."""
         costs.check(self)  # 프로젝트 예산에 닿았으면 Paused
-        use_schema = model not in self._schema_rejected
+        asked = model
+        alt = self.fallback_for(model) if fallback else None
+        if alt and self._resting.get(model, 0.0) > time.monotonic():  # 막힌 모델: 다시 두드리지 않는다
+            model = alt
         while True:
             try:
-                d = self._generate(parts, schema, model, system, use_schema)
+                d = self._send(parts, schema, model, system)
                 break
-            except _Rejected as e:
-                if not use_schema:
-                    raise CardError(f"Gemini가 요청을 거절했습니다: {e}") from None
-                use_schema = False
-                self._schema_rejected.add(model)
+            except _ModelOut as e:
+                wait = e.final.retry_after_s or 60.0
+                self._resting[model] = max(self._resting.get(model, 0.0), time.monotonic() + wait)
+                alt = self.fallback_for(model) if fallback and model == asked else None  # 한 번만 넘긴다
+                if not alt:
+                    raise e.final from None
+                model = alt
+        if model != asked:
+            eventlog.add(model_used=model, fallback_from=asked)
         usage = d.get("usageMetadata") if isinstance(d, dict) else None
         spent = usage_cost(usage, model)
         if spent:
@@ -238,7 +271,19 @@ class GeminiClient:
         wrong = schema_error(data, schema)
         if wrong:
             raise CardError(f"Gemini의 답이 정한 모양이 아닙니다 ({wrong})", spent_usd=spent)
-        return data, spent, usage if isinstance(usage, dict) else {}
+        return data, spent, usage if isinstance(usage, dict) else {}, model
+
+    def _send(self, parts: list[dict], schema: dict, model: str, system: str) -> dict:
+        """스키마 방식으로 보내고, 모델이 스키마 필드를 거절하면 지시문 방식으로 다시 보낸다."""
+        use_schema = model not in self._schema_rejected
+        while True:
+            try:
+                return self._generate(parts, schema, model, system, use_schema)
+            except _Rejected as e:
+                if not use_schema:
+                    raise CardError(f"Gemini가 요청을 거절했습니다: {e}") from None
+                use_schema = False
+                self._schema_rejected.add(model)
 
     def _generate(self, parts: list[dict], schema: dict, model: str, system: str, use_schema: bool) -> dict:
         cfg = {"responseMimeType": "application/json"}
@@ -257,7 +302,7 @@ class GeminiClient:
                 return self._call("POST", path, body, self.timeout_s)
             except _Retry as r:
                 if attempt == RETRIES or (r.wait_s or 0) > MINUTE_WAIT_MAX_S:
-                    raise r.final from None
+                    raise (_ModelOut(r.final) if r.model else r.final) from None
                 wait = r.wait_s if r.wait_s is not None else BUSY_WAITS[min(attempt, len(BUSY_WAITS) - 1)]
                 waited += wait
                 eventlog.add(retry_wait_s=round(waited, 1), retries=attempt + 1)  # 쉰 시간의 합
@@ -335,7 +380,7 @@ def _http_error(e: urllib.error.HTTPError, is_post: bool) -> Exception:
     if e.code == 429:
         return _quota(details, msg)
     if e.code >= 500:
-        return _Retry(Paused(f"Gemini 서버가 바쁩니다 ({e.code}). 잠시 뒤 다시 하세요: {msg}", 300))
+        return _Retry(Paused(f"Gemini 서버가 바쁩니다 ({e.code}). 잠시 뒤 다시 하세요: {msg}", 300), model=True)
     if e.code == 400 and is_post and _SCHEMA_WORDS.search(msg):  # 스키마를 못 받는 모델·버전: 지시문 방식으로 다시
         return _Rejected(msg)
     return CardError(f"Gemini 오류 ({e.code}): {msg}")
@@ -355,10 +400,10 @@ def _quota(details: list, msg: str) -> Exception:
     eventlog.add(quota=" | ".join(q.strip() for q in quota_ids)[:200] or None)
     if any(_DAILY.search(q) for q in quota_ids) or (not quota_ids and _DAILY.search(msg)):
         wait = seconds_to_pacific_midnight()
-        return Paused(f"Gemini 하루 한도에 닿았습니다. 태평양 시간 자정(약 {wait / 3600:.0f}시간 뒤)에 다시 채워집니다. "
-                      f"결제를 연결하면 한도가 크게 오릅니다: {msg}", wait)
+        return _ModelOut(Paused(f"Gemini 하루 한도에 닿았습니다. 태평양 시간 자정(약 {wait / 3600:.0f}시간 뒤)에 다시 "
+                                f"채워집니다. 결제를 연결하면 한도가 크게 오릅니다: {msg}", wait))
     return _Retry(Paused(f"Gemini 분당 한도에 닿았습니다. 잠시 뒤 다시 하세요: {msg}", max(60.0, retry or 60)),
-                  wait_s=retry if retry is not None else 30)
+                  wait_s=retry if retry is not None else 30, model=True)
 
 
 def _error_body(e: urllib.error.HTTPError) -> dict:

@@ -200,11 +200,11 @@ def save_cache(project_dir: Path, cache: dict) -> None:
 
 
 def _raw_estimate(model: str, cells: int, chars: int, batches: int) -> float:
-    from app.extract import PRICE_PER_MTOK
+    from app.extract import price_of
 
     answer = chars * 1.2 + cells * 30
     tok_in = batches * (len(SYSTEM_PROMPT) / 4 + 600) + answer  # 600: 용어집·출력 형식
-    pin, pout = PRICE_PER_MTOK[model]
+    pin, pout = price_of(model)  # 단가를 모르는 모델(설정 창에서 적은 ID)은 Opus 단가
     return (tok_in * pin + answer * THINKING_OUT * pout) / 1_000_000
 
 
@@ -234,6 +234,9 @@ def estimate_usd(project_dir: Path, model: str, texts: list[str]) -> float:
     """원문들을 API로 번역할 때의 예상액. 이 프로젝트에서 번역한 기록이 있으면 실제 ÷ 어림의 비율로 맞춘다."""
     if not texts:
         return 0.0
+    from app.settings import claude_model
+
+    model = claude_model(model)  # 저렴·고급 자리 -> 설정의 모델 (기록도 그 이름으로 남는다)
     est = _raw_estimate(model, len(texts), sum(map(len, texts)), -(-len(texts) // BATCH_CELLS))
     try:
         past = _load_spend(project_dir).get(model)
@@ -507,8 +510,11 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             raise exc
         entries, api, eq, late = out
         res.spent_usd += api
-        if api > 0:
-            _add_spend(project_dir, model, batch, api)
+        # Anthropic API만 남긴다 (estimate_usd가 Claude 예상액을 맞추는 데 쓴다. Gemini 비용은 Claude 자리에 섞지 않는다)
+        if api > 0 and getattr(client, "engine", "api") == "api":
+            from app.settings import claude_model
+
+            _add_spend(project_dir, claude_model(model), batch, api)
         res.equiv_usd += eq
         for t in again_leftover & set(entries):
             entries[t]["retried_leftover"] = True
