@@ -144,6 +144,10 @@ class Paused(Exception):
         self.retry_after_s = retry_after_s
 
 
+class TooSlow(Paused):
+    """AI 서버가 정한 시간 안에 답하지 않았다. 두 번째 확인은 그 카드만 건너뛰고 이어 간다 (run_recheck)."""
+
+
 def price_of(model: str | None, default: str = MODEL) -> tuple[float, float]:
     """모델의 (입력, 출력) 단가. 날짜가 붙은 ID도 안다. 모르는 모델이면 default의 단가."""
     table = {**FALLBACK_PRICE_PER_MTOK, **PRICE_PER_MTOK}
@@ -1681,6 +1685,9 @@ def _set_pending(rec: dict, names: list[str]) -> None:
         rec.pop("recheck_pending", None)
 
 
+RECHECK_SLOW_MAX = 2  # 두 번째 확인에서 답이 늦은 카드가 잇달아 이만큼이면 멈춘다
+
+
 @dataclass
 class RecheckResult:
     state: str  # done | paused | blocked
@@ -1688,6 +1695,7 @@ class RecheckResult:
     agreed: int = 0  # 두 모델이 같게 읽어 '확인 필요'를 지운 칸
     disagreed: int = 0  # 다르게 읽어 '확인 필요'를 남긴 칸
     skipped_edited: int = 0  # 읽는 동안 사람이 고쳐 그대로 둔 칸
+    slow_cells: int = 0  # 답이 너무 늦어 '확인 필요'로 두고 건너뛴 칸 (다시 실행하면 다시 읽는다)
     reason: str = ""
     retry_after: str | None = None
     spent_usd: float = 0.0
@@ -1938,6 +1946,8 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
     - 같게 읽으면(공백·전각/반각 무시) 확인 필요를 지운다.
     - 다르게 읽으면 check_model의 결과를 원문으로 쓰고, 두 결과를 note·readings에 남기고 확인 필요를 유지한다.
     - 다시 읽은 카드는 page 파일의 "recheck"에 기록해 두 번 하지 않는다.
+    - 답이 너무 늦으면(TooSlow) 그 칸은 확인 필요로 두고 다음 카드로 간다. 잇달아 RECHECK_SLOW_MAX번이면 서버가
+      막힌 것으로 보고 멈춘다 (카드마다 시간을 다 쓰며 기다리지 않게).
     """
     import pymupdf
 
@@ -1985,8 +1995,19 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
                 raise e
             return fail
 
+    slow_run = 0  # 잇달아 늦은 카드 수
+
     def finish(item, got, exc):  # 주 스레드: 비교·저장
+        nonlocal slow_run
         pno, f, snap, names = item
+        if isinstance(exc, TooSlow):  # 쪽 파일은 그대로: 확인 필요로 남고 다음 실행이 다시 읽는다
+            slow_run += 1
+            out.slow_cells += len(names)
+            log.warning("%d쪽 다시 읽기 건너뜀 (%s): %s", pno, ", ".join(names), exc.reason)
+            if slow_run >= RECHECK_SLOW_MAX:
+                raise exc
+            return
+        slow_run = 0
         from app.workspace import EXTRACT_LOCK
 
         # 쓴 비용부터 더한다 (답이 깨졌거나 그 사이 쪽이 지워졌어도 청구된다)
@@ -2066,4 +2087,5 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
     finally:
         src_doc.close()
         tm.log(상태=out.state, 카드=f"{len(todo)}장", 칸=out.checked_cells, 같음=out.agreed, 다름=out.disagreed,
+               늦어서건너뜀=out.slow_cells or None,
                비용=f"${out.spent_usd:.3f}" if out.spent_usd else None)

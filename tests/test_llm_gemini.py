@@ -1190,3 +1190,73 @@ def test_retried_errors_are_counted_in_the_event_log_and_reset_per_request(serve
     lines = [r.getMessage() for r in caplog.records if r.name == "cardtranslater.gemini"]
     assert len(lines) == 4 and "503" in lines[0] and FLASH in lines[0]
     assert not any("secret" in x or "test-key" in x for x in lines)
+
+
+# ---------------------------------------------------------------- 다시 읽기의 시간 한도
+def test_reread_stops_within_limit_when_503_comes_late(monkeypatch):
+    """503이 40초씩 걸려서 온다: 다시 보내기까지 합쳐 REREAD_LIMIT_S 안에 멈춘다."""
+    from app.extract import TooSlow
+
+    out, sent, took = _rotate(monkeypatch, "k1,k2", lambda m, k, t: BUSY, fallback=False, call_s=40)
+    assert isinstance(out, TooSlow) and len(sent) == 2 and took <= llm_gemini.REREAD_LIMIT_S
+
+
+def test_first_reading_has_no_reread_limit(monkeypatch):
+    out, _sent, took = _rotate(monkeypatch, "k1", lambda m, k, t: BUSY if m == PRO else _ok('{"a": "x"}'), call_s=40)
+    assert out == FLASH and took > llm_gemini.REREAD_LIMIT_S
+
+
+def test_reread_timeout_is_the_time_left(monkeypatch):
+    ck, seen = _Clock(), []
+    monkeypatch.setattr(llm_gemini, "time", ck)
+    c = GeminiClient("k", model=FLASH, sleep=ck.sleep)
+
+    def call(method, path, body, timeout, key=None, late=None):
+        seen.append(timeout)
+        ck.t += 30
+        if len(seen) == 1:
+            raise llm_gemini._Retry(Paused("바쁨"), model=True)
+        return _ok('{"a": "x"}')[1]
+
+    monkeypatch.setattr(c, "_call", call)
+    c._ask([{"text": "p"}], SCHEMA, PRO, "s", False)
+    assert seen == [90, 55]  # 30초 걸려 실패, 5초 쉼
+
+
+def test_only_reread_lowers_thinking_for_images(serve):
+    srv = serve(lambda p, b: _ok('{"a": "x"}'))
+    parts = [{"inlineData": {"mimeType": "image/png", "data": "AA=="}}]
+    for fallback in (True, False):
+        _client(srv).run_card((parts, SCHEMA, FLASH, "s", fallback))
+    first, reread = (b["generationConfig"] for b in srv.bodies)
+    assert "thinkingConfig" not in first and reread["thinkingConfig"] == {"thinkingLevel": "low"}
+
+
+@pytest.mark.parametrize("slow_pages, state, checked, slow", [({1}, "done", 2, 1), ({1, 2, 3}, "paused", 0, 2)])
+def test_recheck_skips_slow_card_and_stops_when_repeated(tmp_path, monkeypatch, slow_pages, state, checked, slow):
+    from types import SimpleNamespace
+
+    from app import extract
+    from app.formats import read_page, write_page
+    from app.project import load_project
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=3)
+    base = proj / "extract"
+    cell = {"source": "A", "uncertain": True, "note": ""}
+    for n in (1, 2, 3):
+        write_page(extract.page_file(base, n), {"page": n, "model": "m", "regions": {"이름": cell}})
+
+    def prepare(client, project, pno, *_a):
+        def job():
+            if pno in slow_pages:
+                raise extract.TooSlow("늦음", 120)
+            return {"이름": {"source": "A", "uncertain": False, "note": ""}}, 0.0, 0.0
+        return job
+
+    monkeypatch.setattr(extract, "_prepare_read", prepare)
+    monkeypatch.setattr(extract, "extract_workers", lambda e: 1)
+    rc = extract.run_recheck(load_project(proj), [1, 2, 3], SimpleNamespace(engine="api"), base=base, check_model="m2")
+    assert (rc.state, rc.checked_cells, rc.slow_cells) == (state, checked, slow)
+    rec = read_page(extract.page_file(base, 1))
+    assert rec["regions"]["이름"]["uncertain"] and not rec.get("recheck")  # 다음 실행이 다시 읽는다
