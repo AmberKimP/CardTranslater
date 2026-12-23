@@ -15,6 +15,8 @@
 공통 필드: ts(벽시계, ms), mono(단조 시계, 초: 시간 차이는 이것으로), run(실행 id), ev(이름 ‘무엇.일’)
 동작: ‘<이름>.start’와 ‘<이름>.end’가 같은 op id. job = 그 동작이 속한 작업의 op id, parent = 바로 바깥 동작.
 끝 줄: ok, outcome(ok | error | stopped(한도·확인 필요 등으로 멈춤) | cancelled(사람이 취소)), dur_ms, 있으면 err(지문 fp).
+AI 요청(ai)은 사람용 로그에도 ‘[AI]’ 두 줄(요청·답)을 남긴다: 모든 엔진이 Op를 지나므로 여기 한 곳에서.
+작업(job)의 끝 줄에는 메모리(이 프로세스 rss_mb, PC의 빈 메모리 ram_free_mb)가 붙는다.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import dataclasses
 import functools
 import hashlib
 import json
+import logging
 import math
 import os
 import platform
@@ -48,6 +51,7 @@ PROGRESS_EVERY_S = 1.0
 LOCK_WAIT_MIN_S = 0.1
 NAME_RE = re.compile(r"events_(\d{8}-\d{6})_([0-9a-f]{12})_(\d{3,})\.jsonl")
 
+ai_log = logging.getLogger("cardtranslater.ai")  # 사람용 로그의 [AI] 줄
 _rec: "_Recorder | None" = None
 _cur: contextvars.ContextVar["Op | None"] = contextvars.ContextVar("cardtranslater_event_op", default=None)
 _labels: contextvars.ContextVar[dict] = contextvars.ContextVar("cardtranslater_event_labels", default={})
@@ -270,7 +274,36 @@ def _environment() -> dict:
     build = applog.build_info()
     return {"version": VERSION, "commit": build.get("commit"), "tree": build.get("tree"), "os": platform.platform(),
             "python": sys.version.split()[0], "frozen": bool(getattr(sys, "frozen", False)), "pid": os.getpid(),
-            "cpus": os.cpu_count()}
+            "cpus": os.cpu_count(), **_ram_total()}
+
+
+def _ram_total() -> dict:
+    try:
+        import psutil
+
+        return {"ram_mb": round(psutil.virtual_memory().total / 1e6)}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def ram_free_mb() -> int | None:
+    """PC의 빈 메모리 (MB). 모르면 None."""
+    try:
+        import psutil
+
+        return round(psutil.virtual_memory().available / 1e6)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def memory() -> dict:
+    """이 프로세스가 쓰는 메모리와 PC의 빈 메모리 (MB)."""
+    try:
+        import psutil
+
+        return {"rss_mb": round(psutil.Process().memory_info().rss / 1e6), "ram_free_mb": ram_free_mb()}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _prune(d: Path, run: str) -> None:
@@ -550,12 +583,16 @@ class Op:
                 ids["parent"] = outer.id
                 self.hide = self.hide or outer.hide
             self.fields = {**ids, **(_labels.get() if self.ev == "ai" else {}), **self.fields}
+            if "model" in self.fields:
+                self.fields["model"] = model_label(self.fields["model"])
             self.id, self._rec = op_id, rec
             self.t0 = time.perf_counter()
             rec.write(f"{self.ev}.start", self.fields, opens=op_id)
             self._tok = _cur.set(self)
         except Exception:  # noqa: BLE001
             self._rec = None
+        if self._rec is not None and self.ev == "ai":
+            _ai_line(self)
         return self
 
     def __exit__(self, et, exc, tb) -> bool:
@@ -566,7 +603,7 @@ class Op:
             dur = time.perf_counter() - self.t0
             if self._tok is not None:
                 _cur.reset(self._tok)
-            end = dict(self.extra)
+            end = {**(memory() if self.is_job else {}), **self.extra}
             if isinstance(exc, _CANCELS):
                 self.outcome = "cancelled"
             elif isinstance(exc, SystemExit) and not exc.code:
@@ -579,6 +616,8 @@ class Op:
                     end["err"] = {"id": self.id, "fp": "?", "type": type(exc).__name__, "cause": "?", "at": "?", "msg": ""}
             rec.write(f"{self.ev}.end", {**self.fields, "ok": self.outcome == "ok", "outcome": self.outcome,
                                          "dur_ms": _ms(dur), **end}, closes=self.id)
+            if self.ev == "ai":
+                _ai_line(self, dur, end)
         except Exception:  # noqa: BLE001
             rec.dropped += 1
         return False
@@ -602,6 +641,55 @@ class Op:
                 self.outcome = "error"
         except Exception:  # noqa: BLE001
             pass
+
+
+def model_label(name):
+    """로그에 적을 모델 이름: 파일 경로를 이름으로 쓰는 로컬 서버면 마지막 이름만 (org/model은 그대로)."""
+    if isinstance(name, str) and ("\\" in name or name.startswith(("/", "~")) or re.match(r"[A-Za-z]:|file:", name)):
+        return re.split(r"[\\/]", name.rstrip("\\/"))[-1]
+    return name
+
+
+def ai_late(**fields) -> None:
+    """취소한 뒤에 온 답: 요청은 이미 ‘취소’로 끝났지만 토큰·비용은 들었다 (ai.late, [AI] 한 줄).
+    다른 스레드에서 부르므로 bind로 그 요청에 이어 둔다."""
+    emit("ai.late", **fields)
+    cur = _cur.get()
+    if _rec is not None:
+        ai_log.info("[AI] #%s 취소한 뒤에 온 답: 토큰 입력 %s 출력 %s | $%.4f", cur.id if cur else "?",
+                    fields.get("tokens_in") or 0, fields.get("tokens_out") or 0, fields.get("cost_usd") or 0)
+
+
+_OUTCOME_KO = {"ok": "성공", "error": "오류", "stopped": "멈춤", "cancelled": "취소"}
+
+
+def _ai_line(op: Op, dur: float | None = None, end: dict | None = None) -> None:
+    """사람용 로그의 [AI] 한 줄: dur이 없으면 요청, 있으면 답. 길이·개수·시간만 적는다 (지시문·원문·답의 글은 넣지 않는다)."""
+    try:
+        f = op.fields
+        if dur is None:
+            bits = [" ".join(str(f[k]) for k in ("purpose", "call") if f.get(k)) or "(용도 모름)", f"{f.get('engine')}/{f.get('model')}"]
+            bits += [s.format(f[k]) for k, s in (("page", "{}쪽"), ("cards", "카드 {}장"), ("cells", "{}칸"), ("images", "그림 {}장"),
+                                                 ("in_chars", "입력 {}자")) if f.get(k)]
+            ai_log.info("[AI] #%s 요청: %s", op.id, " ".join(bits))
+            return
+        e = end or {}
+        bits = [f"{_OUTCOME_KO.get(op.outcome, op.outcome)} {dur:.1f}초"]
+        if e.get("tokens_in") is not None or e.get("tokens_out") is not None:
+            sent = sum(e.get(k) or 0 for k in ("tokens_in", "tokens_cache_write", "tokens_cache_read"))
+            think = f" (생각 {e['tokens_think']})" if e.get("tokens_think") else ""
+            bits.append(f"토큰 입력 {sent} 출력 {e.get('tokens_out') or 0}{think}")
+        bits += [s.format(e[k]) for k, s in (("cards", "카드 {}장"), ("answered", "답 온 카드 {}장"), ("failed", "못 읽은 카드 {}장"),
+                                             ("out_chars", "답 {}자"), ("stop_reason", "끝 {}"), ("cost_usd", "${:.4f}"),
+                                             ("model_used", "대신 답한 모델 {}"), ("retries", "다시 보냄 {}번"),
+                                             ("key_switches", "키 바꿈 {}번"), ("retry_wait_s", "쉼 {}초")) if e.get(k)]
+        if e.get("http_errors"):
+            bits.append("실패 " + " ".join(f"{k}×{n}" for k, n in e["http_errors"].items()))
+        if e.get("err"):
+            bits.append(f"{e['err'].get('type')} [{e['err'].get('fp')}]")  # 문구는 바깥 글이 섞일 수 있어 지문만
+        ai_log.info("[AI] #%s 답: %s", op.id, " | ".join(bits))
+    except Exception:  # noqa: BLE001 - 로그 때문에 요청이 달라지지 않게
+        pass
 
 
 def summary(res, hide: bool = False) -> dict:

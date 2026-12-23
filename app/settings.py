@@ -140,6 +140,39 @@ def model_slot(model: str) -> str:
     return ""
 
 
+# 로그에 값까지 남기는 설정 (모델·엔진·켬/끔). 폴더·주소·파일 이름은 바뀐 것만 남긴다
+_LOGGED_VALUES = ("engine", "translate_engine", "local_model", "local_timeout_s", "gemini_model", "gemini_strong_model",
+                  "claude_cheap_model", "claude_strong_model", "upscale_method")
+
+
+def logged_values(d: dict) -> dict:
+    """로그에 남겨도 되는 설정 값."""
+    from app.eventlog import model_label
+
+    return {k: model_label(v) for k, v in d.items() if k in _LOGGED_VALUES or isinstance(v, bool)}
+
+
+def _log_changes(old: dict | None, new: dict) -> None:
+    """바뀐 설정을 사람용 로그와 이벤트 로그(settings.changed)에: 전후 비교에서 설정이 바뀐 때를 알 수 있게."""
+    if old is None:
+        return
+    try:
+        import logging
+
+        from app import eventlog
+
+        names = [k for k in new if new[k] != old.get(k) and k != "last_project"]  # 프로젝트를 열 때마다 바뀐다
+        if not names:
+            return
+        a, b = logged_values(old), logged_values(new)
+        changed = {k: [a.get(k), b[k]] if k in b else None for k in names}
+        logging.getLogger("cardtranslater.settings").info("설정 바꿈: %s", ", ".join(
+            f"{k} {v[0]} → {v[1]}" if v else k for k, v in changed.items()))
+        eventlog.emit("settings.changed", changed=changed)
+    except Exception:  # noqa: BLE001 - 기록 때문에 저장이 실패하면 안 된다
+        pass
+
+
 def save(s: Settings) -> Path:
     if s.engine not in EXTRACT_ENGINES:
         raise ValueError(f"모르는 엔진: {s.engine}")  # local은 그림을 볼 수 없어 로그인 방식이 될 수 없다
@@ -149,7 +182,12 @@ def save(s: Settings) -> Path:
         raise ValueError(f"로컬 서버를 기다리는 시간은 0보다 커야 합니다: {s.local_timeout_s}")
     global _models_cache
     p = settings_path()
+    try:
+        before = asdict(load())
+    except Exception:  # noqa: BLE001 - 깨진 설정 파일: 로그만 건너뛰고 새로 저장한다
+        before = None
     write_json(p, asdict(s))
+    _log_changes(before, asdict(s))
     _models_cache = None  # 같은 시각에 두 번 저장해도 새 모델을 읽게
     return p
 

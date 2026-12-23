@@ -14,11 +14,16 @@
   (메뉴 글자는 모두 고정 문구).
 - via: click(마우스) · key(Enter·Space) · shortcut(단축키) · menu(메뉴 항목) · drag(그림에서 상자를 그림) ·
   code(코드가 누름: 다른 동작이 부른 click()).
+- 단추를 누른 것이 아닌 마우스 누름 (1.71부터): press(목록·표·그림·입력칸·빈 곳) · dbl(두 번 누름) · rclick(오른쪽) ·
+  off(꺼진 단추·메뉴 항목: 눌러도 아무 일도 없음) · cancel(단추를 누른 채 밖에서 놓음).
+  펼침 단추를 누름과 메뉴 밖을 눌러 닫음(menu.outside)은 press. 이름은 속성 이름, 없으면 ``(클래스)``. 목록·표는 몇째 줄인지만 이벤트 로그에(row).
 - pos: 누른 순간의 화면 전체 좌표 (단축키·키는 없음). 클릭 사이 손 이동 거리를 재려고 남긴다.
 - 원문·파일 이름은 남기지 않는다.
 
 이벤트 로그(app.eventlog)에도 같은 것을 남긴다 (작업·비용과 시각으로 잇는다. 질의: scripts/events.py ui):
 - ui.click: 위의 한 줄과 같은 내용. 알림 창 단추에는 그 창을 띄운 함수(by)도.
+- ui.focus: 다른 프로그램으로 갔다(active=false) 돌아옴(true, away_ms). 기다리며 다른 일을 한 시간을 가른다.
+- ui.screen: 화면 크기와 배율 (시작할 때 한 번).
 - ui.open·ui.close: 창(대화상자)과 홈·프로젝트 화면을 열고 닫은 시각. by = 띄운 함수, helper = 거쳐 간 공통 함수.
   창 제목·문구는 파일 이름이 들어갈 수 있어 남기지 않는다.
 
@@ -32,8 +37,8 @@ import time
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QAction, QCursor, QShortcut
-from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QLineEdit,
-                               QMenu, QMessageBox, QPushButton, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QDialog,
+                               QDialogButtonBox, QLineEdit, QMenu, QMessageBox, QPushButton, QToolButton, QWidget)
 
 from app.qt import ui_codes
 from app.service import eventlog
@@ -132,7 +137,7 @@ def _button_box(b: QAbstractButton):
     return None
 
 
-def write(w: QWidget | None, key: str, via: str, pos: QPoint | None = None) -> None:
+def write(w: QWidget | None, key: str, via: str, pos: QPoint | None = None, **more) -> None:
     """[UI] 한 줄. 화면이 직접 부르는 기록(그림에서 상자를 그림 등)도 이것을 쓴다."""
     try:
         codes = getattr(QApplication.instance(), "_ui_codes", None)
@@ -147,9 +152,77 @@ def write(w: QWidget | None, key: str, via: str, pos: QPoint | None = None) -> N
         log.info(" ".join(parts))
         opened = win.property(OPENED) if isinstance(win, QMessageBox) else None
         eventlog.emit("ui.click", win=code, name=key, via=via, **({"x": pos.x(), "y": pos.y()} if pos is not None else {}),
-                      **({"by": opened[2]} if opened else {}))
+                      **({"by": opened[2]} if opened else {}), **more)
     except Exception:  # noqa: BLE001 - 기록 때문에 화면 동작이 멈추면 안 된다
         pass
+
+
+def _place_key(w: QWidget) -> str:
+    """단추가 아닌 위젯의 이름: objectName → 속성 이름 → (클래스). 글자는 적지 않는다."""
+    name = w.objectName()
+    if name and not name.startswith("qt_"):
+        return name
+    return _attr_name(w, list(_holders(w))) or f"({type(w).__name__})"
+
+
+def _combo_of(w: QWidget) -> QComboBox | None:
+    """w가 콤보 상자의 펼친 목록·입력칸이면 그 콤보 상자 (펼친 목록은 따로 뜬 창이라 창 번호도 콤보에서 찾는다)."""
+    while w is not None:
+        p = w.parentWidget()
+        if isinstance(p, QComboBox):
+            return p
+        if w.isWindow():
+            return None
+        w = p
+    return None
+
+
+def _opens_menu(b: QAbstractButton) -> bool:
+    """누르면 바로 메뉴가 펼쳐지는 단추 (clicked가 오지 않는다)."""
+    if isinstance(b, QToolButton):
+        return b.menu() is not None and b.popupMode() == QToolButton.ToolButtonPopupMode.InstantPopup
+    return isinstance(b, QPushButton) and b.menu() is not None
+
+
+def _menu_window(menu) -> QWidget | None:
+    """메뉴가 달린 위젯 (하위 메뉴면 맨 위 메뉴의)."""
+    w = menu
+    while isinstance(w, QMenu):
+        w = w.parentWidget()
+    return w or QApplication.activeWindow()
+
+
+def _action_key(action: QAction) -> str:
+    name = action.objectName()
+    return name if name and not name.startswith("qt_") else f'menu:"{_clean(action.text())}"'
+
+
+class FocusWatch(QObject):
+    """앱이 앞에 있나 뒤에 있나 (ui.focus)."""
+
+    def __init__(self, app: QApplication):
+        super().__init__(app)
+        self._left: float | None = None
+        app.applicationStateChanged.connect(self._changed)
+
+    def _changed(self, state) -> None:
+        now = time.perf_counter()
+        if state == Qt.ApplicationState.ApplicationActive:
+            if self._left is not None:
+                eventlog.emit("ui.focus", active=True, away_ms=round((now - self._left) * 1000))
+            self._left = None
+        elif self._left is None:
+            self._left = now
+            eventlog.emit("ui.focus", active=False)
+
+
+def watch(app: QApplication) -> None:
+    """이벤트 로그가 켜져 있으면 화면 크기를 적고 앱의 앞뒤를 지켜본다 (앱마다 하나)."""
+    if not eventlog.enabled() or getattr(app, "_focus_watch", None) is not None:
+        return
+    app._focus_watch = FocusWatch(app)
+    eventlog.emit("ui.screen", screens=[{"w": s.size().width(), "h": s.size().height(), "scale": s.devicePixelRatio()}
+                                        for s in app.screens()])
 
 
 def write_here(w: QWidget, key: str, via: str = "drag") -> None:
@@ -178,6 +251,7 @@ class UiLog(QObject):
         self._menu_last: tuple[QAction | None, float] = (None, 0.0)  # 하위 메뉴 동작은 위 메뉴들도 triggered를 낸다
 
         self._n_opened = 0
+        self._pressed: tuple | None = None  # 방금 적은 누름: 위젯이 받지 않으면 같은 이벤트가 바깥 위젯으로 차례로 온다
 
     def on_window(self, w: QWidget, shown: bool) -> None:
         """창·화면이 뜨거나 사라짐 (최소화는 부르지 않는다)."""
@@ -216,15 +290,21 @@ class UiLog(QObject):
                 obj.setProperty(HOOKED, True)
                 obj.triggered.connect(self._on_menu)
             return
-        if t == QEvent.Type.MouseButtonPress and isinstance(obj, QAbstractButton):
-            obj.setProperty(LOGGED, False)
+        if t in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick) and isinstance(obj, QWidget):
+            if isinstance(obj, QAbstractButton) and t == QEvent.Type.MouseButtonPress:
+                obj.setProperty(LOGGED, False)
+            self._on_press(obj, ev, t)
             return
         if t == QEvent.Type.MouseButtonRelease and isinstance(obj, QAbstractButton):
             # 버튼이 처리하기 전에 적는다 (처리 함수가 모달 창을 띄우면 clicked 뒤 기록은 창이 닫힌 뒤가 된다)
             if (ev.button() == Qt.MouseButton.LeftButton and obj.isEnabled() and obj.isDown()
                     and obj.hitButton(ev.position().toPoint())):
                 obj.setProperty(LOGGED, True)
-                write(obj, button_key(obj), "click", ev.globalPosition().toPoint())
+                if not _opens_menu(obj):  # 메뉴 단추는 누를 때 적었다
+                    write(obj, button_key(obj), "click", ev.globalPosition().toPoint())
+            elif (ev.button() == Qt.MouseButton.LeftButton and obj.isEnabled() and not _opens_menu(obj)
+                  and not obj.hitButton(ev.position().toPoint())):
+                write(obj, button_key(obj), "cancel", ev.globalPosition().toPoint())
             return
         if t == QEvent.Type.KeyPress and isinstance(obj, QDialog) and not ev.isAutoRepeat():
             # 입력칸 등이 넘긴 Enter·Esc가 창까지 옴: Qt가 기본 단추·Esc 단추를 누르기 전에 적는다
@@ -281,6 +361,48 @@ class UiLog(QObject):
                     self._menu_skip = (obj, self._shortcut_at)
                 write(w, key, "shortcut")
 
+    def _on_press(self, w: QWidget, ev, t) -> None:
+        """단추를 누른 것이 아닌 마우스 누름. 켜진 단추의 왼쪽 누름은 놓을 때 click으로 적는다."""
+        pos = ev.globalPosition().toPoint()
+        mark = (t, ev.timestamp(), pos.x(), pos.y())
+        if mark == self._pressed:
+            return
+        self._pressed = mark
+        left = ev.button() == Qt.MouseButton.LeftButton
+        button = isinstance(w, QAbstractButton)
+        if isinstance(w, QMenu):
+            self._on_menu_press(w, pos)
+            return
+        if button and left and w.isEnabled() and not _opens_menu(w):
+            return
+        more = {}
+        area = w.parentWidget()
+        if isinstance(area, QAbstractScrollArea) and area.viewport() is w:  # 목록·표·그림: 안쪽 판이 누름을 받는다
+            w = area
+            if isinstance(w, QAbstractItemView):
+                row = w.indexAt(ev.position().toPoint()).row()
+                more = {"row": row} if row >= 0 else {}
+        combo = _combo_of(w)
+        if combo is not None:
+            write(combo, f"{_place_key(combo)}.part", "rclick" if not left else "press", pos, **more)
+            return
+        via = ("rclick" if ev.button() == Qt.MouseButton.RightButton else "off" if button and not w.isEnabled()
+               else "dbl" if t == QEvent.Type.MouseButtonDblClick else "press")
+        write(w, button_key(w) if button else _place_key(w), via, pos, **more)
+
+    def _on_menu_press(self, menu: QMenu, pos: QPoint) -> None:
+        """메뉴에서 누름: 켜진 항목은 _on_menu가 적는다. 꺼진 항목과 메뉴 밖(메뉴가 닫힘)만."""
+        m = menu
+        while isinstance(m, QMenu):  # 하위 메뉴가 떠 있으면 위 메뉴를 눌러도 하위 메뉴가 받는다
+            at = m.mapFromGlobal(pos)
+            if m.rect().contains(at):
+                a = m.actionAt(at)
+                if a is not None and not a.isEnabled() and not a.isSeparator():
+                    write(_menu_window(menu), _action_key(a), "off", pos)
+                return
+            m = m.parentWidget()
+        write(_menu_window(menu), "menu.outside", "press", pos)
+
     # ---- 신호에서 (위에서 못 적은 클릭: 기본 버튼 Enter·코드가 부른 click())
     def _on_clicked(self, *_a) -> None:
         try:
@@ -310,12 +432,6 @@ class UiLog(QObject):
                 return
             self._menu_last = (action, now)
             menu = self.sender()
-            name = action.objectName()
-            key = name if name and not name.startswith("qt_") else f'menu:"{_clean(action.text())}"'
-            w = menu.parentWidget() if isinstance(menu, QMenu) else None
-            while isinstance(w, QMenu):  # 하위 메뉴: 메뉴가 아닌 위젯까지 올라간다
-                w = w.parentWidget()
-            w = w or QApplication.activeWindow()
-            write(w, key, "menu", QCursor.pos())
+            write(_menu_window(menu), _action_key(action), "menu", QCursor.pos())
         except Exception:  # noqa: BLE001
             log.debug("클릭 기록 실패", exc_info=True)

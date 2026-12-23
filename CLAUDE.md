@@ -28,7 +28,8 @@
 .venv/Scripts/python scripts/events.py open              # 죽거나 멈췄을 때 하던 동작과 쪽
 .venv/Scripts/python scripts/events.py stops             # 왜 멈췄나·빠졌나 (한도·오류·실패한 쪽)
 .venv/Scripts/python scripts/events.py errors --fp <지문>  # 오류의 전체 스택 (--fp 없이: 지문별 횟수)
-.venv/Scripts/python scripts/events.py slow              # 기다린 시간(AI·프로세스 시작·잠금)과 일한 시간
+.venv/Scripts/python scripts/events.py slow              # 기다린 시간(AI·프로세스 시작·잠금)과 일한 시간, 자리를 비운 시간, 메모리
+.venv/Scripts/python scripts/events.py tries             # 오래 걸린 AI 요청이 무엇을 기다렸나 (시도마다 결과·시간, 쉰 까닭)
 ```
 
 최적화 대상을 고르거나 버전 전후를 견줄 때 (`--version 1.59`로 버전 고르기, `--runs 0`으로 전부):

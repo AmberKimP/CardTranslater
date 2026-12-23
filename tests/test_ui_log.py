@@ -201,12 +201,12 @@ def test_debug_mode_logs_nothing(ui):
     d.close()
 
 
-def test_disabled_button_logs_nothing(ui):
+def test_disabled_button_is_logged_as_off_not_click(ui):
     _u, lines = ui
     d = _dlg(QApplication.instance())
     d.save_btn.setEnabled(False)
     QTest.mouseClick(d.save_btn, Qt.MouseButton.LeftButton)
-    assert lines == []
+    assert len(lines) == 1 and lines[0].startswith("[UI] 5A save_btn via=off") and d.hits == [], lines
     d.close()
 
 

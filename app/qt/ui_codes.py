@@ -391,6 +391,7 @@ class UiCodes(QObject):
 
 
 _LOG_TYPES = frozenset((QEvent.Type.Polish, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                        QEvent.Type.MouseButtonDblClick,
                         QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Shortcut))
 
 

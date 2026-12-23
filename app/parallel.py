@@ -135,6 +135,7 @@ def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: 
     ctx = multiprocessing.get_context("spawn")
     results: dict[int, object] = {}
     counts: dict[str, int] = {}
+    low_ram: int | None = None  # 도는 동안 가장 적었던 빈 메모리 (작업 프로세스는 끝나면 사라져 나중에 잴 수 없다)
     ticks = ctx.Queue()
     cancel_ev = ctx.Event()
 
@@ -163,6 +164,8 @@ def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: 
             # 첫 알림 전에는 자주 본다: first_ms가 0.25초 단위로 뭉치지 않게 (예전 기록의 0.79·1.04·1.58초는 3·4·6번째 확인)
             finished, pending = wait(pending, timeout=0.25 if counts else 0.05, return_when=FIRST_COMPLETED)
             drain()
+            if (free := eventlog.ram_free_mb() if eventlog.enabled() else None) is not None:
+                low_ram = free if low_ram is None else min(low_ram, free)
             for f in finished:
                 results[futs[f]] = f.result()
     except BrokenProcessPool as e:
@@ -170,6 +173,7 @@ def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: 
             raise WorkersFailed(f"작업 프로세스를 띄우지 못했습니다: {e}") from e
         raise WorkerCrashed(f"작업 프로세스가 일하던 중에 끝났습니다 (메모리 부족이나 PDF 오류일 수 있습니다): {e}") from e
     finally:
+        eventlog.add(ram_free_min_mb=low_ram)
         if pending:  # 취소·실패: 돌고 있는 묶음도 다음 쪽에서 멈춘다
             cancel_ev.set()
         for f in pending:

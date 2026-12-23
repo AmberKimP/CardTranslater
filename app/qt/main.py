@@ -1698,9 +1698,10 @@ def main(argv: list[str] | None = None) -> int:
         return _smoke(Path(args[args.index("--smoke") + 1]), Path(args[args.index("--smoke") + 2]),
                       args[args.index("--smoke") + 3] if len(args) > args.index("--smoke") + 3 else "1")
     _start_log()
-    from app.qt import stall
+    from app.qt import stall, ui_log
 
     stall.watch(app)  # 화면이 멈춘 시간을 이벤트 로그에
+    ui_log.watch(app)  # 앱을 떠나 있던 시간과 화면 크기
     if "--no-login" not in args:  # 시작할 때 로그인 방식 고르기 (Claude 구독 / API 키)
         from app.qt.login import ask_login
 

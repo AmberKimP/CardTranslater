@@ -656,6 +656,37 @@ def _write_page(base: Path, page_no: int, regions: dict, msg, batch: bool) -> fl
 
 
 # ---------------------------------------------------------------- API 오류 분류
+def _sent_size(params: dict) -> dict:
+    """이벤트 로그: 보낸 글자 수와 그림 수 (글은 남기지 않는다)."""
+    if not eventlog.enabled():
+        return {}
+    chars = images = 0
+    todo = [params.get("system"), *(m.get("content") for m in params.get("messages") or [] if isinstance(m, dict))]
+    for x in todo:
+        for b in x if isinstance(x, list) else [x]:
+            if isinstance(b, str):
+                chars += len(b)
+            elif isinstance(b, dict):
+                chars += len(b.get("text") or "")
+                images += b.get("type") == "image"
+    return {"in_chars": chars, "images": images or None}
+
+
+def _answer_size(msg) -> int | None:
+    blocks = getattr(msg, "content", None)
+    if not isinstance(blocks, list):
+        return None
+    return sum(len(t) for b in blocks if isinstance(t := getattr(b, "text", None), str))
+
+
+def _sdk_retries(response) -> int | None:
+    """SDK가 스스로 다시 보낸 횟수 (한도·과부하면 말없이 쉬고 다시 보낸다). 0이거나 모르면 None."""
+    try:
+        return int(response.request.headers.get("x-stainless-retry-count") or 0) or None
+    except (AttributeError, TypeError, ValueError, RuntimeError):
+        return None
+
+
 def send_message(client, params: dict, fallback: bool = False):
     """Messages API 요청 한 번. 응답이 길 수 있어(max_tokens가 크면 SDK가 스트리밍을 요구함) 스트리밍으로 받아
     완성된 메시지를 돌려준다. fallback이면 거절 시 서버가 대체 모델로 다시 하는 베타를 쓴다.
@@ -667,7 +698,7 @@ def send_message(client, params: dict, fallback: bool = False):
     kw = {"betas": [FALLBACK_BETA], "fallbacks": "default"} if fallback else {}
     stream = getattr(api, "stream", None)
     cancel = active_cancel()
-    with eventlog.op("ai", engine="api", model=params.get("model")) as op:
+    with eventlog.op("ai", engine="api", model=params.get("model"), **_sent_size(params)) as op:
         def log_usage(m):
             usage = getattr(m, "usage", None)
             if usage is None:
@@ -675,7 +706,7 @@ def send_message(client, params: dict, fallback: bool = False):
             usd = message_cost(m, params.get("model", MODEL))
             costs.add(client, usd)
             if eventlog.enabled():
-                op.add(**eventlog.token_counts(usage), cost_usd=round(usd, 6))
+                op.add(**eventlog.token_counts(usage), cost_usd=round(usd, 6), out_chars=_answer_size(m))
 
         if cancel:
             cancel.check()  # 이미 취소함: 보내지 않는다
@@ -684,11 +715,14 @@ def send_message(client, params: dict, fallback: bool = False):
             msg = api.create(**params, **kw)
         else:
             with stream(**params, **kw) as s:
+                op.add(retries=_sdk_retries(getattr(s, "response", None)))
                 started = False  # 첫 조각(message_start)을 받아야 그때까지의 사용량을 알 수 있다
                 try:
                     for event in s:
                         kind = getattr(event, "type", "")
-                        started = started or kind == "message_start"
+                        if kind == "message_start" and not started:
+                            started = True
+                            eventlog.mark("first_reply_ms")  # 서버가 답을 시작할 때까지
                         if cancel and cancel.cancelled and kind != "message_stop":  # 다 받았으면 버리지 않는다
                             raise Cancelled()  # with를 나가며 연결을 닫는다
                     msg = s.get_final_message()
@@ -1044,10 +1078,14 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
             return result("waiting_batch")
         spent0 = st.spent_usd
         used: dict[str, int] = {}  # 이벤트 로그: 모든 카드의 토큰 합
+        ends: dict[str, int] = {}  # 이벤트 로그: 답이 끝난 까닭마다 카드 수
+        read = 0  # 읽은 카드 수
         with eventlog.op("ai", engine="api", model=model, call="batch.results", purpose="extract") as op:
             for r in client.messages.batches.results(st.batch["id"]):
                 pno = int(r.custom_id.split("-")[1])
                 kind = r.result.type
+                why = (getattr(r.result.message, "stop_reason", None) or "?") if kind == "succeeded" else kind
+                ends[why] = ends.get(why, 0) + 1
                 if kind == "succeeded":
                     for k, n in eventlog.token_counts(getattr(r.result.message, "usage", None)).items():
                         used[k] = used.get(k, 0) + (n or 0)
@@ -1062,11 +1100,13 @@ def _run_batch(project, pages, client, st, spath, done, kinds, src_doc, budget_u
                         continue
                     st.spent_usd += _write_page(base, pno, regions, r.result.message, batch=True)
                     done.add(pno)
+                    read += 1
                 elif kind == "errored" and _batch_error_type(r.result) in (
                         "invalid_request_error", "invalid_request", "request_too_large"):  # 다시 보내도 같다
                     st.failed[pno] = "요청 오류(일괄)"
                 # 그 밖(서버 오류·취소·만료)은 남은 카드로 두어 다시 보낸다
-            op.add(cards=len(st.batch["pages"]), cost_usd=round(st.spent_usd - spent0, 6), **used)
+            op.add(cards=len(st.batch["pages"]), answered=read, failed=len(st.batch["pages"]) - read, stop_reasons=ends,
+                   cost_usd=round(st.spent_usd - spent0, 6), **used)
         st.batch = None
         st.save(spath)
         costs.add(client, st.spent_usd - spent0)
@@ -1122,7 +1162,7 @@ def _run_batch_gemini(project, client, st, spath, done, kinds, src_doc, budget_u
     import uuid
 
     from app.extract_cc import CardError, NotAvailable
-    from app.llm_gemini import BATCH_DISCOUNT, BATCH_MAX_BYTES, BatchGone, card_cost_estimate
+    from app.llm_gemini import BATCH_DISCOUNT, BATCH_MAX_BYTES, BatchGone, card_cost_estimate, finish_reason
     from app.progress import ProgressEvent
 
     gmodel = client.model_for(model)
@@ -1169,6 +1209,8 @@ def _run_batch_gemini(project, client, st, spath, done, kinds, src_doc, budget_u
             return result("waiting_batch")
         spent0, sent_pages = st.spent_usd, list(st.batch["pages"])
         used: dict[str, int] = {}
+        ends: dict[str, int] = {}  # 이벤트 로그: 답이 끝난 까닭마다 카드 수
+        read = 0  # 읽은 카드 수
         with eventlog.op("ai", engine="gemini", model=sent, call="batch.results", purpose="extract") as op:
             by_order = len(items) == len(sent_pages) and not any(k for k, _r, _e in items)  # 키가 없을 때만 순서로
             for i, (key, resp, err) in enumerate(items):
@@ -1178,6 +1220,8 @@ def _run_batch_gemini(project, client, st, spath, done, kinds, src_doc, budget_u
                     continue
                 if pno not in sent_pages:
                     continue
+                why = finish_reason(resp) or "?" if resp is not None else "errored"
+                ends[why] = ends.get(why, 0) + 1
                 if resp is None:
                     if err.split(" ", 1)[0] in ("400", "403", "404", "413"):  # 요청이 잘못됨: 다시 보내도 같다 (한 장씩 읽기로 다시 하면 스키마 없이도 묻는다)
                         st.failed[pno] = f"요청 오류(일괄): {err}"
@@ -1201,7 +1245,9 @@ def _run_batch_gemini(project, client, st, spath, done, kinds, src_doc, budget_u
                 _write_reply(base, pno, regions, reply, "gemini", batch=True)
                 st.spent_usd += reply.spent_usd
                 done.add(pno)
-            op.add(cards=len(sent_pages), cost_usd=round(st.spent_usd - spent0, 6),
+                read += 1
+            op.add(cards=len(sent_pages), answered=read, failed=len(sent_pages) - read, stop_reasons=ends,
+                   cost_usd=round(st.spent_usd - spent0, 6),
                    tokens_in=used.get("promptTokenCount"),
                    tokens_out=(used.get("candidatesTokenCount") or 0) + (used.get("thoughtsTokenCount") or 0))
         st.batch = None

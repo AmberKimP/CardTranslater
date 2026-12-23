@@ -418,11 +418,12 @@ def install_claude_code(progress: _base.ProgressFn = _base._noop, cancel: _base.
 
 def start_logging() -> Path:
     """동작 로그를 열고 시작 정보(버전·Windows·데이터 폴더·엔진·Claude Code 위치)를 남긴다. 로그 파일 경로."""
-    from app import applog, eventlog
+    from app import applog, eventlog, settings
 
     path = applog.setup()
     extra = {"data_dir": str(_settings.data_dir()), "engine": _settings.engine_status(), "claude": find_claude()}
     applog.log_startup(extra)
+    extra["settings"] = settings.logged_values(vars(settings.load()))
     eventlog.start("gui", extra)  # 기계 분석용 이벤트 로그 (scripts/events.py)
     return path
 

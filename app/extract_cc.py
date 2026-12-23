@@ -151,6 +151,22 @@ def _failure_kind(out: str, err: str) -> str:
                       f"상태 {status if isinstance(status, int) else '없음'}", f"오류 출력 {len(err or '')}자"])
 
 
+def _answer_chars(data: dict) -> int | None:
+    """답의 글자 수 (다른 엔진의 out_chars와 같은 뜻: 겉의 JSON은 빼고)."""
+    so = data.get("structured_output")
+    if isinstance(so, dict):
+        return len(json.dumps(so, ensure_ascii=False))
+    return len(data["result"]) if isinstance(data.get("result"), str) else None
+
+
+def _sent_chars(args: list[str], kw: dict) -> int:
+    """지시문의 글자 수: 표준 입력으로 보냈으면 그것, 아니면 ‘-p’ 뒤의 인자."""
+    if kw.get("input_text") is not None:
+        return len(kw["input_text"])
+    i = args.index("-p") + 1 if "-p" in args else len(args)
+    return len(args[i]) if i < len(args) and not args[i].startswith("--") else 0
+
+
 class ClaudeCodeClient:
     """`claude -p`를 부르는 엔진. runner를 바꿔 끼우면 테스트에서 실제로 띄우지 않는다."""
 
@@ -203,16 +219,20 @@ class ClaudeCodeClient:
 
     def _request(self, args: list[str], cwd: Path, model: str, **kw) -> CCReply:
         """`claude -p` 한 번 (모든 요청이 여기를 지난다: 이벤트 로그의 ai 동작 하나)."""
-        with eventlog.op("ai", engine=self.engine, model=model, in_chars=len(kw.get("input_text") or "")) as op:
+        with eventlog.op("ai", engine=self.engine, model=model, in_chars=_sent_chars(args, kw)) as op:
             try:
                 code, out, err = self.runner(args, cwd, CALL_TIMEOUT_S, **kw)
             except subprocess.TimeoutExpired:
                 raise Paused("Claude Code 응답이 너무 오래 걸림 (다시 실행하면 이어 감)", 60)
             except FileNotFoundError:
                 raise NotAvailable("claude 명령을 실행하지 못했습니다")
-            op.add(exit_code=code, out_chars=len(out or ""))
+            op.add(exit_code=code, stdout_chars=len(out or ""))
             data = _cc_data(out) or {}  # 답을 못 쓰는 요청(오류·구조화 출력 없음)도 쓴 만큼 남긴다
-            op.add(**eventlog.token_counts(data.get("usage")), cost_equiv_usd=data.get("total_cost_usd"))
+            op.add(**eventlog.token_counts(data.get("usage")), cost_equiv_usd=data.get("total_cost_usd"),
+                   out_chars=_answer_chars(data),
+                   # api_ms: 서버를 기다린 시간 (나머지는 claude를 띄우고 그림을 여는 시간), turns: 도구를 쓰며 오간 횟수
+                   **{k: v for k, name in (("api_ms", "duration_api_ms"), ("turns", "num_turns"))
+                      if isinstance(v := data.get(name), (int, float))})
             return parse_cc_output(code, out, err, model)
 
     def ask_json(self, prompt: str, schema: dict, model: str, system: str, work_dir: Path,

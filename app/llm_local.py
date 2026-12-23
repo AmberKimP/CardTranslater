@@ -96,12 +96,15 @@ class LocalClient:
         "engine": ENGINE, "model": model, "in_chars": len(prompt) + len(system)})
     def ask_json(self, prompt: str, schema: dict, model: str, system: str) -> dict:
         use_schema, use_effort = self._schema_ok, self._effort_ok
+        n = 0
         while True:
             try:
                 text = self._chat(prompt, schema, model, system, use_schema, use_effort)
                 break
             except _Rejected as e:
                 about_effort = re.search(r"reason|think", str(e), re.I)
+                n += 1
+                eventlog.add(retries=n)  # 요청 모양을 바꿔 다시 보냄
                 if use_effort and (about_effort or not use_schema):
                     use_effort = False
                 elif use_schema:
@@ -140,6 +143,7 @@ class LocalClient:
             text = choice["message"]["content"]
         except (KeyError, IndexError, TypeError):
             raise CardError("로컬 서버의 답에 글이 없습니다") from None
+        eventlog.add(stop_reason=choice.get("finish_reason"), out_chars=len(text) if isinstance(text, str) else None)
         if choice.get("finish_reason") == "length":
             raise CardError("로컬 모델의 답이 중간에 잘렸습니다 (서버의 문맥 길이를 늘리세요)")
         if not isinstance(text, str) or not text.strip():

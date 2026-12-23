@@ -45,7 +45,7 @@ GROUPS: dict[str, list[str]] = {
                "fonts*", "font_pack", "import_first_sheet", "big_icon_lines", "term_changes", "trash_restore",
                "paragraph_breaks", "applog_more", "log_insights", "icon_names", "icon_review", "api_cost", "recut",
                "reset_pause", "test_runs", "glossary", "upscale", "region_text_only", "llm_local", "llm_gemini", "fill_icon_names_rows"],
-    "log": ["applog*", "eventlog", "log_insights", "ui_log", "ui_usage_script", "qt_worker", "cancel_claude", "cli"],
+    "log": ["applog*", "eventlog", "log_gaps", "log_insights", "ui_log", "ui_usage_script", "qt_worker", "cancel_claude", "cli"],
     "cli": ["cli", "llm_local", "llm_gemini", "eventlog", "formats"],
     "tools": ["hook_*", "regress", "release_notes", "release_checks", "ui_usage_script", "local_read_script", "log_insights", "eventlog",
               "run_tests_script", "font_pack"],
@@ -96,7 +96,7 @@ RULES: list[tuple[str, list[str]]] = [
     ("app/service/_regions.py", ["files", "extract", "screen"]),
     ("app/service/_manage.py", ["files", "translate", "screen"]),
     ("app/service/__init__.py", ["screen", "cli"]),  # 내보내기만 한다: 빠진 이름은 base의 service_exports·layers가 잡는다
-    ("app/settings.py", ["screen", "translate", "extract", "files"]),
+    ("app/settings.py", ["screen", "translate", "extract", "files", "log"]),
     ("app/*", [ALL]),
     ("tests/conftest.py", [ALL]),
     ("tests/test_*.py", []),  # 바뀐 테스트 파일 자신만 (selected가 넣는다)

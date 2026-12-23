@@ -60,7 +60,7 @@ from app.credentials import masked
 from app.extract import Paused, TooSlow
 from app.extract_cc import CardError, NotAvailable
 from app.llm_local import _FENCE, schema_error
-from app.progress import active_cancel
+from app.progress import Cancelled, active_cancel
 
 log = logging.getLogger("cardtranslater.gemini")
 
@@ -393,7 +393,7 @@ class GeminiClient:
                     if (left := soon[1].until - time.monotonic()) > 0:
                         self._check_time(deadline, left)
                         eventlog.add(key_wait_s=round(left, 1))
-                        self._wait(left)
+                        self._rest_for(left, "key")
                 elif fallback and model == asked and self.fallback_for(model):  # 한 번만 넘긴다
                     model, tried, last, busy = self.fallback_for(model), {}, False, False
                     continue
@@ -408,7 +408,7 @@ class GeminiClient:
                         k, last = first[0], True  # 곧 풀린다: 멈추지 않고 기다렸다가 한 번
                         if left > 0:
                             self._check_time(deadline, left)
-                            self._wait(left)
+                            self._rest_for(left, "key")
                     elif first:
                         raise tried[first[0]]
                     else:  # 그 사이 다른 스레드가 남은 키를 모두 뺐다: 위에서 그 이유로 멈춘다
@@ -447,6 +447,8 @@ class GeminiClient:
             eventlog.add(tokens_in=usage.get("promptTokenCount"),
                          tokens_out=int(usage.get("candidatesTokenCount") or 0) + think,
                          tokens_think=think, cost_usd=round(spent, 6))
+        if add_cost:
+            _note_answer(d)
         text = _answer_text(d, spent)
         fenced = _FENCE.match(text)
         try:
@@ -629,6 +631,7 @@ class GeminiClient:
         """patient=False: 분당 한도면 쉬지 않고 바로 _ModelOut (_ask가 다른 키로 넘기고, 모두 막히면 돌아온다).
         busy_seen: 다른 키에서 이미 과부하를 기다려 봤다 (키마다 또 기다리지 않는다)."""
         body = self._body(parts, schema, system, use_schema, think)
+        eventlog.add(thinking=LOW_THINKING if think else "default", schema_mode="json_schema" if use_schema else "prompt")
         path = f"/models/{urllib.parse.quote(model, safe='-._')}:generateContent"
         waited = 0.0
         for attempt in range(RETRIES + 1):
@@ -636,7 +639,7 @@ class GeminiClient:
             timeout = self.timeout_s if deadline is None else min(self.timeout_s, deadline - time.monotonic())
             try:
                 return self._call("POST", path, body, timeout, self._keys[key_no],
-                                  late=lambda raw: self._late_cost(raw, model))
+                                  late=eventlog.bind(lambda raw: self._late_cost(raw, model)))
             except _Retry as r:
                 busy = r.model and not r.quota
                 long = (r.wait_s or 0) > MINUTE_WAIT_MAX_S
@@ -648,7 +651,7 @@ class GeminiClient:
                 self._check_time(deadline, wait)
                 waited += wait
                 eventlog.add(retry_wait_s=round(waited, 1), retries=attempt + 1)  # 쉰 시간의 합
-                self._wait(wait)
+                self._rest_for(wait, "quota" if r.quota else "busy" if r.model else "network")
         raise AssertionError("닿지 않음")
 
     @staticmethod
@@ -657,6 +660,12 @@ class GeminiClient:
         if deadline is not None and deadline - time.monotonic() - wait < REREAD_MIN_S:
             raise TooSlow(f"Gemini 서버가 바쁘거나 한도에 닿아 {REREAD_LIMIT_S}초 안에 다시 읽지 못했습니다. "
                           "잠시 뒤 다시 하세요", 120)
+
+    def _rest_for(self, seconds: float, why: str) -> None:
+        """다시 보내기 전에 쉰다. 쉬기 시작할 때 까닭을 이벤트 로그에 남긴다 (key: 막힌 키가 풀리기를 기다림):
+        도는 중인 요청이 답을 기다리는지 쉬는지 로그로 가릴 수 있게."""
+        eventlog.emit("ai.wait", engine=ENGINE, why=why, wait_ms=round(seconds * 1000))
+        self._wait(seconds)
 
     def _wait(self, seconds: float) -> None:
         cancel = active_cancel()
@@ -673,6 +682,7 @@ class GeminiClient:
             return
         errors = getattr(self._last, "errors", None) or {}
         self._last.errors = errors = {**errors, kind: errors.get(kind, 0) + 1}
+        self._last.kind = kind
         eventlog.add(http_errors=errors)
         log.info("Gemini 요청 실패: %s (%s, 이 요청에서 %d번째)", kind,
                  path.removeprefix("/models/").removesuffix(":generateContent"), sum(errors.values()))
@@ -683,7 +693,14 @@ class GeminiClient:
             d = json.loads(raw)
         except ValueError:
             return
-        costs.add(self, usage_cost(d.get("usageMetadata") if isinstance(d, dict) else None, model))
+        usage = d.get("usageMetadata") if isinstance(d, dict) else None
+        spent = usage_cost(usage, model)
+        costs.add(self, spent)
+        if isinstance(usage, dict):
+            think = int(usage.get("thoughtsTokenCount") or 0)
+            eventlog.ai_late(engine=ENGINE, model=model, tokens_in=usage.get("promptTokenCount"),
+                             tokens_out=int(usage.get("candidatesTokenCount") or 0) + think, tokens_think=think,
+                             cost_usd=round(spent, 6))
 
     def _open(self, req, timeout: float, late=None) -> bytes:
         """요청을 보내고 답을 받는다. 작업에 취소가 걸려 있으면 답을 기다리는 동안에도 1초마다 취소를 본다
@@ -729,6 +746,25 @@ class GeminiClient:
         return box["raw"]
 
     def _call(self, method: str, path: str, body: dict | None, timeout: float, key: str | None = None,
+              late=None) -> dict:
+        """요청 한 번. 생성 요청은 시도마다 이벤트 로그에 ai.try 한 줄(결과·걸린 시간·키 번호)을 남긴다."""
+        if not path.endswith(":generateContent"):
+            return self._http(method, path, body, timeout, key, late)
+        t0, self._last.kind, out = time.monotonic(), None, "ok"
+        try:
+            return self._http(method, path, body, timeout, key, late)
+        except Cancelled:
+            out = "cancelled"
+            raise
+        except BaseException:
+            out = self._last.kind or "bad_answer"
+            raise
+        finally:
+            eventlog.emit("ai.try", engine=ENGINE, model=path.removeprefix("/models/").removesuffix(":generateContent"),
+                          outcome=out, dur_ms=round((time.monotonic() - t0) * 1000), timeout_s=round(timeout),
+                          key_no=self._keys.index(key) + 1 if key in self._keys else 1, keys=len(self._keys))
+
+    def _http(self, method: str, path: str, body: dict | None, timeout: float, key: str | None = None,
               late=None) -> dict:
         req = urllib.request.Request(
             self.base_url + path, None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -788,6 +824,25 @@ def _batch_item(x: dict) -> tuple[str | None, dict | None, str]:
         code = str(_GRPC_TO_HTTP.get(code, code))
         msg = eventlog.outside_text(_hide_keys(f"{code} {e.get('message', '')}".strip())[:300])
     return (str(key) if key else None), resp, msg
+
+
+def finish_reason(d) -> str | None:
+    """답이 끝난 까닭 (없거나 모양이 다르면 None)."""
+    try:
+        return d["candidates"][0].get("finishReason")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return None
+
+
+def _note_answer(d: dict) -> None:
+    """답의 끝난 까닭과 글자 수 (글은 남기지 않는다). 깨진 답도 남게 검사하기 전에 부른다."""
+    try:
+        cand = d["candidates"][0]
+        parts = (cand.get("content") or {}).get("parts") or []
+        eventlog.add(stop_reason=finish_reason(d),
+                     out_chars=sum(len(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")))
+    except (KeyError, IndexError, TypeError, AttributeError):
+        pass
 
 
 def _answer_text(d: dict, spent: float) -> str:

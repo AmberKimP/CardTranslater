@@ -7,6 +7,7 @@
     .venv/Scripts/python scripts/events.py slow        느린 작업: 기다린 시간(줄·AI·프로세스 시작·잠금)과 일한 시간
     .venv/Scripts/python scripts/events.py stats       동작별 횟수·성공률·소요 시간
     .venv/Scripts/python scripts/events.py ai          AI 엔진·모델별 성공률·시간·토큰·비용 (--by step: 단계별)
+    .venv/Scripts/python scripts/events.py tries       오래 걸린 AI 요청 안의 시도와 쉰 까닭 (Gemini, 1.71부터. 도는 중인 요청도)
     .venv/Scripts/python scripts/events.py compare     같은 파일·단계의 쪽(칸)당 시간·비용·토큰을 버전끼리
     .venv/Scripts/python scripts/events.py edits       사람이 AI 결과를 고친 비율 (만든 모델·확인 필요였는지로 묶음)
     .venv/Scripts/python scripts/events.py ui          창별 연 횟수·머문 시간·클릭 (알림 창은 띄운 함수별)
@@ -23,6 +24,8 @@ ai --by: engine·model·step·version·project·file·page·outcome 가운데 �
 ai의 tokens_in은 캐시에 들지 않은 입력만, tokens_in_all은 캐시 쓰기·읽기까지 더한 입력 (1.55 이하의 로그에는 캐시 값이 없다).
 outcome: ok | error(오류) | stopped(한도·확인 필요 등으로 멈춤) | cancelled(사람이 취소). 시간은 ms.
 ok_rate = ok / (전체 - cancelled).
+slow의 away_ms: 그 작업이 도는 동안 앱이 뒤로 가 있던 시간, ram_free_min_mb: 동시 처리 중 가장 적었던 빈 메모리 (1.71부터).
+ui의 other: 단추가 아닌 누름 (press·dbl·rclick·cancel, off = 꺼진 단추). clicks·top은 예전과 같이 단추·메뉴·단축키만 (1.71부터).
 """
 
 from __future__ import annotations
@@ -57,6 +60,10 @@ class Run:
         kind = e["ev"].rsplit(".", 1)[-1]
         if "op" in e and kind in ("start", "end"):
             self.ops.setdefault(e["op"], {})[kind] = e
+        if e["ev"] == "ai.late" and (end := self.ops.get(e.get("in_op"), {}).get("end")):  # 취소한 뒤에 온 답의 토큰·비용
+            for k in AI_SUMS:
+                if e.get(k):
+                    end[k] = (end.get(k) or 0) + e[k]
 
     @property
     def info(self) -> dict:
@@ -310,13 +317,16 @@ def cmd_slow(runs, args, live):
             steps = sorted((x["end"] for x in inside if x.get("end", {}).get("ev") in ("file.end", "icons.end")),
                            key=lambda s: -s["dur_ms"])[:5]
             waited = _union(ai + spawn + lock, lo, hi)
+            focus = any(x["ev"] in ("ui.screen", "ui.focus") for x in r.events)  # 예전 기록에는 없다: 0이 아니라 모름
+            low = [x["end"]["ram_free_min_mb"] for x in inside if x.get("end", {}).get("ram_free_min_mb") is not None]
             dur = round((hi - lo) * 1000)
             out.append({"run": r.id, "job": oid, "what": _label(e), "start": (o.get("start") or {}).get("ts"),
                         **_keep(e, "project"), "outcome": e.get("outcome", "open"), "dur_ms": dur,
                         "queue_ms": e.get("queue_ms", 0),  # 시작하기 전에 줄 서서 기다림 (dur_ms 밖)
                         "ai_wait_ms": _union(ai, lo, hi), "ai_requests": len(ai),
                         "pool_start_ms": _union(spawn, lo, hi), "lock_wait_ms": _union(lock, lo, hi),
-                        "work_ms": dur - waited,
+                        "work_ms": dur - waited, **({"away_ms": _union(_away(r), lo, hi)} if focus else {}),  # 그동안 다른 프로그램을 보고 있었다
+                        **_keep(e, "rss_mb", "ram_free_mb"), **({"ram_free_min_mb": min(low)} if low else {}),
                         "slowest_steps": [{"what": _label(s), "file": s.get("file") or "", "dur_ms": s["dur_ms"],
                                            **_keep(s, "stages_ms")} for s in steps]})  # 쪽마다의 단계 시간을 더한 값
     return sorted(out, key=lambda x: -(x["dur_ms"] + x["queue_ms"]))
@@ -348,6 +358,44 @@ def cmd_ai(runs, args, live):
                     **({"cells": n} if (n := sum(e.get("cells") or 0 for e in es)) else {}),
                     "errors": dict(Counter(f"{e['err']['type']} {e['err']['fp']}" for e in es if "err" in e))})
     return out
+
+
+def cmd_tries(runs, args, live):
+    """AI 요청 안의 시도(ai.try)와 쉰 시간(ai.wait): 오래 걸린 요청이 무엇을 기다렸나. 끝나지 않은 요청도 나온다."""
+    out = []
+    for r in runs:
+        last = r.events[-1]["mono"]
+        steps = defaultdict(list)
+        for e in r.events:
+            if e["ev"] in ("ai.try", "ai.wait"):
+                steps[e.get("in_op")].append(e)
+        for oid, es in steps.items():
+            o = r.ops.get(oid)
+            if not o:
+                continue
+            a = o.get("end") or o["start"]
+            lo, hi = _span(o, last)
+            tries, waits = [e for e in es if e["ev"] == "ai.try"], [e for e in es if e["ev"] == "ai.wait"]
+            out.append({"run": r.id, "op": oid, "ts": (o.get("start") or a)["ts"], "step": _step(r, a), **_keep(a, "engine", "model", "page"),
+                        "outcome": a.get("outcome", "open"), "dur_ms": round((hi - lo) * 1000),
+                        "server_ms": sum(e["dur_ms"] for e in tries), "wait_ms": sum(e["wait_ms"] for e in waits),
+                        "results": dict(Counter(e["outcome"] for e in tries)), "why_waited": dict(Counter(e["why"] for e in waits)),
+                        "steps": [f"{e['model']} key{e['key_no']} {e['outcome']} {e['dur_ms']}ms" if e["ev"] == "ai.try"
+                                  else f"wait {e['why']} {e['wait_ms']}ms" for e in es][:30]})
+    return sorted(out, key=lambda x: -x["dur_ms"])
+
+
+def _away(run: Run) -> list[tuple[float, float]]:
+    """앱이 뒤로 가 있던 구간 (단조 시각)."""
+    out, left = [], None
+    for e in run.events:
+        if e["ev"] == "ui.focus":
+            if not e["active"]:
+                left = e["mono"]
+            elif left is not None:
+                out.append((left, e["mono"]))
+                left = None
+    return out + ([(left, run.events[-1]["mono"])] if left is not None else [])
 
 
 def cmd_compare(runs, args, live):
@@ -416,23 +464,26 @@ def cmd_edits(runs, args, live):
 
 
 def cmd_ui(runs, args, live):
-    win: dict[tuple, dict] = defaultdict(lambda: {"opens": 0, "dwell": [], "clicks": Counter(), "in_job": 0})
+    win: dict[tuple, dict] = defaultdict(lambda: {"opens": 0, "dwell": [], "clicks": Counter(), "other": Counter(), "in_job": 0})
     for r in runs:
         last = r.events[-1]["mono"]
         jobs = [_span(o, last) for o in r.ops.values() if (o.get("end") or o["start"])["ev"].startswith("job.")]
         for e in r.events:
-            if not e["ev"].startswith("ui.") or e["ev"] in ("ui.stall", "ui.rescale"):  # 창 표가 아님 (stalls·recent로 본다)
+            if e["ev"] not in ("ui.open", "ui.close", "ui.click"):  # 창 표가 아님 (stalls·recent로 본다)
                 continue
             w = win[(e["win"], e.get("by") if e["win"] == "0Z" else None)]
             if e["ev"] == "ui.open":
                 w["opens"] += 1
             elif e["ev"] == "ui.close":
                 w["dwell"].append(e["dur_ms"])
-            elif e["ev"] == "ui.click" and e["via"] != "code":
+            elif e["via"] in ("press", "dbl", "rclick", "off", "cancel"):  # 단추가 아닌 누름 (1.71부터): clicks는 예전과 같은 뜻으로 둔다
+                w["other"][f"{e['name']} {e['via']}"] += 1
+            elif e["via"] != "code":
                 w["clicks"][f"{e['name']} {e['via']}"] += 1
                 w["in_job"] += any(a <= e["mono"] <= b for a, b in jobs)  # 작업이 도는 동안 누름
     return sorted(({"win": k[0], **({"by": k[1]} if k[0] == "0Z" else {}), "opens": w["opens"], **_times(w["dwell"]),
-                    "clicks": sum(w["clicks"].values()), "clicks_in_job": w["in_job"], "top": dict(w["clicks"].most_common(8))}
+                    "clicks": sum(w["clicks"].values()), "clicks_in_job": w["in_job"], "top": dict(w["clicks"].most_common(8)),
+                    **({"other": dict(w["other"].most_common(8))} if w["other"] else {})}
                    for k, w in win.items()), key=lambda x: (-x.get("total_ms", 0), -x["clicks"]))
 
 
@@ -471,7 +522,7 @@ def cmd_recent(runs, args, live):
 
 
 COMMANDS = {"runs": cmd_runs, "open": cmd_open, "stops": cmd_stops, "errors": cmd_errors, "slow": cmd_slow,
-            "stats": cmd_stats, "ai": cmd_ai, "compare": cmd_compare, "edits": cmd_edits, "ui": cmd_ui, "stalls": cmd_stalls,
+            "stats": cmd_stats, "ai": cmd_ai, "tries": cmd_tries, "compare": cmd_compare, "edits": cmd_edits, "ui": cmd_ui, "stalls": cmd_stalls,
             "files": cmd_files, "recent": cmd_recent}
 BY = ("engine", "model", "step", "version", "project", "file", "page", "outcome")
 

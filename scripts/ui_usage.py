@@ -10,6 +10,7 @@
 - 흐름 이음 클릭: 알림·질문 창(0Z) 단추를 누르고 3초 안에 프로젝트 화면(0B) 단계 단추를 누른 수
 - 같은 자리 다른 단추: 직전 클릭과 ±5px, 1초 안인데 다른 단추가 눌린 수 (단추가 움직여 생기는 실수)
 - 창 안 포인터 이동 거리 (같은 창의 연속 마우스 기록 사이 거리, 60초 넘게 쉬면 끊음)
+- 단추가 아닌 누름 (press·dbl·rclick·off·cancel, 1.71부터): 따로 센다. 위의 지표에는 넣지 않는다 (예전 버전과 견줄 수 있게)
 - 카드 보기 아이콘 고리: 상자 그림(cv.box) → 저장(save_btn·Ctrl+S)의 시간·거리, 저장 사이 시간
 """
 from __future__ import annotations
@@ -34,6 +35,7 @@ RENAMED = {  # (창, 옛 기록 이름) → 지금 이름: 버전이 달라도 �
     ("0F", "_top_order[9]"): "close_btn",  # 영역 지정 ‘닫기’ (목록 번호로 남던 때; 저장은 처음부터 save_btn)
 }
 SPOT_PX = 5
+OTHER_VIAS = {"press", "dbl", "rclick", "off", "cancel"}  # 단추를 누른 것이 아닌 마우스 누름
 SPOT_S = 1.0
 
 
@@ -111,6 +113,9 @@ def same_spot_other_button(human: list[tuple]) -> list[tuple]:
 def report(ev: list[tuple]) -> str:
     if not ev:
         return "[UI] 기록이 없습니다 (클릭 기록이 들어간 버전으로 작업한 로그가 필요합니다)."
+    other, ev = [e for e in ev if e[4] in OTHER_VIAS], [e for e in ev if e[4] not in OTHER_VIAS]
+    if not ev:
+        return f"단추 기록이 없습니다 (단추가 아닌 누름만 {len(other)}개)."
     lines = [f"기록 {len(ev)}개, 세션 {len({e[0] for e in ev})}개 ({ev[0][1]} ~ {ev[-1][1]})", ""]
     by_win = collections.Counter(e[2] for e in ev)
     lines.append("## 창별 기록 수")
@@ -179,6 +184,10 @@ def report(ev: list[tuple]) -> str:
         lines.append(f"상자 그림 → 저장 버튼 거리: 중앙 {statistics.median(loop_d):.0f}px ({len(loop_d)}번, 단축키 저장 제외)")
     if saves:
         lines.append(f"저장 사이: 중앙 {statistics.median(saves):.1f}초 ({len(saves)}번, 10분 넘는 간격 제외)")
+    if other:
+        lines += ["", "## 단추가 아닌 누름 (off = 꺼진 단추: 눌러도 아무 일이 없었다)"]
+        lines += [f"{n:6d}  {w} {k}  ({v})" for (w, k, v), n in
+                  collections.Counter((e[2], e[3], e[4]) for e in other).most_common(30)]
     return "\n".join(lines)
 
 
