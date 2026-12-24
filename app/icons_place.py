@@ -1008,6 +1008,48 @@ def add_icon_in_region(info, work: Path, file_dir: Path, page: int, region: str,
     return _add_icon_at(info, work, res, a, box)
 
 
+def sure_text_rows(img, lines: list[str]) -> dict[int, list]:
+    """지우기와 같은 방법으로 찾은 글 줄 {원문 줄 순번: [x0, y0, x1, y1]}. 폭이 글자 수 × 글자 크기와 확실히 맞을 때만, 아니면 {}
+    (문양·테두리가 글 줄과 붙는 큰 영역은 _bands_text_first로 줄을 찾지 못한다). 아이콘이 든 줄·숫자만 있는 줄은 넣지 않는다."""
+    from app.erase_text import _clear_lines, is_icon_line, text_layout, text_mask
+
+    plain = [i for i, t in enumerate(lines) if not is_icon_line(t) and not _ic.TOKEN_RE.search(t)]
+    if len(plain) < 2:
+        return {}
+    H, W = img.shape[:2]
+    tm = text_mask(img, (0, 0, W, H))
+    found = text_layout(img, tm, (0, 0, W, H)).get("lines") or []
+    kept = _clear_lines(found, [lines[i] for i in plain]) or []
+    return {i: ln["bbox"] for i, ln in zip(plain, kept)}
+
+
+def _sure_gap(img, lines: list[str], y0: float, y1: float, token_boxes: dict) -> int | None:
+    """상자(y0~y1)를 몇째 원문 줄 앞에 넣을지: 확실한 글 줄(sure_text_rows)과의 위아래로. 그 두 글 줄 사이에 이미 있는 아이콘 줄은
+    아는 자리(token_boxes)로 차례를 정한다. 확실하지 않으면 None."""
+    rows = sure_text_rows(img, lines)
+    if not rows:
+        return None
+    mid = (y0 + y1) / 2
+    above = [i for i, b in rows.items() if (b[1] + b[3]) / 2 < mid]
+    below = [i for i, b in rows.items() if (b[1] + b[3]) / 2 >= mid]
+    at = max(above) + 1 if above else 0
+    if not below:
+        rest = lines[at:]
+        # 마지막 글 줄 아래: 뒤에 다른 줄(쪽 번호 등)이 있으면 그것과의 차례를 모른다
+        return at if not rest else None
+    ti = sum(len(_ic.TOKEN_RE.findall(t)) for t in lines[:at])
+    for i in range(at, min(below)):
+        n = len(_ic.TOKEN_RE.findall(lines[i]))
+        known = [token_boxes.get(k) for k in range(ti, ti + n)]
+        ti += n
+        if not known or not all(known):
+            return None
+        if sum((b[1] + b[3]) / 2 for b in known) / n >= mid:
+            return i
+        at = i + 1
+    return at
+
+
 def own_line_gap(img, src: str, box, token_boxes: dict) -> int | None:
     """감싼 상자가 글 줄 속이 아니라 혼자 한 줄을 차지하는 아이콘(줄)이면 몇째 글 줄 앞에 새 줄로 넣을지 (빈 줄 뺀 순번,
     맨 뒤면 글 줄 수). 글 줄 속 아이콘이거나 그 높이에 이미 아는 아이콘이 있으면 None (insert_at이 정한다).
@@ -1030,6 +1072,11 @@ def own_line_gap(img, src: str, box, token_boxes: dict) -> int | None:
     rest = [c for c in comps if c[1] + c[3] <= y0 + 0.2 * h or c[1] >= y1 - 0.2 * h]
     tf = [b for b in _ic._bands_text_first(rest, rules) if b[1] <= y0 + 0.2 * h or b[0] >= y1 - 0.2 * h]
     pairing, cost = _ic.line_pairing(lines, tf, rest)
+    # 문양·테두리 조각이 여러 줄로 잡히는 큰 영역: 글자 크기까지 확실히 맞는 줄들로 정한다. 높이 비율로 어림하면 글 위에 있는
+    # 아이콘이 첫 줄과 둘째 줄 사이로 들어갔다
+    sure = _sure_gap(img, lines, y0, y1, token_boxes)
+    if sure is not None:
+        return sure
     if pairing and cost < 0.35:
         below = [j for j, b in pairing.items() if tf[b][0] >= y1 - 0.2 * h]
         above = [j for j, b in pairing.items() if tf[b][1] <= y0 + 0.2 * h]

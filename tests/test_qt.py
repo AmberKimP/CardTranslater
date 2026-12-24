@@ -372,9 +372,10 @@ def test_project_step_buttons_follow_status(qapp, tmp_path):
     on = {k: b.isEnabled() for k, b in win.project.step_buttons.items()}
     # ③ 용어집은 후보 만들기와 확정을 한 버튼으로, 글자 지우기는 ⑥ 한글 넣기에 합쳤다
     assert on == {"extract": True, "review": True, "glossary": True,
-                  "translate": False, "check": False, "compose": False, "results": False, "test": False}
+                  "translate": False, "check": False, "compose": False, "results": False,
+                  "print": False, "test": False}
     assert list(win.project.step_buttons) == ["extract", "review", "glossary", "translate", "check",
-                                             "compose", "results", "test"]
+                                             "compose", "results", "print", "test"]
     assert [win.project.step_buttons[k].text() for k in ("glossary", "translate", "check", "compose")] == [
         "③ 용어집", "④ 전체 번역", "⑤ 번역 검수", "⑥ 한글 넣기"]
     workspace.set_status(workspace.load_project_info(info.dir), "glossary_confirmed")
@@ -511,8 +512,8 @@ def test_result_viewer_and_output_buttons(qapp, tmp_path):
 
     win = MainWindow(root=tmp_path)
     win.open_project(info.dir)
-    on = {k: win.project.step_buttons[k].isEnabled() for k in ("compose", "results", "test")}
-    assert on == {"compose": True, "results": True, "test": True} and "erase" not in win.project.step_buttons
+    on = {k: win.project.step_buttons[k].isEnabled() for k in ("compose", "results", "print", "test")}
+    assert on == {"compose": True, "results": True, "print": True, "test": True} and "erase" not in win.project.step_buttons
     # 다시 켜면 ‘내 프로젝트’ 화면에서 시작하고, 마지막에 연 프로젝트를 골라 둔다
     win2 = MainWindow(root=tmp_path)
     assert win2.stack.currentWidget() is win2.home

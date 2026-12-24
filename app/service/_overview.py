@@ -7,7 +7,7 @@ from pathlib import Path
 
 from app import costs
 from app.service import _review
-from app.service import _translate_erase
+from app.service import _print, _translate_erase
 
 
 # ================================================================ 화면용 (PySide6 등)
@@ -295,6 +295,7 @@ def move_pages_to_group(file_dir: Path | str, pages: list[int], group: str, *, n
     s = workspace.file_settings(target)
     if not s.get("from_images") and not s.get("dpi_unknown") and _translate_erase.dpi_unknown(Path(file_dir)):
         workspace.write_file_settings(target, {**s, "dpi_unknown": True})
+    _print.keep_array_pages(file_dir, target)
     return target
 
 

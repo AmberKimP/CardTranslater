@@ -304,3 +304,79 @@ def test_compose_done_respects_results_setting_and_project(qapp, tmp_path, monke
     assert shown == []
     settle()
     assert shown == [""]
+
+
+# ---------------------------------------------------------------- 5A 원문·한글 비교: 좌우 ↔ 위아래
+def _shown_side(dlg):
+    """화면에 놓인 모양: 두 칸의 자리로 본다 (좌우면 "side", 위아래면 "stack")."""
+    a, b = (w.mapTo(dlg, w.rect().topLeft()) for w in (dlg.crop, dlg.preview))
+    return "side" if b.x() > a.x() and a.y() == b.y() else "stack" if b.y() > a.y() and a.x() == b.x() else "?"
+
+
+def test_review_compare_starts_with_the_bigger_layout_and_button_switches(qapp, tmp_path, monkeypatch):
+    from PySide6.QtCore import QSize
+
+    from app.qt import ui_codes
+
+    _info, _fd, dlg = _review(tmp_path, monkeypatch)
+    before = ui_codes.button_code(dlg.close_btn)
+    dlg.resize(1400, 880)
+    dlg.show()
+
+    def put(w, h):
+        dlg.panes.set_picture(QSize(w, h))
+        qapp.processEvents()
+        return _shown_side(dlg), dlg.layout_btn.text()
+    assert put(900, 100) == ("stack", "좌우로 보기")  # 납작한 칸
+    assert put(300, 500) == ("side", "위아래로 보기")  # 세로로 긴 칸
+    assert abs(dlg.crop.width() - dlg.preview.width()) <= 1  # 좌우 폭이 같다
+    assert put(900, 100) == ("stack", "좌우로 보기")  # 고르기 전에는 칸마다 다시 고른다
+    dlg.layout_btn.click()
+    qapp.processEvents()
+    assert _shown_side(dlg) == "side" and dlg.layout_btn.text() == "위아래로 보기"
+    assert put(900, 50)[0] == "side"  # 고른 뒤에는 칸이 바뀌어도 그대로
+    dlg.move_row(1)
+    dlg.resize(1100, 900)
+    qapp.processEvents()
+    assert _shown_side(dlg) == "side"
+    dlg.layout_btn.click()
+    qapp.processEvents()
+    assert _shown_side(dlg) == "stack"
+    n = max(int(ui_codes.button_code(b)[3:]) for b in (dlg.close_btn, *dlg.nav.buttons.values()))
+    assert int(ui_codes.button_code(dlg.layout_btn)[3:]) > n and ui_codes.button_code(dlg.close_btn) == before
+    dlg.done(0)
+
+
+def test_compare_panes_pick_the_layout_that_shows_the_picture_bigger(qapp):
+    """고른 쪽의 그림 배율이 다른 쪽보다 작지 않다 (여러 창·그림 비율). 창 크기가 바뀌면 다시 고른다."""
+    from PySide6.QtCore import QSize
+
+    from app.qt.step_common import FitImage
+    from app.qt.work_layout import ComparePanes, panel
+
+    a, b = FitImage(120), FitImage(120)
+    panes = ComparePanes(panel("원문", a), panel("한글", b), (a, b))
+    panes.show()
+
+    def scale(pic):
+        qapp.processEvents()
+        return min(min(i.width() / pic.width(), i.height() / pic.height()) for i in (a, b))
+    seen = set()
+    for size in ((1000, 600), (600, 800), (700, 700)):
+        for pic in (QSize(400, 80), QSize(400, 250), QSize(300, 300), QSize(200, 420)):
+            panes.resize(*size)
+            panes.set_picture(pic)
+            picked, auto = panes.stacked, scale(pic)
+            panes._set(not picked)
+            assert auto >= scale(pic) * 0.99, (size, pic)
+            panes._set(picked)
+            seen.add(picked)
+    assert seen == {True, False}
+    panes.set_picture(QSize(300, 300))
+    panes.resize(1000, 500)
+    qapp.processEvents()
+    assert not panes.stacked
+    panes.resize(500, 1000)
+    qapp.processEvents()
+    assert panes.stacked
+    panes.close()

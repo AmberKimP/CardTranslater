@@ -1447,7 +1447,7 @@ class GroupPickDialog(QDialog):
 
 
 class OutputActions:
-    """프로젝트 화면의 ⑥ 한글 넣기(안 지운 파일은 먼저 지우기) · 결과 보기 · 시험 실행 · 오른쪽 클릭 ‘글자 지우기…’."""
+    """프로젝트 화면의 ⑥ 한글 넣기(안 지운 파일은 먼저 지우기) · 결과 보기 · A4에 모으기 · 시험 실행 · 오른쪽 클릭 ‘글자 지우기…’."""
 
     def __init__(self, page):
         self.page = page
@@ -1718,6 +1718,60 @@ class OutputActions:
             QMessageBox.information(self.page, "결과 보기", "아직 한글을 넣은 파일이 없습니다")
             return
         ResultViewer(runs, self.page, note=f"한글 넣기 알림: {note}" if note else "").exec()
+
+    # ---- A4에 모으기
+    def print_a4(self):
+        """고른 그룹·파일의 한글 카드를 A4 PDF에 모은다 (한 장씩 넣은 카드만)."""
+        if not self._pick_group("A4에 모으기", self._can_view):
+            return
+        scoped = self._files()
+        files = [f["dir"] for f in scoped if f["composed"]]
+        if not files:
+            QMessageBox.information(self.page, "A4에 모으기", "아직 한글을 넣은 파일이 없습니다")
+            return
+        stale, left = (self.page.stale_composed(scoped=True),
+                       sum(1 for f in scoped if not f["composed"] and f["included"]))  # 쪽을 모두 뺀 파일은 세지 않는다
+        worker.run_with_dialog(self.page, "A4에 모으는 중", worker.Job(service.print_a4, files),
+                               lambda r: self._print_done(r, stale, left),
+                               lambda m: show_failure(self.page, "A4에 모으지 못했습니다", m))
+
+    def _print_done(self, r, stale: int = 0, left: int = 0):
+        """stale: 한글을 넣은 뒤 바뀐 카드 수, left: 고른 범위에서 아직 한글을 넣지 않은 파일 수."""
+        if r.pdf is None:
+            QMessageBox.information(self.page, "A4에 모으기",
+                                    "한 장씩 넣은 카드가 없습니다.\n한 장에 카드가 여러 장인 그림·PDF로 넣은 파일은 "
+                                    "결과 보기의 ‘원래 배열 이미지’를 인쇄하세요.")
+            return
+        notes = []
+        if left:
+            notes.append(f"아직 한글을 넣지 않은 파일 {left}개는 빠졌습니다 (⑥ 한글 넣기).")
+        if r.edited_unused:
+            notes.append("넣어 둔 ‘고친 PDF’를 열 수 없거나 쪽 수가 달라 한글 넣기 결과를 썼습니다: " + ", ".join(r.edited_unused))
+        if stale:
+            notes.append(f"한글을 넣은 뒤 번역·글꼴 등이 바뀐 카드가 {stale}장 있습니다. 바뀐 내용까지 인쇄하려면 "
+                         "‘⑥ 한글 넣기’를 다시 한 뒤 모으세요.")
+        if r.skipped:
+            notes.append(f"한 장에 여러 카드가 있는 시트에서 자른 카드 {r.skipped}장은 뺐습니다 "
+                         "(결과 보기의 ‘원래 배열 이미지’를 인쇄하세요).")
+        if r.size_unknown:
+            notes.append("실제 카드 크기를 모르는 그림이 있어, 인쇄한 카드 크기가 원래 카드와 다를 수 있습니다.")
+        if r.sizes > 1:
+            notes.append(f"카드 크기가 {r.sizes}가지라 크기마다 다른 장에 놓았습니다.")
+        if r.shrunk:
+            notes.append(f"A4의 90% 자리보다 큰 카드 {r.shrunk}장은 줄여서 놓았습니다.")
+        box = QMessageBox(self.page)
+        box.setWindowTitle("A4에 모으기")
+        box.setText(f"카드 {r.cards}장을 A4 {r.sheets}장에 모았습니다.\n"
+                    "인쇄 창에서 배율을 ‘실제 크기(100%)’로 고르세요. ‘용지에 맞춤’이면 카드 크기가 달라집니다.")
+        box.setInformativeText("\n\n".join(notes))
+        view = box.addButton("PDF 열기", QMessageBox.ButtonRole.AcceptRole)
+        folder = box.addButton("폴더 열기", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is view:
+            _open(r.pdf)
+        elif box.clickedButton() is folder:
+            _open(r.pdf.parent)
 
     # ---- 시험 실행
     def test_run(self):

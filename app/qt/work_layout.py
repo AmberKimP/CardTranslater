@@ -14,7 +14,7 @@ from typing import Callable
 
 from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPen, QPixmap, QShortcut
-from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QLabel, QListWidget, QPushButton, QSizePolicy,
+from PySide6.QtWidgets import (QApplication, QBoxLayout, QFrame, QGridLayout, QLabel, QListWidget, QPushButton, QSizePolicy,
                                QVBoxLayout, QWidget)
 
 from app.qt.dialogs import PRIMARY_QSS
@@ -45,6 +45,60 @@ def panel(title: str, body: QWidget) -> QFrame:
         lay.addWidget(t)
     lay.addWidget(body, 1)
     return fr
+
+
+class ComparePanes(QWidget):
+    """견줄 두 칸(panel)을 좌우 또는 위아래로 놓는다. 처음에는 그림과 보일 자리의 가로세로 비율을 견줘 그림이 더 크게
+    보이는 쪽으로 스스로 고르고(그림·창 크기가 바뀔 때마다), 사람이 한 번 바꾸면(toggle) 그 뒤로는 그대로 둔다."""
+
+    changed = Signal()  # 놓는 방향이 바뀜
+
+    def __init__(self, first: QFrame, second: QFrame, images: tuple[QWidget, QWidget]):
+        super().__init__()
+        self._panes, self._images = (first, second), images
+        self._pic = QSize()
+        self._chosen = False  # 사람이 골랐나
+        self._lay = QBoxLayout(QBoxLayout.Direction.TopToBottom, self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(6)
+        for p in self._panes:
+            self._lay.addWidget(p, 1)
+
+    @property
+    def stacked(self) -> bool:
+        return self._lay.direction() == QBoxLayout.Direction.TopToBottom
+
+    def set_picture(self, size: QSize) -> None:
+        """지금 견주는 그림의 크기 (비율만 쓴다)."""
+        self._pic = QSize(size)
+        self._auto()
+
+    def toggle(self) -> None:
+        self._chosen = True
+        self._set(not self.stacked)
+
+    def _set(self, stacked: bool) -> None:
+        if stacked != self.stacked:
+            self._lay.setDirection(QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight)
+            self.changed.emit()
+
+    def _auto(self) -> None:
+        if self._chosen or self._pic.isEmpty() or self.width() < 2 or self.height() < 2:
+            return
+        # 칸에서 그림이 아닌 것(여백·제목·안내 글)의 크기를 빼고 견준다
+        m = self._panes[0].layout().contentsMargins()
+        extra_w = m.left() + m.right()
+        extra_h = max(p.minimumSizeHint().height() - i.minimumHeight() for p, i in zip(self._panes, self._images))
+
+        def scale(cols: int, rows: int) -> float:
+            w = (self.width() - (cols - 1) * self._lay.spacing()) / cols - extra_w
+            h = (self.height() - (rows - 1) * self._lay.spacing()) / rows - extra_h
+            return min(w / self._pic.width(), h / self._pic.height())
+        self._set(scale(1, 2) >= scale(2, 1))
+
+    def resizeEvent(self, e):  # noqa: N802 - Qt 이름
+        super().resizeEvent(e)
+        self._auto()
 
 
 def make_big_primary(b: QPushButton) -> QPushButton:

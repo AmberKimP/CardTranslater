@@ -52,6 +52,7 @@ class Settings:
     upscale_on: bool = False
     upscale_method: str = "lanczos"  # lanczos | waifu2x
     upscale_descreen: bool = True  # 키우기 전에 인쇄 망점 줄이기
+    print_crosshair: bool = False  # A4에 모을 때 카드 모서리마다 십자선 (app.print_sheet)
 
 
 def settings_path() -> Path:

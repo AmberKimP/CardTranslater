@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import functools
 import json
 import logging
@@ -414,6 +416,13 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
         except Exception as e:  # noqa: BLE001  (키·claude 명령이 없을 때 등)
             return RereadResult("blocked", reason=f"AI에 연결할 수 없습니다: {e}")
     costs.attach(client, fd)
+    try:
+        boxed = _boxed_icon_lines(fd, page, reg)
+    except Exception:  # noqa: BLE001 - 아이콘 자리를 모르면 가리지 않고 읽는다
+        log.warning("감싼 아이콘 자리를 찾지 못해 가리지 않고 읽음: %d쪽", page, exc_info=True)
+        boxed = None
+    if boxed:
+        proj = _with_icon_masks(proj, reg, boxed)
     entries: list[dict] = []
     spent = equiv = 0.0
     for model_id in model_ids:
@@ -430,6 +439,11 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
             got.equiv_usd += equiv
             return got
         entry, s, e = got
+        if boxed:
+            try:
+                _put_boxed_icons(entry, boxed)
+            except Exception:  # noqa: BLE001 - 돈을 들여 읽은 글은 버리지 않는다 (아이콘 수가 달라 사람이 확인한다)
+                log.warning("가린 아이콘 줄을 되돌려 넣지 못함: %d쪽", page, exc_info=True)
         entries.append(entry)
         spent, equiv = spent + s, equiv + e
     if double:
@@ -448,6 +462,123 @@ def reread_region(file_dir: Path | str, page: int, region: str, *, model: str = 
     log.info("칸 다시 읽음: %d쪽 %s (%s)", page, region, model_ids[0])
     e0 = entries[0]
     return RereadResult("done", e0["source"], e0["uncertain"], e0["note"], spent, equiv)
+
+
+@dataclass
+class _BoxedIcons:
+    """사람이 감싼, 혼자 한 줄을 차지하는 아이콘 줄들 (다시 읽을 때 가리고, 읽은 글에 [[?]] 줄로 되돌려 넣는다)."""
+
+    img: object  # 영역 그림 (자리 px의 기준)
+    source: str  # 지금 원문
+    lines: list  # 원문 차례대로 줄마다 그 줄 아이콘들의 상자 [(x0, y0, x1, y1), …]
+    all_icons: bool  # 원문의 아이콘이 모두 이 줄들에 있다
+    before: list  # 줄마다 원문에서 그 앞에 있는 글 줄 수 (숫자·아이콘만 있는 줄은 세지 않는다)
+
+
+def _boxed_icon_lines(fd: Path, page: int, reg) -> _BoxedIcons | None:
+    """그 칸에서 가리고 읽을 아이콘 줄. 아이콘만 있는 줄이고 그 줄 아이콘의 자리를 모두 알 때만 (글 줄 속 아이콘을 가리면 자리를
+    잃는다). 글 줄을 덮는 상자, 글 줄이 없는 칸(가리면 빈 그림이 된다)은 가리지 않는다. 없으면 None.
+    자리: 확정한 아이콘은 칸의 icon_boxes, 확정하기 전에 사람이 감싼 것은 찾기 결과(scan.json)."""
+    from app import icons, icons_place
+    from app.erase_text import is_icon_line
+    from app.extract import load_extracted
+
+    cell = (load_extracted(fd).get(page) or {}).get(reg.name) or {}
+    src = cell.get("source")
+    if not isinstance(src, str) or not icons.TOKEN_RE.search(src):
+        return None
+    boxes: dict[int, tuple] = {}
+    saved = {(e["name"], e["k"]): e["box"] for e in cell.get("icon_boxes") or [] if len(e.get("box") or []) == 4}
+    seen: dict[str, int] = {}
+    names = [t.group(1) for t in icons.TOKEN_RE.finditer(src)]
+    n_saved = [name for name, _k in saved]
+    for ti, name in enumerate(names):
+        k = seen.get(name, 0)
+        seen[name] = k + 1
+        # 자리를 모르는 것이 있거나 원문을 고쳐 같은 이름의 수가 다르면 몇 번째 자리인지 믿을 수 없다
+        if (name, k) in saved and n_saved.count(name) == names.count(name):
+            boxes[ti] = tuple(float(v) for v in saved[(name, k)])
+    info = workspace.project_of(fd)
+    work = info.game_dir / "work" / "icons" if info is not None else None
+    if work is not None and (work / "scan.json").exists():
+        res = icons.load_scan(work)
+        a = next((o for o in res.occurrences if o.page == page and o.region == reg.name
+                  and icons.occ_dir(info, o.file).resolve() == fd.resolve()), None)
+        for ti, o in (icons_place.cell_occurrences(res, a, src) if a is not None else {}).items():
+            if o.manual and len(o.box or []) == 4:
+                boxes[ti] = tuple(float(v) for v in o.box)
+    lines, before, ti, n_text = [], [], 0, 0
+    for ln in src.split("\n"):
+        here = range(ti, ti + len(icons.TOKEN_RE.findall(ln)))
+        ti = here.stop
+        if len(here) and not icons.TOKEN_RE.sub("", ln).strip() and all(k in boxes for k in here):
+            lines.append([boxes[k] for k in here])
+            before.append(n_text)
+        n_text += bool(ln.strip()) and not is_icon_line(ln)
+    if not lines or not n_text:
+        return None
+    img = icons.source_region(load_project(fd).source_pdf, page, reg)[0]
+    text = icons_place.sure_text_rows(img, [ln for ln in src.split("\n") if ln.strip()]).values()
+
+    def covers_text(b) -> bool:
+        return any(max(0, min(b[2], t[2]) - max(b[0], t[0])) * max(0, min(b[3], t[3]) - max(b[1], t[1]))
+                   > 0.1 * (t[2] - t[0]) * (t[3] - t[1]) for t in text)
+
+    ok = [i for i, ln in enumerate(lines) if not any(covers_text(b) for b in ln)]
+    if not ok:
+        return None
+    lines, before = [lines[i] for i in ok], [before[i] for i in ok]
+    return _BoxedIcons(img, src, lines, sum(map(len, lines)) == ti, before)
+
+
+def _with_icon_masks(proj, reg, boxed: _BoxedIcons):
+    """감싼 아이콘 자리를 가리고 읽는 proj (사본. 저장하지 않는다). 그대로 보내면 아이콘 그림 속 숫자·글자(‘2’·‘FREE’)를
+    또 읽어 원문에 넣었다."""
+    H, W = boxed.img.shape[:2]
+    turned = int((reg.style or {}).get("rotate", 0)) % 360 == 180  # 자리 px는 바로 세운 그림 기준
+    masks = []
+    r = reg.rect
+    rx, ry = max(0.0, r.x), max(0.0, r.y)  # 영역 그림은 쪽 안쪽만이다
+    rw, rh = min(1.0, r.x + r.w) - rx, min(1.0, r.y + r.h) - ry
+    for x0, y0, x1, y1 in (b for ln in boxed.lines for b in ln):
+        if turned:
+            x0, y0, x1, y1 = W - x1, H - y1, W - x0, H - y0
+        masks.append(dataclasses.replace(reg, rect=type(r)(rx + rw * x0 / W, ry + rh * y0 / H,
+                                                           rw * (x1 - x0) / W, rh * (y1 - y0) / H)))
+    out = copy.copy(proj)
+    out.template = copy.copy(proj.template)
+    out.template.icon_masks = masks
+    return out
+
+
+def _put_boxed_icons(entry: dict, boxed: _BoxedIcons) -> None:
+    """가리고 읽은 글(entry)에 그 아이콘 줄을 [[?]]로 넣는다. 자리는 그림에서 글 줄과의 위아래로 정한다. 다른 아이콘도 있거나
+    자리를 정하지 못하면 지금 원문에서 그 앞에 있던 글 줄 수로 (가린 아이콘은 모델이 못 보았으니 빠뜨리지 않는다).
+    읽은 그대로의 글은 entry["read"]에 남긴다."""
+    from app.erase_text import is_icon_line
+    from app.icons import PLACEHOLDER, TOKEN_RE
+    from app.icons_place import own_line_gap
+
+    read = entry["source"]
+    if not isinstance(read, str):
+        return
+    rows = [ln for ln in read.split("\n") if ln.strip()]
+    if all(is_icon_line(ln) for ln in rows):
+        return  # 글이 있는 칸인데 글이 없는 답: 아이콘만 채우면 수가 맞아 원문이 이 답으로 바뀌고 본문을 잃는다
+    tops = [min(b[1] for b in ln) for ln in boxed.lines]
+    gaps: list = []
+    if rows and boxed.all_icons and not TOKEN_RE.search(read) and tops == sorted(tops):
+        for ln in boxed.lines:
+            box = (min(b[0] for b in ln), min(b[1] for b in ln), max(b[2] for b in ln), max(b[3] for b in ln))
+            gaps.append(own_line_gap(boxed.img, read, box, {}))
+    if not gaps or None in gaps or gaps != sorted(gaps):
+        text = [i for i, ln in enumerate(rows) if not is_icon_line(ln)]
+        gaps = [text[n] if n < len(text) else len(rows) for n in boxed.before]
+    out = []
+    for i in range(len(rows) + 1):
+        out += [" ".join([PLACEHOLDER] * len(ln)) for ln, g in zip(boxed.lines, gaps) if g == i]
+        out += rows[i:i + 1]
+    entry["read"], entry["source"] = read, "\n".join(out)
 
 
 def _restore_icon_lines(fd: Path, page: int, region: str, b: dict) -> None:

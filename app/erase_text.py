@@ -1204,6 +1204,54 @@ def _trim_stray_end(tm: "TextMask", ln: dict, text: str) -> bool:
     return changed
 
 
+CHAR_W = 1.05  # 글자 한 개의 폭 / 줄의 글자 높이 (일본어 본문에서 0.98~1.16)
+CLEAR_FIT = 0.15  # 줄 폭이 글자 수 × 글자 크기와 평균 이만큼 안에서 맞으면 확실히 그 원문의 줄들로 본다
+CLEAR_GAP = 0.03  # 다른 줄을 골라도 이만큼 안에서 비슷하게 맞으면 폭만으로는 확실하지 않은 것으로 본다
+HEIGHT_GAP = 0.03  # 그때는 글자 높이가 이만큼 더 고른 쪽을 고른다 (본문 줄끼리는 글자 크기가 같다)
+MAX_FITS = 5000  # 견줄 조합 수의 상한 (줄 14개에서 6개를 빼면 3003)
+
+
+def _clear_lines(lines: list[dict], src: list[str]) -> list[dict] | None:
+    """원문 줄과 확실히 맞는 줄들 (원문 차례대로). 줄마다 폭이 ‘글자 수 × 그 줄의 글자 크기’와 맞는지 보므로, 그림·문양·큰
+    숫자가 여러 개 섞여 있거나 각주처럼 글자 크기가 다른 줄이 있어도 가려낸다. 확실하지 않으면 None.
+    아이콘이 든 줄은 아이콘 크기를 몰라 재지 않는다 (차례만 맞추고, 여럿이면 폭이 가까운 줄)."""
+    from itertools import combinations
+    from math import comb
+
+    from app.icons import TOKEN_RE, _line_units
+
+    plain = [j for j, t in enumerate(src) if not is_icon_line(t) and not TOKEN_RE.search(t)]
+    mixed = [j for j, t in enumerate(src) if not is_icon_line(t) and TOKEN_RE.search(t)]
+    if len(plain) < 2 or len(lines) < len(src) or comb(len(lines), len(src)) > MAX_FITS:
+        return None  # 글 한 줄은 우연히 맞는 그림 조각이 많다
+    # 영어 대문자는 반각(0.5)보다 넓다 (‘START (通過/STOP) で’)
+    units = [_line_units(t) + 0.25 * sum("A" <= ch <= "Z" for ch in TOKEN_RE.sub("", t)) for t in src]
+    off = [[abs((ln["bbox"][2] - ln["bbox"][0]) / max(u * ln["glyph_h"] * CHAR_W, 1e-6) - 1) for u in units] for ln in lines]
+    fits: dict[tuple, tuple] = {}  # 재는 줄의 짝 -> (어긋남, 아이콘 섞인 줄의 어긋남, 줄 번호들)
+    for keep in combinations(range(len(lines)), len(src)):
+        errs = [off[keep[j]][j] for j in plain]
+        err = sum(errs) / len(errs)
+        if err <= CLEAR_FIT and max(errs) <= 2 * CLEAR_FIT:
+            fit = (err, sum(off[keep[j]][j] for j in mixed), keep)
+            key = tuple(keep[j] for j in plain)
+            fits[key] = min(fits.get(key, fit), fit)
+    if not fits:
+        return None
+
+    def uneven(key: tuple) -> float:
+        hs = [lines[i]["glyph_h"] for i in key]
+        return float(np.std(hs) / np.mean(hs))
+
+    best = min(fits, key=fits.get)
+    near = [k for k, f in fits.items() if f[0] - fits[best][0] < CLEAR_GAP]
+    if len(near) > 1:
+        ranked = sorted((uneven(k), k) for k in near)
+        if ranked[1][0] - ranked[0][0] < HEIGHT_GAP:
+            return None  # 폭도 높이도 비슷한 이름표와 본문 줄처럼 어느 쪽인지 알 수 없다
+        best = ranked[0][1]
+    return [lines[i] for i in fits[best][2]]
+
+
 def _extra_lines(lines: list[dict], src: list[str], box_y: tuple | None = None,
                  glyph_px: float | None = None, edge_y: tuple | None = None) -> list[dict]:
     """찾은 줄이 원문보다 많을 때 원문에 없는 줄을 고른다.
@@ -1223,6 +1271,12 @@ def _extra_lines(lines: list[dict], src: list[str], box_y: tuple | None = None,
     if prot:
         rest = [ln for ln in lines if ln not in prot]
         return prot + (_extra_lines(rest, src, box_y, glyph_px, edge_y) if len(prot) < n_drop else [])
+
+    # 글자 크기까지 확실히 맞는 줄들이 있으면 나머지를 뺀다. 카드 전체를 영역으로 잡으면 문양·큰 숫자가 여러 줄로 잡히는데,
+    # 작은 줄부터 빼면 그것들이 남고 본문이 빠져, 본문은 지우지 않고 한글이 그림 위에 들어갔다
+    clear = _clear_lines(lines, src)
+    if clear is not None:
+        return [ln for ln in lines if not any(ln is c for c in clear)]
 
     def smallest() -> list[dict]:
         out: list[dict] = []
@@ -1337,18 +1391,22 @@ def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | N
         if icon_rows is not None:
             # 아이콘 자리에 잡힌 줄은 아이콘 조각이다: 지우지 않고 빼 둔 뒤, 남은 줄을 글 줄끼리 맞춘다
             # (그대로 두면 아이콘 조각이 줄 수를 늘려 카드 번호가 제목 자리를 차지하는 식으로 한 칸씩 밀린다)
-            on = [ln for ln in lines if on_icon(ln)]
+            # 글 줄과 확실히 맞는 줄은 빼지 않는다: 못 알아본 아이콘의 자리가 본문 줄로 잘못 잡힌 카드에서 그 줄이 지워지지 않았다
+            sure = [ln for ln, t in zip(_clear_lines(lines, src_text) or [], src_text) if "[[" not in t]
+            on = [ln for ln in lines if on_icon(ln) and not any(ln is c for c in sure)]
             if on:
                 H_, W_ = tm.mask.shape
                 for ln in on:
                     x0, y0, x1, y1 = ln["bbox"]
                     pad = int(max(3, 0.35 * ln["glyph_h"]))
                     tm.mask[max(0, y0 - pad):min(H_, y1 + pad), max(0, x0 - pad):min(W_, x1 + pad)] = False
-                lines = [ln for ln in lines if not on_icon(ln)]
+                lines = [ln for ln in lines if not any(ln is x for x in on)]
                 if not lines:
                     return {**lay, "lines": []}
             src = src_text
-        elif len(lines) == len(src_text):
+        elif len(lines) == len(src_text) or (_clear_lines(lines, src) is None and _clear_lines(lines, src_text) is not None):
+            # 뒤쪽: 숫자만 있는 줄(쪽 번호 ‘- 45 -’ 등)은 글자로 잡히지 않고 그림 조각이 그 수를 채운 경우. 그대로 두면 짝이
+            # 한 칸씩 밀려 마지막 글 줄이 숫자 줄로 남았다
             src = src_text
     extra = _extra_lines(lines, src, lay.get("box_y"), tm.glyph_px or None, lay.get("edge_y"))
     kept = [ln for ln in lines if ln not in extra]

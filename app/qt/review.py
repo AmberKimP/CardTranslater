@@ -21,7 +21,7 @@ from app.qt import worker
 from app.qt.dialogs import (ask_choice, file_label, fit_to_screen, grey_note, hint_bar, page_title, show_error,
                             show_failure)
 from app.qt.step_common import KEEP_LABEL, FitImage, source_font
-from app.qt.work_layout import (LEFT_W, CardMap, FlashLabel, NavBox, adopt, chip_qss, load_card_map, make_big_primary,
+from app.qt.work_layout import (LEFT_W, CardMap, ComparePanes, FlashLabel, NavBox, adopt, chip_qss, load_card_map, make_big_primary,
                                 panel, shortcut_hint)
 
 MUST_BG, LOOK_BG, OK_BG, EDIT_BG = "#F4B183", "#FFE066", "#D9EAD3", "#CFE2F3"
@@ -108,7 +108,7 @@ class TranslationReviewDialog(QDialog):
     # 배치 (카드 보기와 같은 틀, work_layout):
     #   머리: 칸 제목 · 상태 칩 · 진행 · 알림 · (엑셀 열기 · 엑셀 다시 만들기 · 닫기)
     #   왼쪽(어디): 거르기 · 카드 전체(지금 칸 틀) · 칸 목록(짧은 줄) · 이동 단추
-    #   가운데(무엇): 원문 그림 위 · 한글 넣은 모습 아래 · 색 설명
+    #   가운데(무엇): 원문 그림 · 한글 넣은 모습 (위아래 또는 좌우, ComparePanes) · 색 설명
     #   오른쪽(어떻게): 안내 · 원문 · 초벌 · 번역 · 점검 · [저장 · 미리 보기 · 원본 그대로] · 큰 ‘확인 → 다음 칸’
     # 버튼 코드(ui_codes)는 위젯 나무 순서라 예전 순서(초벌 번역으로 · 앱/바뀐 번역 쓰기 · 같은 원문 · 확인하고 다음 칸 ·
     # 저장 · 미리 보기 · 원본 그대로 · 엑셀 열기 · 엑셀 만들기 · 닫기)대로 붙이고, 이동 단추는 맨 뒤에 붙인다.
@@ -124,7 +124,7 @@ class TranslationReviewDialog(QDialog):
         self.card_map.setMinimumSize(200, 130)
         self.card_map.picked.connect(self._pick_region)
         self.flash_label = FlashLabel()
-        crop_panel, pv_panel = self._build_pictures()
+        self._build_pictures()
         tools = QWidget()
         tl = QHBoxLayout(tools)
         tl.setContentsMargins(0, 0, 0, 0)
@@ -135,14 +135,14 @@ class TranslationReviewDialog(QDialog):
         tl.addStretch(1)
         body = QWidget()
         # 찾기 칸의 지우기 단추도 버튼으로 세므로 예전처럼 원본 그대로(5A-09) 뒤 · 엑셀 열기 앞에 둔다
-        adopt(body, (self.card_map, self.table, self.legend, crop_panel, pv_panel, right_scroll, self.next_btn, tools,
+        adopt(body, (self.card_map, self.table, self.legend, self.panes, right_scroll, self.next_btn, tools,
                      filters, self.help, self.head, self.state_chip, self.pill, self.pos, self.flash_label, *header_btns))
         self.nav = NavBox(self, NAV_SPEC, self._nav_go, self.flash_label, NO_TARGET)
         nav_w = QWidget()
         nav_w.setLayout(self.nav.grid)
         nav_w.setFixedWidth(LEFT_W + 40)
         self.nav_hint = shortcut_hint(NAV_HINT)
-        adopt(body, (nav_w, self.nav_hint))
+        adopt(body, (nav_w, self.nav_hint, self.layout_btn))
         # 머리
         header = QHBoxLayout()
         header.setSpacing(10)
@@ -150,6 +150,7 @@ class TranslationReviewDialog(QDialog):
         header.addWidget(self.state_chip)
         header.addWidget(self.pill)
         header.addWidget(self.flash_label, 1)
+        header.addWidget(self.layout_btn)
         for b in header_btns:
             if b is not self.close_btn:  # 닫기는 모든 창에서 오른쪽 아래
                 header.addWidget(b)
@@ -171,8 +172,7 @@ class TranslationReviewDialog(QDialog):
         # 가운데
         cl = QVBoxLayout()
         cl.setSpacing(6)
-        cl.addWidget(crop_panel, 1)
-        cl.addWidget(pv_panel, 1)
+        cl.addWidget(self.panes, 1)
         cl.addWidget(self.legend)
         # 오른쪽
         right_scroll.setFixedWidth(RIGHT_W)
@@ -271,8 +271,8 @@ class TranslationReviewDialog(QDialog):
         self.pos = QLabel()
         self.pos.setStyleSheet("color: #6E6E73")
 
-    def _build_pictures(self) -> tuple[QFrame, QFrame]:
-        """가운데: 원문 그림(위)과 한글 넣은 모습(아래)을 각각 흰 칸에 크게."""
+    def _build_pictures(self) -> None:
+        """가운데: 원문 그림과 한글 넣은 모습을 각각 흰 칸에 크게 (self.panes), 놓는 방향을 바꾸는 단추."""
         self.crop = FitImage(120)
         self.preview = FitImage(120)
         self.pv_note = grey_note("")
@@ -283,7 +283,20 @@ class TranslationReviewDialog(QDialog):
         pl.setSpacing(2)
         pl.addWidget(self.preview, 1)
         pl.addWidget(self.pv_note)
-        return panel("원문", self.crop), panel("한글 넣은 모습", pv_body)
+        self.panes = ComparePanes(panel("원문", self.crop), panel("한글 넣은 모습", pv_body), (self.crop, self.preview))
+        self.layout_btn = QPushButton()
+        self.layout_btn.setObjectName("compare_layout_btn")  # 클릭 기록 이름 (9A와 같게)
+        self.layout_btn.setAutoDefault(False)
+        self.layout_btn.setProperty("ui_code_last", True)  # ui_codes.LAST: 다른 버튼 코드를 밀지 않게
+        self.layout_btn.clicked.connect(self.panes.toggle)
+        self.panes.changed.connect(self._sync_layout_btn)
+        self._sync_layout_btn()
+
+    def _sync_layout_btn(self) -> None:
+        side = "좌우로" if self.panes.stacked else "위아래로"
+        self.layout_btn.setText(f"{side} 보기")
+        self.layout_btn.setToolTip(f"원문과 한글 넣은 모습을 {side} 놓아 봅니다.\n"
+                                   "처음에는 그림이 더 크게 보이는 쪽으로 자동으로 놓고, 한 번 누르면 이 창을 닫을 때까지 고른 대로 둡니다.")
 
     def _build_source_rows(self) -> None:
         """원문 칸·초벌 번역 줄·엑셀과 달라진 칸 알림."""
@@ -773,6 +786,7 @@ class TranslationReviewDialog(QDialog):
             try:
                 pm = QPixmap()
                 pm.loadFromData(service.region_crop(r["file_dir"], r["page"], r["region"]), "PNG")
+                self.panes.set_picture(pm.size())
                 self.crop.set_image(pm)
             except Exception:  # noqa: BLE001 - 그림만 못 보일 뿐 글은 고칠 수 있다
                 self.crop.clear()

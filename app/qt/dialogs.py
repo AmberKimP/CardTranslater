@@ -1429,6 +1429,10 @@ class SettingsDialog(QDialog):
         mrow.addWidget(self.up_method, 1)
         self.up_on.toggled.connect(lambda on: [w.setEnabled(on) for w in (self.up_method, self.up_descreen)])
         self.up_on.toggled.emit(self.up_on.isChecked())
+        # A4에 모으기 (app.print_sheet)
+        self.print_cross = QCheckBox("카드 모서리마다 십자선 넣기")
+        self.print_cross.setChecked(bool(s.print_crosshair))
+        self.print_cross.setProperty("ui_code_last", True)  # ui_codes.LAST
         # 번역 엔진 (③ 용어 후보·④ 번역): 새 단추·칸은 맨 뒤에 센다(기존 번호를 밀지 않게)
         self.tr_engine = QComboBox()
         self.tr_engine.addItem("추출과 같음 (로그인 방식)", "")
@@ -1548,6 +1552,9 @@ class SettingsDialog(QDialog):
                                     f"아이콘 찾기·지우기는 원본 그대로 하고, 쪽 크기도 바뀌지 않습니다. Lanczos는 빠르고, "
                                     f"waifu2x는 카드 한 장에 5~20초 걸리지만 더 선명합니다. 바꾸면 ⑥에 ‘다시 넣기’로 보입니다. "
                                     f"파일을 넣을 때 {service.UPSCALE_ASK_BELOW_DPI}dpi보다 낮은 파일이 있으면 켤지 묻습니다.")))
+        bl.addWidget(card(section_title("A4에 모으기"), self.print_cross,
+                          grey_note("인쇄한 뒤 자를 자리를 카드 모서리에 작은 십자(+)로 표시합니다 (기본 끔). "
+                                    "프로젝트 화면의 ‘A4에 모으기’를 다시 누르면 반영됩니다.")))
         bl.addWidget(card(section_title("문제가 생겼을 때"), lrow))
         bl.addWidget(self.log_path)
         scroll = QScrollArea()
@@ -1670,4 +1677,5 @@ class SettingsDialog(QDialog):
         service.save_auto_open({k: cb.isChecked() for k, cb in self.auto_checks.items()})
         service.save_upscale(self.up_on.isChecked(), self.up_method.currentData() or "lanczos",
                              self.up_descreen.isChecked())
+        service.save_print_crosshair(self.print_cross.isChecked())
         super().accept()

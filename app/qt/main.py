@@ -52,6 +52,8 @@ STEP_INFO = {
     "compose": ("⑥ 한글 넣기", "번역한 한글을 카드에 넣습니다 (원문 글자를 아직 지우지 않은 파일은 먼저 지웁니다)",
                 "먼저 ④ 전체 번역을 하세요"),
     "results": ("결과 보기", "한글을 넣은 카드를 원본과 나란히 봅니다", "아직 한글을 넣은 파일이 없습니다 (⑥ 한글 넣기)"),
+    "print": ("A4에 모으기", "한 장씩 넣은 한글 카드를 A4 PDF에 실제 크기로 모아 붙여, 인쇄해서 자르기 좋게 만듭니다\n"
+              "(모서리 십자선은 설정에서 켭니다)", "아직 한글을 넣은 파일이 없습니다 (⑥ 한글 넣기)"),
     "test": ("시험 실행 (몇 쪽만)", "고른 쪽만 따로 지우고 한글을 넣어 봅니다 (프로젝트 결과는 그대로)",
              "④ 전체 번역을 끝낸 뒤 쓸 수 있습니다"),
 }
@@ -503,10 +505,12 @@ class ProjectPage(QWidget):
         outs.addWidget(self._row_caption("카드 만들기"))
         for i, (key, fn) in enumerate((
                 ("compose", self.out.compose),
-                ("results", self.out.results))):
+                ("results", self.out.results),
+                ("print", self.out.print_a4))):
             if i:
                 outs.addWidget(self._arrow())
             outs.addWidget(self._step_button(key, fn))
+        self.step_buttons["print"].setProperty("ui_code_last", True)  # ui_codes.LAST: 뒤 단추 번호를 밀지 않게
         outs.addStretch(1)
         outs.addWidget(self._step_button("test", self.out.test_run))
         self.b_test_history = QPushButton("시험 기록")
@@ -519,7 +523,7 @@ class ProjectPage(QWidget):
         self.scope_label.setToolTip("아래 목록에서 고른 항목.\n"
                                     "① 글자 추출 · ④ 전체 번역: 보통 전체에 합니다 "
                                     "(그룹·파일을 고른 채 누르면 전체/고른 항목만을 묻습니다).\n"
-                                    "⑥ 한글 넣기 · 결과 보기 · 시험 실행: 그룹마다 합니다 (전체를 고른 채 누르면 그룹을 고릅니다).\n"
+                                    "⑥ 한글 넣기 · 결과 보기 · A4에 모으기 · 시험 실행: 그룹마다 합니다 (전체를 고른 채 누르면 그룹을 고릅니다).\n"
                                     "② 원문 확인 · ③ 용어집: 늘 게임 전체에 합니다 (원문 확인 창에서 파일로 거를 수 있습니다).")
         self.scope_hint = QLabel()
         self.scope_hint.setStyleSheet("color: #6E6E73")
@@ -808,7 +812,7 @@ class ProjectPage(QWidget):
             "translate": st == "translated",
             "check": self._review_done(),
             "compose": bool(files) and all(f["composed"] for f in files) and not self.stale_composed(),
-            "results": False, "test": False,
+            "results": False, "print": False, "test": False,
         }
         nxt = o.get("next_key")  # 낡은 한글 넣기 결과가 있으면 서비스가 compose를 준다
         return {k: "now" if k == nxt else ("done" if done[k] else "todo") for k in self.step_buttons}
@@ -884,6 +888,7 @@ class ProjectPage(QWidget):
             # 그룹만 번역을 끝내도 그 그룹은 한글을 넣을 수 있다 (안 지운 파일은 한글 넣기가 먼저 지운다)
             "compose": st in ("translating", "translated") and any(f.get("translated") for f in files),
             "results": any(f["composed"] for f in files),
+            "print": any(f["composed"] for f in files),
             "test": ready and st in ("translating", "translated") and any(f.get("translated") for f in files),
         }
         states = self.step_states()
@@ -1020,9 +1025,9 @@ class ProjectPage(QWidget):
         self.next_why.setText(why)
 
     # 단계마다 무엇에 하는가: 'ask'(①·④: 전체, 고른 것이 있으면 묻는다) · 'game'(②·③: 늘 게임 전체) ·
-    # 'group'(⑥·결과 보기·시험 실행: 그룹마다) · 'pick'(⑤: 고른 그룹·파일, 없으면 전체)
+    # 'group'(⑥·결과 보기·A4에 모으기·시험 실행: 그룹마다) · 'pick'(⑤: 고른 그룹·파일, 없으면 전체)
     STEP_SCOPE = {"extract": "ask", "translate": "ask", "review": "game", "glossary": "game", "check": "pick",
-                  "compose": "group", "results": "group", "test": "group"}
+                  "compose": "group", "results": "group", "print": "group", "test": "group"}
 
     def step_scope_text(self, key: str) -> str:
         """단계 단추 밑에 보일 ‘대상: …’ 글 (목록에서 고른 항목에 따라 바뀐다)."""
@@ -1035,7 +1040,7 @@ class ProjectPage(QWidget):
             return "대상: 누를 때 고르기" if picked else "대상: 전체"
         if kind == "pick":
             return f"대상: {self.scope()[0]}"
-        if key in ("compose", "results") and picked and sel[0] == "file":
+        if key in ("compose", "results", "print") and picked and sel[0] == "file":
             return f"대상: {self.scope()[0]}"  # 파일을 고르면 그 파일만
         g = self._group_of_selection()
         if g is not None:

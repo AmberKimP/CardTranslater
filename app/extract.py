@@ -212,7 +212,8 @@ def ocr_excludes(template, page_no: int) -> list:
         prot = template.protect_for(page_no)
     except Exception:  # noqa: BLE001
         prot = getattr(template, "protect", [])
-    return [p for p in prot if (p.extract or {}).get("ocr_exclude")]
+    # icon_masks: 칸 하나를 다시 읽을 때만 가리는, 사람이 감싼 아이콘 자리 (service._cells_icons)
+    return [p for p in prot if (p.extract or {}).get("ocr_exclude")] + list(getattr(template, "icon_masks", ()))
 
 
 def region_crop_png(page, region, max_px: int = MAX_CROP_PX, exclude=None) -> bytes:
