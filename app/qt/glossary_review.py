@@ -545,7 +545,7 @@ class GlossaryReviewDialog(QDialog):
             return
         rec = self.table.item(i, C["추천 번역"]).text().strip()
         alt = self.table.item(i, C["다른 후보"]).text().strip()
-        alts, reason = (alt.split(" — ", 1) + [""])[:2] if alt else ("", "")
+        alts, reason = service.split_others(alt)
         cands = [("추천", rec)] if rec else []
         cands += [("다른 후보", a.strip()) for a in alts.split(",") if a.strip() and a.strip() != rec]
         if not cands:

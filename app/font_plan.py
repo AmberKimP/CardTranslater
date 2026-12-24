@@ -653,16 +653,18 @@ def recommend(file_dir: Path, client=None, model: str = "claude-sonnet-5-5", wor
     t_measure = time.monotonic() - t_start
     t_claude = 0.0
     if ask:
-        say(len(names), len(names) + 1, "Claude가 원문과 견본을 비교하는 중…")
+        from app.extract import engine_name
+
+        say(len(names), len(names) + 1, f"{engine_name(client)}가 원문과 견본을 비교하는 중…")
         t_c = time.monotonic()
         try:
             picked = font_match.ask_claude_pick(client, model, ask, work)
         except Exception as e:  # noqa: BLE001 - 추천이 안 돼도 글꼴은 고를 수 있다
-            log.warning("Claude 글꼴 추천 실패 [%s]: %s", fd.name, e)
-            note = f"Claude 추천을 받지 못해 글자 모양 값으로만 추천했습니다 ({str(e)[:80]})"
+            log.warning("AI 글꼴 추천 실패 [%s]: %s", fd.name, e)
+            note = f"AI 추천을 받지 못해 글자 모양 값으로만 추천했습니다 ({str(e)[:80]})"
         t_claude = time.monotonic() - t_c
     elif client is None:
-        note = "글자 모양 값으로만 추천했습니다 (Claude에 연결되어 있지 않음)"
+        note = "글자 모양 값으로만 추천했습니다 (AI에 연결되어 있지 않음)"
     styles = {c["file"]: c.get("style", "") for c in cands}
 
     def rec_for(key):
@@ -706,8 +708,8 @@ def recommend(file_dir: Path, client=None, model: str = "claude-sonnet-5-5", wor
     from app.applog import TIME_TAG
 
     logging.getLogger("cardtranslater.time").info(
-        "%s 글꼴 추천 [%s] %.1f초 | 원문 모양 재기 %.1f초 | Claude 비교 %.1f초 (%d칸) | %s", TIME_TAG, fd.name,
-        time.monotonic() - t_start, t_measure, t_claude, len(ask), "Claude" if picked else "모양 값만")
+        "%s 글꼴 추천 [%s] %.1f초 | 원문 모양 재기 %.1f초 | AI 비교 %.1f초 (%d칸) | %s", TIME_TAG, fd.name,
+        time.monotonic() - t_start, t_measure, t_claude, len(ask), "AI" if picked else "모양 값만")
     return out, note
 
 
@@ -744,7 +746,7 @@ def shape_only_recommendation(weight: tuple[float | None, float], ranked: list[d
         first, why = "Bold", "굵은 글씨"
     else:
         first, why = "Medium", "보통 굵기"
-    rec = [{"file": DEFAULT_SANS[first], "reason": f"Claude 없이: 기본 고딕, 원문 {why}", "by": "default"}]
+    rec = [{"file": DEFAULT_SANS[first], "reason": f"AI 추천 없이: 기본 고딕, 원문 {why}", "by": "default"}]
     order = [c["file"] for c in ranked if c["file"] in BASELINE_FONTS] + list(BASELINE_FONTS)
     for f in order:
         if len(rec) >= MAX_RECOMMENDED:

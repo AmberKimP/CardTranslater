@@ -222,11 +222,17 @@ def glossary_review_rows(project_dir: Path | str) -> list[dict] | None:
         out.append({"원문 용어": t.source, "번역": t.chosen if t.chosen is not None else t.ko,
                     "추천 번역": t.suggested, "원문 상태": t.verdict or glossary.VERDICT_SURE,
                     "번역 확인": "확인 필요" if t.check else "",
-                    "다른 후보": (", ".join(t.alternatives) + (f" — {t.check_reason}" if t.check_reason else ""))
-                    if t.check else "",
+                    "다른 후보": glossary.others_text(t),
                     "분류": t.category, "등장 횟수": t.count, "예문": "\n".join(t.examples),
                     "변형": ", ".join(t.variants), "메모": t.note, "confirmed": t.confirmed})
     return out
+
+
+def split_others(text: str) -> tuple[str, str]:
+    """용어집 표의 ‘다른 후보’ 칸 글 -> (후보들, 이유)."""
+    from app import glossary
+
+    return glossary.split_others(text)
 
 
 def save_glossary_rows(project_dir: Path | str, rows: list[dict]) -> Path:
@@ -240,7 +246,7 @@ def save_glossary_rows(project_dir: Path | str, rows: list[dict]) -> Path:
         if not src:
             continue
         alt = str(r.get("다른 후보") or "")
-        alts, reason = (alt.split(" — ", 1) + [""])[:2] if alt else ("", "")
+        alts, reason = glossary.split_others(alt)
         verdict = str(r.get("원문 상태") or "")
         terms.append(glossary.Term(
             src, ko=str(r.get("번역") or ""), suggested=str(r.get("추천 번역") or ""),
@@ -594,6 +600,7 @@ __all__ = [
     "glossary_review_rows",
     "glossary_example_places",
     "save_glossary_rows",
+    "split_others",
     "confirm_glossary_rows",
     "term_change_candidates",
     "TermApplyResult",

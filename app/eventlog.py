@@ -651,12 +651,12 @@ def model_label(name):
 
 
 def ai_late(**fields) -> None:
-    """취소한 뒤에 온 답: 요청은 이미 ‘취소’로 끝났지만 토큰·비용은 들었다 (ai.late, [AI] 한 줄).
+    """취소하거나 시간이 다 되어 버린 뒤에 온 답: 쓰지 않지만 토큰·비용은 들었다 (ai.late, [AI] 한 줄).
     다른 스레드에서 부르므로 bind로 그 요청에 이어 둔다."""
     emit("ai.late", **fields)
     cur = _cur.get()
     if _rec is not None:
-        ai_log.info("[AI] #%s 취소한 뒤에 온 답: 토큰 입력 %s 출력 %s | $%.4f", cur.id if cur else "?",
+        ai_log.info("[AI] #%s 버린 뒤에 온 답: 토큰 입력 %s 출력 %s | $%.4f", cur.id if cur else "?",
                     fields.get("tokens_in") or 0, fields.get("tokens_out") or 0, fields.get("cost_usd") or 0)
 
 

@@ -295,15 +295,17 @@ def remove_gemini_key(index: int) -> None:
 
 def check_gemini_keys() -> list[dict]:
     """지금 쓰는 키마다 연결 시험(모델 목록 받기: 요금 없음) -> [{"key": 가린 키, "ok": bool, "note": 글}].
-    한도가 남았는지는 구글이 알려 주지 않아 여기서는 키를 쓸 수 있는지만 본다."""
+    한도가 남았는지는 구글이 알려 주지 않는다: 앱을 켠 뒤 하루 한도에 닿은 적이 있는 모델만 함께 적는다."""
     from app.credentials import masked
-    from app.llm_gemini import split_keys
+    from app.llm_gemini import daily_out, split_keys
 
     out = []
     for k in split_keys(gemini_key_source()[0]):
         try:
             n = len(gemini_models(k))
-            out.append({"key": masked(k), "ok": n > 0, "note": f"쓸 수 있음 · 모델 {n}개" if n else "쓸 수 있는 모델 없음"})
+            used_up = daily_out(k)
+            out.append({"key": masked(k), "ok": n > 0, "note": "쓸 수 있는 모델 없음" if not n else
+                        f"쓸 수 있음 · 모델 {n}개" + (f" · 오늘 한도에 닿음: {', '.join(used_up)}" if used_up else "")})
         except Exception as e:  # noqa: BLE001
             out.append({"key": masked(k), "ok": False, "note": str(getattr(e, "reason", e))[:200]})
     return out

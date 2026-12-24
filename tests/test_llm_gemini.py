@@ -936,6 +936,8 @@ class _Clock:
     def monotonic(self):
         return self.t
 
+    time = monotonic
+
     def sleep(self, s):
         self.t += s
 
@@ -973,7 +975,8 @@ def test_rotation_ends_and_falls_back_when_every_key_stays_blocked(monkeypatch, 
     keys = ",".join(f"key{i}" for i in range(n))
     out, sent, took = _rotate(monkeypatch, keys, lambda m, k, t: err if m == PRO else _ok('{"a": "f"}'), call_s=call_s)
     assert out == FLASH and len(sent) <= n + llm_gemini.RETRIES + 2 and took < 600
-    assert {k for m, k in sent if m == PRO} == set(keys.split(","))  # 모든 키로 보내 봤다
+    if not (call_s and err is BUSY):  # 503이 늦게 오면 시간 한도가 먼저 차서 다른 키를 두드리지 않고 넘긴다
+        assert {k for m, k in sent if m == PRO} == set(keys.split(","))  # 모든 키로 보내 봤다
 
 
 @pytest.mark.parametrize("err", [MINUTE30, BUSY])
@@ -1260,3 +1263,265 @@ def test_recheck_skips_slow_card_and_stops_when_repeated(tmp_path, monkeypatch, 
     assert (rc.state, rc.checked_cells, rc.slow_cells) == (state, checked, slow)
     rec = read_page(extract.page_file(base, 1))
     assert rec["regions"]["이름"]["uncertain"] and not rec.get("recheck")  # 다음 실행이 다시 읽는다
+
+
+# ---------------------------------------------------------------- 1.70.3: 다시 읽기가 아닌 요청의 시간 한도·하루 한도
+def _timed(monkeypatch, secs, model=FLASH):
+    """secs(모델) 초 뒤에 답하는 가짜 서버 (제한 시간을 넘으면 TooSlow). (클라이언트, 시계, 보낸 [(모델, 제한 시간)])."""
+    from app.extract import TooSlow
+
+    ck, sent = _Clock(), []
+    monkeypatch.setattr(llm_gemini, "time", ck)
+    c = GeminiClient("k", model=model, sleep=ck.sleep)
+
+    def call(method, path, body, timeout, key=None, late=None):
+        m = re.search(r"models/([^:]+):", path).group(1)
+        sent.append((m, timeout))
+        ck.t += min(secs(m), timeout)
+        if secs(m) > timeout:
+            raise TooSlow("늦음", 120)
+        return _ok('{"a": "x"}')[1]
+
+    monkeypatch.setattr(c, "_call", call)
+    return c, ck, sent
+
+
+def test_slow_text_request_moves_to_other_model_and_skips_it_for_a_while(monkeypatch):
+    """용어 확인 하나에 197초 걸렸다 (2026-12-24)."""
+    c, ck, sent = _timed(monkeypatch, lambda m: 200 if m == PRO else 2)
+    assert c.ask_json("p", SCHEMA, PRO, "s")[0] == {"a": "x"}
+    assert sent == [(PRO, 90), (FLASH, 300)] and c.last_model == FLASH and ck.t - 1000 == 92
+    c.ask_json("p", SCHEMA, PRO, "s")
+    assert [m for m, _t in sent] == [PRO, FLASH, FLASH] and c.is_resting(PRO)  # 요청마다 90초씩 기다리지 않는다
+    c._ask([{"text": "p"}], SCHEMA, FLASH, "s")
+    ck.t += llm_gemini.SLOW_REST_S
+    c.ask_json("p", SCHEMA, PRO, "s")
+    assert [m for m, _t in sent][-2:] == [PRO, FLASH]  # 쉰 뒤에는 다시 써 본다
+
+
+def test_slow_model_is_still_used_for_reread(monkeypatch):
+    c, _ck, sent = _timed(monkeypatch, lambda m: 200 if m == PRO and len(sent) == 1 else 2)
+    c.ask_json("p", SCHEMA, PRO, "s")
+    assert c._ask([{"text": "p"}], SCHEMA, PRO, "s", False)[3] == PRO  # 확인은 다른 모델로 넘기지 않는다
+
+
+def test_card_reading_waits_longer_before_switching(monkeypatch):
+    c, _ck, sent = _timed(monkeypatch, lambda m: 120)
+    parts = [{"inlineData": {"mimeType": "image/png", "data": "AA=="}}]
+    assert c._ask(parts, SCHEMA, PRO, "s")[3] == PRO and sent == [(PRO, llm_gemini.SWITCH_IMAGE_LIMIT_S)]
+
+
+def test_request_without_other_model_stops_within_total_time(monkeypatch):
+    """503이 100초씩 걸려서 와도 다시 보내기까지 합쳐 300초 안에 멈춘다."""
+    from app.extract import TooSlow
+
+    c, ck, sent = _timed(monkeypatch, lambda m: 100)
+
+    def call(method, path, body, timeout, key=None, late=None):
+        sent.append(timeout)
+        ck.t += min(100, timeout)
+        raise llm_gemini._Retry(Paused("바쁨"), model=True)
+
+    monkeypatch.setattr(c, "_call", call)
+    with pytest.raises(TooSlow, match="300초 안에 답을 받지"):
+        c.ask_json("p", SCHEMA, FLASH, "s")
+    assert len(sent) == 3 and ck.t - 1000 <= 300
+
+
+def test_both_models_slow_stops_after_one_switch(monkeypatch):
+    from app.extract import TooSlow
+
+    c, _ck, sent = _timed(monkeypatch, lambda m: 999)
+    with pytest.raises(TooSlow):
+        c.ask_json("p", SCHEMA, PRO, "s")
+    assert [m for m, _t in sent] == [PRO, FLASH]
+
+
+def test_daily_limit_is_shown_in_key_check_until_it_answers(serve):
+    left = {"daily": True}
+
+    def answer(p, b):
+        if b is None:
+            return 200, {"models": [{"name": f"models/{FLASH}", "supportedGenerationMethods": ["generateContent"]}]}
+        return DAILY if left["daily"] else _ok('{"a": "x"}')
+    serve(answer)
+    service.save_gemini_key("daily-key-aaaaaaaa")
+    assert "한도" not in service.check_gemini_keys()[0]["note"]
+    with pytest.raises(Paused, match="하루 한도"):
+        GeminiClient("daily-key-aaaaaaaa").ask_json("p", SCHEMA, FLASH, "s")
+    [st] = service.check_gemini_keys()
+    assert st["ok"] and f"오늘 한도에 닿음: {FLASH}" in st["note"]
+    left["daily"] = False
+    GeminiClient("daily-key-aaaaaaaa").ask_json("p", SCHEMA, FLASH, "s")
+    assert "한도" not in service.check_gemini_keys()[0]["note"]
+
+
+def test_daily_limit_in_recheck_still_reads_the_other_files(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from app import workspace
+    from app.service import _extract
+
+    info = SimpleNamespace(dir=tmp_path)
+    fds = [tmp_path / "files" / "g" / n for n in ("a", "b", "c")]
+    for fd in fds:
+        fd.mkdir(parents=True)
+        (fd / "regions.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(workspace, "load_project_info", lambda d: info)
+    monkeypatch.setattr(workspace, "file_key", lambda fd: fd.name)
+    monkeypatch.setattr(_extract, "scoped_file_dirs", lambda *a: fds)
+    calls = []
+
+    def extract(fd, recheck=True, **k):
+        calls.append((fd.name, recheck))
+        if fd.name == "a":
+            return _extract.ExtractResult("paused", reason="하루 한도", retry_after="2026-12-25 17:00:00",
+                                          recheck_daily_limit=True)
+        return _extract.ExtractResult("done")
+    monkeypatch.setattr(_extract, "extract", extract)
+    r = _extract.extract_project(tmp_path)
+    assert calls == [("a", True), ("b", False), ("c", False)]
+    assert r.state == "paused" and r.retry_after and "첫 읽기는 끝났습니다" in r.reason and len(r.files) == 3
+
+
+@pytest.mark.parametrize("exc, state, daily", [("daily", "paused", True), ("busy", "paused", False),
+                                               ("cancel", "cancelled", False)])
+def test_recheck_tells_daily_limit_and_cancel(tmp_path, monkeypatch, caplog, exc, state, daily):
+    from types import SimpleNamespace
+
+    from app import extract
+    from app.formats import write_page
+    from app.progress import Cancelled
+    from app.project import load_project
+    from tests.test_service import make_project
+
+    proj = make_project(tmp_path, pages=1)
+    base = proj / "extract"
+    write_page(extract.page_file(base, 1), {"page": 1, "model": "m",
+                                            "regions": {"이름": {"source": "A", "uncertain": True, "note": ""}}})
+    err = {"daily": extract.DailyLimit("하루", 60), "busy": Paused("바쁨", 60), "cancel": Cancelled()}[exc]
+
+    def prepare(*_a):
+        def job():
+            raise err
+        return job
+    monkeypatch.setattr(extract, "_prepare_read", prepare)
+
+    def run():
+        return extract.run_recheck(load_project(proj), [1], SimpleNamespace(engine="gemini"), base=base, check_model="m2")
+    with caplog.at_level("INFO", logger="cardtranslater.time"):
+        if exc == "cancel":
+            with pytest.raises(Cancelled):
+                run()
+        else:
+            assert (run().state, run().daily_limit) == (state, daily)
+    assert f"상태 {state}" in caplog.text  # 취소했는데 ‘done’으로 남았다
+
+
+def test_glossary_goes_on_when_only_the_term_check_is_slow(tmp_path, monkeypatch):
+    from app import glossary, workspace
+    from app.extract import TooSlow
+
+    info, _ = workspace.create_project("p", "G", root=tmp_path)
+    src = [glossary.Source(key="1쪽/본문", region="본문", kind="text", text="[炎]の判定", card_name="", verdict="")]
+
+    def part(client, model, system, prompt, schema, work_dir, purpose):
+        if purpose == "glossary_check":
+            raise TooSlow("늦음", 120)
+        return {"terms": [{"term": "炎", "category": "분류어·태그", "suggested_ko": "불꽃", "reason": ""}]}, 0.1, 0.0
+    monkeypatch.setattr(glossary, "_ask_part", part)
+    terms, api, _eq = glossary.find_candidates(info, src, GeminiClient("k"), "m", tmp_path / "w")
+    t = {t.source: t for t in terms}["炎"]
+    assert t.suggested == "불꽃" and not t.check and t.check_reason == glossary.NOT_CHECKED and api == 0.1
+    back = {t.source: t for t in glossary.terms_from_review(glossary.export_review(info, terms, tmp_path / "x.xlsx"))}
+    assert back["炎"].check_reason == glossary.NOT_CHECKED and back["炎"].alternatives == []
+
+
+def test_translate_log_names_the_gemini_model():
+    from app.translate import _sent_model
+
+    assert _sent_model(GeminiClient("k", model=FLASH), "claude-sonnet-5-5") == FLASH
+
+
+def test_slow_model_is_kept_when_the_other_model_is_blocked(monkeypatch):
+    """Flash가 하루 한도인데 100초 걸리는 Pro를 90초에 끊으면 되던 일이 실패한다."""
+    c, ck, sent = _timed(monkeypatch, lambda m: 100)
+    c._rests[(0, FLASH)] = llm_gemini._Rest(ck.t + 9999, Paused("하루 한도"))
+    for _ in range(2):
+        assert c._ask([{"text": "p"}], SCHEMA, PRO, "s")[3] == PRO
+    assert sent == [(PRO, 300)] * 2
+
+
+def test_minute_limit_that_does_not_fit_switches_without_marking_slow(monkeypatch):
+    minute60 = _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [
+        {"retryDelay": "60s", "violations": [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel"}]}])
+    seen = []
+    real = GeminiClient._ask_keys
+    monkeypatch.setattr(GeminiClient, "_ask_keys", lambda self, *a: seen.append(self) or real(self, *a))
+    out, sent, _t = _rotate(monkeypatch, "k", lambda m, k, t: minute60 if m == PRO else _ok('{"a": "f"}'))
+    assert out == FLASH and [m for m, _k in sent] == [PRO, PRO, FLASH] and not seen[0]._slow
+
+
+def test_slow_network_failure_is_reported_as_network(monkeypatch):
+    c, ck, sent = _timed(monkeypatch, lambda m: 0)
+
+    def call(method, path, body, timeout, key=None, late=None):
+        sent.append(path)
+        ck.t += 21
+        raise llm_gemini._Retry(Paused("Gemini 서버에 연결할 수 없습니다", 120))
+    monkeypatch.setattr(c, "_call", call)
+    with pytest.raises(Paused, match="연결할 수 없습니다"):
+        c.ask_json("p", SCHEMA, PRO, "s")
+    assert ck.t - 1000 <= 90 and all(PRO in p for p in sent) and not c._slow
+
+
+def test_cost_of_a_request_given_up_for_time_is_added_later(serve, monkeypatch):
+    import time as _time
+
+    def answer(p, b):
+        if PRO in p:
+            _time.sleep(1.5)
+        return _ok('{"a": "x"}')
+    serve(answer)
+    monkeypatch.setattr(llm_gemini, "SWITCH_LIMIT_S", 0.5)
+    late = []
+    monkeypatch.setattr(GeminiClient, "_late_cost", lambda self, raw, model: late.append(model))
+    c = GeminiClient("k", model=FLASH, timeout_s=10)
+    assert c._ask([{"text": "p"}], SCHEMA, PRO, "s")[3] == FLASH and late == []
+    end = _time.monotonic() + 10
+    while not late and _time.monotonic() < end:
+        _time.sleep(0.05)
+    assert late == [PRO]
+
+
+def test_model_without_any_quota_is_not_shown_as_used_up_today(serve):
+    serve(lambda p, b: _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded. limit: 0, model: x"))
+    with pytest.raises(Paused, match="한도가 없습니다"):
+        GeminiClient("never-key-aaaaaaaa").ask_json("p", SCHEMA, FLASH, "s")
+    assert llm_gemini.daily_out("never-key-aaaaaaaa") == []
+
+
+def test_translation_by_the_other_model_is_recorded_under_its_name(tmp_path, serve):
+    info, _ = _project(tmp_path, ["[炎]の判定"])
+
+    def answer(p, b):
+        if PRO in p:
+            return DAILY
+        cells = [json.loads(x) for x in b["contents"][0]["parts"][0]["text"].splitlines() if x.startswith('{"id"')]
+        return _ok(json.dumps({"items": [{"id": x["id"], "ko": "[불꽃]의 판정"} for x in cells]}, ensure_ascii=False))
+    serve(answer)
+    _use_gemini()
+    service.translate_project(info.dir, engine="gemini", model="opus", client=GeminiClient("k", model=FLASH))
+    assert {e["by"] for e in load_cache(info.dir).values() if e["by"] != "glossary"} == {f"gemini:{FLASH}"}
+
+
+@pytest.mark.parametrize("late_first", [True, False])
+def test_late_cost_is_counted_before_or_after_the_request_ends(late_first):
+    """다른 모델로 넘긴 요청은 버린 모델의 답이 끝나기 전에 올 수도 있다: 어느 쪽이든 비용을 한 번 센다."""
+    import scripts.events as ev
+
+    r = ev.Run("r")
+    late, end = {"ev": "ai.late", "in_op": 3, "cost_usd": 0.5}, {"ev": "ai.end", "op": 3, "cost_usd": 0.1}
+    for e in ([late, end] if late_first else [end, late]):
+        r.feed(e)
+    assert r.ops[3]["end"]["cost_usd"] == pytest.approx(0.6) and not r.late

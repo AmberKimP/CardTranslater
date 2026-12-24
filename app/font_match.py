@@ -398,5 +398,5 @@ def ask_claude_pick(client, model: str, regions: list[dict], work_dir: Path) -> 
             if item.get("original_style"):
                 picks[0]["original_style"] = str(item["original_style"])[:60]
             out[r["name"]] = picks
-    log.info("Claude 글꼴 추천: %s", {k: [Path(p["file"]).name for p in v] for k, v in out.items()})
+    log.info("AI 글꼴 추천: %s", {k: [Path(p["file"]).name for p in v] for k, v in out.items()})
     return out

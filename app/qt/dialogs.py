@@ -253,7 +253,7 @@ _CAUSES = [
     (("Gemini 서버가 바쁩니다",),
      "Gemini 서버가 바쁘거나 오류가 났습니다.",
      "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
-    (("초 안에 답하지 않았습니다",),
+    (("초 안에 답하지 않았습니다", "초 안에 답을 받지 못했습니다", "초 안에 다시 읽지 못했습니다"),
      "Gemini가 너무 오래 답하지 않았습니다.",
      "잠시 뒤 다시 누르면 이미 끝낸 곳 다음부터 이어서 합니다."),
     (("Gemini를 쓸 수 없습니다",),
@@ -403,7 +403,7 @@ def show_problem(parent, title: str, reason: str = "", todo: str = "", retry_aft
     # 화면에 첫 줄만 잘라 보이는 이유는 자르지 않은 글로 적는다 (모델의 답이 끼어 있으면 로그 필터가 온전한 글만 알아본다)
     log_text = f"항목 {len(items)}건" if items else full if why != reason else None
     if retry_after:  # 사용 한도만이 아니다: 네트워크·서버 문제로 멈춰도 다시 할 시각이 있다
-        return show_error(parent, title, known[0] if known else why or "Claude에 요청을 보내지 못해 멈췄습니다.",
+        return show_error(parent, title, known[0] if known else why or "AI에 요청을 보내지 못해 멈췄습니다.",
                           f"{retry_after} 이후 다시 누르면 멈춘 곳부터 이어서 합니다.", full, log_text=log_text)
     if known:
         return show_error(parent, title, known[0], todo or known[1], full, log_text=log_text)
@@ -1270,7 +1270,8 @@ class GeminiKeysDialog(QDialog):
         self.b_remove = QPushButton("고른 키 빼기")
         self.b_remove.clicked.connect(self._remove)
         self.b_check = QPushButton("상태 확인")
-        self.b_check.setToolTip("키마다 연결해 쓸 수 있는지 봅니다 (요금 없음). 남은 한도는 구글이 알려 주지 않습니다.")
+        self.b_check.setToolTip("키마다 연결해 쓸 수 있는지 봅니다 (요금 없음). 남은 한도는 구글이 알려 주지 않아, "
+                                "앱을 켠 뒤 하루 한도에 닿은 모델만 보입니다.")
         self.b_check.clicked.connect(self._check)
         for b in (self.b_add, self.b_remove, self.b_check):
             b.setAutoDefault(False)

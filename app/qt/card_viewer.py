@@ -1158,7 +1158,7 @@ class CardViewer(CardFillMixin, QDialog):
             after(f"{why}. 임시 이름 {name} (이름 칸에서 바꿀 수 있습니다)" if name else f"{why}. 이름을 적으세요")
 
         if not service.engine_status().get(eng):
-            fallback("Claude에 연결할 수 없어 이름 제안 없음")
+            fallback("AI에 연결할 수 없어 이름 제안 없음")
             return
 
         def done(res):
@@ -1341,10 +1341,10 @@ class CardViewer(CardFillMixin, QDialog):
         st = service.engine_status()
         if not st.get(eng):
             if double:
-                self._flash("아이콘을 모두 정했습니다. Claude에 연결할 수 없어 다시 읽지 못했습니다 (확정하면 뒤에서 다시 읽습니다)",
+                self._flash("아이콘을 모두 정했습니다. AI에 연결할 수 없어 다시 읽지 못했습니다 (확정하면 뒤에서 다시 읽습니다)",
                             "warn")
                 return
-            show_error(self, "Claude에 연결할 수 없습니다", st["message"],
+            show_error(self, "AI에 연결할 수 없습니다", st["message"],
                        "‘파일 > 로그인 방식’에서 로그인하거나 다른 방식을 고른 뒤 다시 하세요.")
             return
         key = reg["key"]

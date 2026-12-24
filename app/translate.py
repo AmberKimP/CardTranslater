@@ -375,8 +375,15 @@ def _icon_hint(batch, icons: dict | None) -> str:
             + json.dumps(info, ensure_ascii=False))
 
 
+def _sent_model(client, model: str) -> str:
+    """로그에 남길, 실제로 보내는 모델 이름 (Gemini는 Claude 모델 ID를 자기 모델로 바꿔 보낸다)."""
+    from app.extract import actual_model
+
+    return actual_model(client, model)
+
+
 @eventlog.traced("file", lambda project_dir, sources, glossary, client, model, **k: {
-    "step": "translate", **eventlog.where(project_dir), "model": model, "engine": getattr(client, "engine", "api")})
+    "step": "translate", **eventlog.where(project_dir), "model": _sent_model(client, model), "engine": getattr(client, "engine", "api")})
 def run_translate(project_dir: Path, sources, glossary: list[dict], client, model: str, *,
                   game: str, work_dir: Path, progress=None, cancel=None,
                   icons: dict | None = None, by: str | None = None, clean_saved: bool = True,
@@ -385,14 +392,14 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
     clean_saved: 저장된 번역의 괄호와 ‘을/를’도 바로잡는다 (검수 엑셀에 옮길 수 없을 때는 꺼서 다음 실행에 한다).
     on_cleaned: 바로잡은 번역 {원문: (전, 후)}을 저장한 직후, 모델에 묻기 전에 부른다 (묻다가 취소해도 할 일을 마치게).
     묶음 하나의 답이 깨져도(CardError) 나머지 묶음은 계속하고, 못 한 칸이 있으면 끝에 blocked로 알린다."""
-    from app.extract import Paused, _iso_after, _pipelined, extract_workers
+    from app.extract import Paused, _iso_after, _pipelined, engine_name, extract_workers
     from app.extract_cc import CardError, NotAvailable
     from app.llm import complete_json
     from app.progress import ProgressEvent
 
     from app.applog import Timings
 
-    tm = Timings(f"④ 번역 요청 [{Path(project_dir).name}] {model}")
+    tm = Timings(f"④ 번역 요청 [{Path(project_dir).name}] {_sent_model(client, model)}")
     cache = load_cache(project_dir)
     by_source = {t["source"]: t for t in glossary}
     items = unique_sources(sources)
@@ -472,15 +479,18 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
             used = getattr(client, "last_model", None) if getattr(client, "engine", "api") == "gemini" else None
             return used is not None and used != client.model_for(model)
 
+        def made_by() -> str:  # 대신 답한 모델은 그 이름으로 남긴다 (어느 칸인지 나중에 알 수 있게)
+            return f"gemini:{client.last_model}" if other_model() else by or model
+
         data, api, eq = ask(batch)
-        fell = other_model()
+        fell, name = other_model(), made_by()
         got = {it["id"]: it["ko"] for it in data.get("items", [])}
         entries, retry = {}, []
         for i, (text, region, _k) in enumerate(batch):
             ko = got.get(str(i))
             if ko is None:
                 continue  # 빠진 칸은 다음 실행에서 다시
-            entries[text] = {**_judge_new(text, ko, glossary, icons), "by": by or model, "region": region,
+            entries[text] = {**_judge_new(text, ko, glossary, icons), "by": name, "region": region,
                              "terms_used": {t["source"]: t["ko"] for t in terms_in(text, glossary)},
                              "at": time.strftime("%Y-%m-%d %H:%M:%S")}
             if _must_retry(entries[text]["status"]):
@@ -502,7 +512,7 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
                 text, region, _k = retry[int(rid)]
                 again = _judge_new(text, it["ko"], glossary, icons)
                 if len(_must_retry(again["status"])) <= len(_must_retry(entries[text]["status"])):
-                    entries[text].update(again, retried=True)
+                    entries[text].update(again, retried=True, by=made_by())
         return entries, api, eq, None, fell
 
     size = BATCH_CELLS_LOCAL if getattr(client, "engine", "api") == "local" else BATCH_CELLS
@@ -549,7 +559,7 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
 
     try:
         # 묶음 여러 개를 동시에 보낸다 (글자 추출과 같은 수: API 4, Claude Code 2)
-        _pipelined(batches, lambda b: tm.timed("Claude 요청(묶음)", lambda: work(b)), finish,
+        _pipelined(batches, lambda b: tm.timed(f"{engine_name(client)} 요청(묶음)", lambda: work(b)), finish,
                    extract_workers(getattr(client, "engine", "api")), cancel, before)
     except Paused as p:
         res.state, res.reason, res.retry_after = "paused", p.reason, _iso_after(p.retry_after_s)

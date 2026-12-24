@@ -456,3 +456,28 @@ def test_glossary_window_without_problems_starts_with_all_terms(tmp_path):
     assert not dlg.only_check.isChecked() and not dlg._split
     assert sum(not dlg.table.isRowHidden(i) for i in range(dlg.table.rowCount())) == 2
     dlg.reject()
+
+
+def test_unchecked_note_is_a_reason_not_a_candidate(tmp_path):
+    """확인이 늦어 건너뛴 용어: 안내문에 ‘이것 쓰기’ 단추가 붙으면 번역으로 들어갈 수 있다."""
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QPushButton
+
+    from app.qt.glossary_review import GlossaryReviewDialog
+
+    QApplication.instance() or QApplication([])
+    info, _ = workspace.create_project("p", "G", root=tmp_path)
+    term = glossary.Term("炎", suggested="불꽃", category="기타", count=1, check_reason=glossary.NOT_CHECKED)
+    glossary.export_review(info, [term], info.game_dir / "용어집_검증.xlsx")
+    service.save_glossary_rows(info.dir, service.glossary_review_rows(info.dir))  # 화면에서 저장한 뒤에도 그대로
+    dlg = GlossaryReviewDialog(info.dir, service.glossary_review_rows(info.dir))
+    try:
+        dlg._fill_cands(0)
+        rows = [dlg.f_cands.itemAt(i).layout() for i in range(dlg.f_cands.count())]
+        uses = [r.itemAt(k).widget().toolTip() for r in rows if r for k in range(r.count())
+                if isinstance(r.itemAt(k).widget(), QPushButton)]
+        assert len(uses) == 1 and "불꽃" in uses[0] and glossary.NOT_CHECKED in dlg.f_reason.text()
+    finally:
+        dlg.deleteLater()

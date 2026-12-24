@@ -18,7 +18,7 @@
   그 자리에서 몇 번 다시 본다. (Downloader-Translator의 오류 판정에서 가져옴, 2026-12-23)
 - 다른 모델로 넘기기 (조사 문서 4장): 한 모델의 한도·과부하가 다시 보내도 안 풀리면 Pro -> 설정의 모델로 한 번 넘긴다
   (모델마다 한도가 따로라 키를 바꾸는 것과 다르다). 막힌 모델은 다시 채워질 때까지 곧바로 대체 모델로 보낸다.
-  네트워크·시간 초과·예산은 모델 탓이 아니라 넘기지 않는다. 두 번째 확인·칸 다시 읽기(fallback=False)는 넘기지 않는다:
+  네트워크·예산은 모델 탓이 아니라 넘기지 않는다. 답이 늦을 때도 넘긴다 (아래 시간 한도). 두 번째 확인·칸 다시 읽기(fallback=False)는 넘기지 않는다:
   1차와 같은 모델로 다시 읽어 ‘같음’이 되면 확인이 아닌데 확인한 것처럼 남는다. 실제로 읽은 모델은 GeminiReply.model.
 - 한도는 키가 아니라 구글 클라우드 프로젝트 단위로 센다 (공식 문서, 2026-12-23). 분당 한도는 알려 준 시간만 쉬고,
   하루 한도는 태평양 시간 자정(다시 채워지는 때)까지 멈춘다.
@@ -31,7 +31,11 @@
 - 그림 없는 요청과 두 번째 확인·칸 다시 읽기는 생각 수준을 낮춰 보낸다 (LOW_THINKING). 받지 않는 모델이면 빼고 다시 보낸다.
 - 두 번째 확인·칸 다시 읽기는 키 바꾸기·쉬기·다시 보내기를 모두 합쳐 REREAD_LIMIT_S까지만 기다리고 TooSlow로 멈춘다
   (과부하 때 503이 몇 분 뒤에 와서 한 칸에 20분 걸린 적이 있다, 2026-12-23).
-- 취소하고 버린 요청도 뒤늦게 답이 오면 그 비용을 적는다 (구글은 이미 만든 답을 청구할 수 있다).
+- 나머지 요청도 모두 합친 시간에 한도가 있다. 넘길 모델이 있으면 SWITCH_LIMIT_S(그림이 있으면 SWITCH_IMAGE_LIMIT_S)까지만
+  기다리고 넘긴 뒤 (넘길 모델도 막혀 있으면 넘기지 않고 끝까지 기다린다), 그 모델은 SLOW_REST_S 동안 건너뛴다 (용어 확인 하나에 197초 걸렸다, 2026-12-24). 넘길 모델이
+  없으면 timeout_s까지 기다리고 TooSlow로 멈춘다.
+- 하루 한도에 닿은 (키, 모델)은 적어 두고 키 관리 창에 보인다 (daily_out. 앱을 켠 동안만, 보내는 순서에는 쓰지 않는다).
+- 취소하거나 시간이 다 되어 버린 요청도 뒤늦게 답이 오면 그 비용을 적는다 (구글은 이미 만든 답을 청구할 수 있다).
 - 일괄 처리 (조사 문서 6장): 바로 넣기 방식(요청을 몸통에 싣기)만 쓴다. 만들기는 멱등이 아니라 display_name에
   표시(token)를 붙여, 답을 못 받았으면 batch_find로 찾아본다. 결과의 비용은 BATCH_DISCOUNT를 곱한다. 상태·결과 필드는
   공식 문서 안에서도 이름이 달라(state·metadata.state, dest·response) 두 곳을 다 본다 (실제 키로 시험하지 못함).
@@ -57,7 +61,7 @@ from pathlib import Path
 
 from app import costs, eventlog
 from app.credentials import masked
-from app.extract import Paused, TooSlow
+from app.extract import DailyLimit, Paused, TooSlow
 from app.extract_cc import CardError, NotAvailable
 from app.llm_local import _FENCE, schema_error
 from app.progress import Cancelled, active_cancel
@@ -99,6 +103,9 @@ UNKNOWN_PRICE = (2.00, 12.00)  # 표에 없는 모델: 아는 것 중 가장 비
 CARD_TOKENS_EST = (3000, 1800)
 TIMEOUT_S = 300
 REREAD_LIMIT_S = 90  # 두 번째 확인·칸 다시 읽기 요청 하나의 전체 시간 (정상일 때 20~30초)
+SWITCH_LIMIT_S = 90  # 넘길 모델이 있는 글 요청(용어 후보·확인, 고급 번역)의 전체 시간: 넘으면 다른 모델로
+SWITCH_IMAGE_LIMIT_S = 180  # 넘길 모델이 있는 카드 읽기: 생각 수준을 낮추지 않아 정상일 때도 더 걸린다
+SLOW_REST_S = 300  # 늦어서 넘긴 모델을 이만큼 건너뛴다 (요청마다 한도를 다 쓰며 기다리지 않게)
 REREAD_MIN_S = 10  # 남은 시간이 이보다 짧으면 새로 보내지 않는다 (답을 못 받고 비용만 들 수 있다)
 BATCH_DISCOUNT = 0.5  # 일괄 처리는 보통 요청의 50% (공식 문서)
 BATCH_MAX_BYTES = 18_000_000  # 바로 넣기 방식은 요청을 모두 합쳐 20MB 아래 (공식 문서). 여유를 둔다
@@ -174,6 +181,15 @@ def _key_id(key: str) -> str:
     return hashlib.sha256(b"cardtranslater:" + key.encode("utf-8")).hexdigest()[:16]
 
 
+_DAILY_OUT: dict[tuple[str, str], float] = {}  # (키 표시, 모델) -> 다시 채워지는 때(time.time). 앱을 켠 동안만
+
+
+def daily_out(key: str) -> list[str]:
+    """이 키로 보냈다가 하루 한도에 닿은 모델들 (앱을 켠 뒤 겪은 것만: 남은 한도는 구글이 알려 주지 않는다)."""
+    now = time.time()
+    return sorted(m for (k, m), until in list(_DAILY_OUT.items()) if k == _key_id(key) and until > now)
+
+
 class BatchGone(Exception):
     """일괄 작업이 이 키(프로젝트)에 없음 (404): 다른 키로 보냈거나 지워짐."""
 
@@ -209,6 +225,20 @@ class _ModelOut(Exception):
     def __init__(self, final: Paused, soon_s: float | None = None, busy: bool = False):
         super().__init__(final.reason)
         self.final, self.soon_s, self.busy = final, soon_s, busy
+
+
+class _SwitchModel(Exception):
+    """이 모델은 모든 키가 막혔고 넘길 모델이 있다."""
+
+
+@dataclass(frozen=True)
+class _Limit:
+    """요청 하나(키 바꾸기·쉬기·다시 보내기 포함)의 시간 한도. until: 이 시각(time.monotonic)까지."""
+
+    until: float
+    total_s: float
+    can_switch: bool = False  # 넘길 모델이 있다
+    reread: bool = False  # 두 번째 확인·칸 다시 읽기
 
 
 @dataclass
@@ -250,6 +280,7 @@ class GeminiClient:
         self._lock = threading.Lock()
         self._dead: dict[int, NotAvailable] = {}
         self._rests: dict[tuple[int, str], _Rest] = {}
+        self._slow: dict[str, float] = {}  # 늦어서 다른 모델로 넘긴 모델 -> 다시 써 볼 때(time.monotonic)
         self._last = threading.local()  # 스레드마다 마지막 요청에 답한 모델 (last_model)
         self.timeout_s = timeout_s
         self.base_url = (base_url or BASE_URL).rstrip("/")  # 부를 때 읽는다 (테스트가 가짜 서버로 바꾼다)
@@ -274,7 +305,7 @@ class GeminiClient:
 
     def is_resting(self, model: str) -> bool:
         """model이 한도·과부하로 막혀 있나 (그동안 넘길 수 있는 요청은 대체 모델이 답한다)."""
-        return self._fresh_key(model) is None
+        return self._fresh_key(model) is None or self._slow.get(model, 0.0) > time.monotonic()
 
     @property
     def last_model(self) -> str | None:
@@ -373,13 +404,45 @@ class GeminiClient:
         costs.check(self)  # 프로젝트 예산에 닿았으면 Paused
         self._last.errors = {}
         asked = model
+        other = self.fallback_for(model) if fallback else None
+        # 넘길 모델도 막혀 있으면 늦다고 끊지 않는다: 답할 수 있는 모델을 버리고 막힌 모델로 가게 된다
+        ready = other is not None and self._fresh_key(other) is not None
+        if ready and self._slow.get(model, 0.0) > time.monotonic():  # 조금 전에 늦었던 모델
+            model, other, ready = other, None, False
+        try:
+            d = self._ask_keys(parts, schema, model, system, self._limit(parts, fallback, other is not None, ready))
+        except (_SwitchModel, TooSlow) as e:  # 한 번만 넘긴다
+            if other is None or (isinstance(e, TooSlow) and not ready):
+                raise
+            if isinstance(e, TooSlow):
+                self._slow[model] = time.monotonic() + SLOW_REST_S
+                log.warning("Gemini 응답이 늦어 다른 모델로 넘김: %s -> %s", model, other)
+            eventlog.add(fallback_why="slow" if isinstance(e, TooSlow) else "blocked")
+            model = other
+            d = self._ask_keys(parts, schema, model, system, self._limit(parts, fallback, False, False))
+        self._last.model = model
+        if model != asked:
+            eventlog.add(model_used=model, fallback_from=asked)
+        data, spent, usage = self._parse(d, schema, model)
+        return data, spent, usage, model
+
+    def _limit(self, parts: list[dict], fallback: bool, can_switch: bool, ready: bool) -> _Limit:
+        """can_switch: 넘길 모델이 있다, ready: 그 모델을 지금 보낼 수 있다 (이때만 일찍 넘긴다)."""
+        if not fallback:
+            total = REREAD_LIMIT_S
+        elif ready:
+            total = SWITCH_IMAGE_LIMIT_S if any("inlineData" in p for p in parts) else SWITCH_LIMIT_S
+        else:
+            total = self.timeout_s
+        return _Limit(time.monotonic() + total, total, can_switch, reread=not fallback)
+
+    def _ask_keys(self, parts: list[dict], schema: dict, model: str, system: str, limit: _Limit) -> dict:
+        """한 모델로 키를 돌아가며 보낸다. 모든 키가 막혔고 넘길 모델이 있으면 _SwitchModel."""
         # 이 요청이 model로 보내 본 키(번호)와 그 까닭. 한 키는 한 번씩, 마지막에 곧 풀리는 키 하나만 한 번 더(last):
-        # 보낼 때마다 tried가 늘거나 last가 켜지거나 모델이 바뀌므로 끝없이 돌지 않는다
+        # 보낼 때마다 tried가 늘거나 last가 켜지므로 끝없이 돌지 않는다
         tried: dict[int, Paused] = {}
         last = busy = False
         prev, switched = None, 0
-        # 다시 읽기: 넘길 모델이 없어 오래 매달리기 쉬우므로 전체 시간을 묶는다
-        deadline = None if fallback else time.monotonic() + REREAD_LIMIT_S
         while True:
             alive = self._alive()
             if not alive:  # 모든 키를 쓸 수 없음: 마지막 이유로 멈춘다
@@ -391,12 +454,11 @@ class GeminiClient:
                 if soon:  # 분당 한도로 바로 넘겼던 키: 풀릴 때까지 기다렸다가 한 번 더
                     k, last = soon[0], True
                     if (left := soon[1].until - time.monotonic()) > 0:
-                        self._check_time(deadline, left)
+                        self._check_time(limit, left, _SwitchModel(model) if limit.can_switch else soon[1].final)
                         eventlog.add(key_wait_s=round(left, 1))
                         self._rest_for(left, "key")
-                elif fallback and model == asked and self.fallback_for(model):  # 한 번만 넘긴다
-                    model, tried, last, busy = self.fallback_for(model), {}, False, False
-                    continue
+                elif limit.can_switch:
+                    raise _SwitchModel(model)
                 else:
                     first = self._first_rest(model)
                     if not tried and not last and first:  # 넘길 모델이 없으면 막혔어도 한 번 보내 본다 (예전과 같다)
@@ -404,10 +466,10 @@ class GeminiClient:
                     elif first and first[0] not in tried:  # 이 요청이 보내 보지 않은 키가 먼저 풀린다
                         left = first[1].until - time.monotonic()
                         if last or left > MINUTE_WAIT_MAX_S:
-                            raise Paused(first[1].final.reason, max(1.0, left))
+                            raise type(first[1].final)(first[1].final.reason, max(1.0, left))
                         k, last = first[0], True  # 곧 풀린다: 멈추지 않고 기다렸다가 한 번
                         if left > 0:
-                            self._check_time(deadline, left)
+                            self._check_time(limit, left, first[1].final)
                             self._rest_for(left, "key")
                     elif first:
                         raise tried[first[0]]
@@ -419,20 +481,18 @@ class GeminiClient:
             prev = k
             try:
                 d = self._send(parts, schema, model, system, k, patient=last or len(alive) == 1, busy_seen=busy,
-                               deadline=deadline)
-                break
+                               limit=limit)
+                _DAILY_OUT.pop((_key_id(self._keys[k]), model), None)
+                return d
             except _KeyBad as e:
                 with self._lock:
                     self._dead[k] = e
             except _ModelOut as e:
                 self._rest(k, model, e)
+                if isinstance(e.final, DailyLimit) and not e.final.never:
+                    _DAILY_OUT[(_key_id(self._keys[k]), model)] = time.time() + (e.final.retry_after_s or 0)
                 tried[k] = e.final
                 busy = busy or e.busy
-        self._last.model = model
-        if model != asked:
-            eventlog.add(model_used=model, fallback_from=asked)
-        data, spent, usage = self._parse(d, schema, model)
-        return data, spent, usage, model
 
     def _parse(self, d: dict, schema: dict, model: str, discount: float = 1.0,
                add_cost: bool = True) -> tuple[dict, float, dict]:
@@ -584,18 +644,18 @@ class GeminiClient:
         return rows
 
     def _send(self, parts: list[dict], schema: dict, model: str, system: str, key_no: int = 0,
-              patient: bool = True, busy_seen: bool = False, deadline: float | None = None) -> dict:
+              patient: bool = True, busy_seen: bool = False, limit: _Limit | None = None) -> dict:
         """스키마 방식·낮은 생각 수준으로 보내고, 모델이 거절한 것은 하나씩 빼고 다시 보낸다 (생각 수준 -> 스키마).
-        deadline: 다시 읽기만 있다 (이 시각까지만 기다리고, 그림이 있어도 생각을 줄인다)."""
+        limit: 이 시각까지만 기다린다. 다시 읽기면 그림이 있어도 생각을 줄인다."""
         use_schema = model not in self._schema_rejected
-        think = ((deadline is not None or not any("inlineData" in p for p in parts))
+        think = (((limit is not None and limit.reread) or not any("inlineData" in p for p in parts))
                  and not model.startswith(_NO_THINKING_LEVEL)
                  and model not in self._thinking_rejected)
         dropped = False
         while True:
             try:
                 d = self._generate(parts, schema, model, system, use_schema, key_no, think=think, patient=patient,
-                                   busy_seen=busy_seen, deadline=deadline)
+                                   busy_seen=busy_seen, limit=limit)
             except _Rejected as e:
                 if e.thinking and think:
                     think, dropped = False, True
@@ -627,7 +687,7 @@ class GeminiClient:
 
     def _generate(self, parts: list[dict], schema: dict, model: str, system: str, use_schema: bool,
                   key_no: int = 0, think: bool = False, patient: bool = True, busy_seen: bool = False,
-                  deadline: float | None = None) -> dict:
+                  limit: _Limit | None = None) -> dict:
         """patient=False: 분당 한도면 쉬지 않고 바로 _ModelOut (_ask가 다른 키로 넘기고, 모두 막히면 돌아온다).
         busy_seen: 다른 키에서 이미 과부하를 기다려 봤다 (키마다 또 기다리지 않는다)."""
         body = self._body(parts, schema, system, use_schema, think)
@@ -635,8 +695,8 @@ class GeminiClient:
         path = f"/models/{urllib.parse.quote(model, safe='-._')}:generateContent"
         waited = 0.0
         for attempt in range(RETRIES + 1):
-            self._check_time(deadline)
-            timeout = self.timeout_s if deadline is None else min(self.timeout_s, deadline - time.monotonic())
+            self._check_time(limit)
+            timeout = self.timeout_s if limit is None else min(self.timeout_s, limit.until - time.monotonic())
             try:
                 return self._call("POST", path, body, timeout, self._keys[key_no],
                                   late=eventlog.bind(lambda raw: self._late_cost(raw, model)))
@@ -648,17 +708,26 @@ class GeminiClient:
                 if attempt == RETRIES or long or (busy and busy_seen):
                     raise (_ModelOut(r.final, busy=busy) if r.model else r.final) from None
                 wait = r.wait_s if r.wait_s is not None else BUSY_WAITS[min(attempt, len(BUSY_WAITS) - 1)]
-                self._check_time(deadline, wait)
+                stop = None  # 과부하(503)가 오래 이어짐: 늦은 것으로 본다
+                if not r.model:
+                    stop = r.final  # 네트워크: 모델을 바꿔도 같다
+                elif r.quota:
+                    stop = _SwitchModel(model) if limit is not None and limit.can_switch else r.final
+                self._check_time(limit, wait, stop)
                 waited += wait
                 eventlog.add(retry_wait_s=round(waited, 1), retries=attempt + 1)  # 쉰 시간의 합
                 self._rest_for(wait, "quota" if r.quota else "busy" if r.model else "network")
         raise AssertionError("닿지 않음")
 
     @staticmethod
-    def _check_time(deadline: float | None, wait: float = 0.0) -> None:
-        """wait초 쉬고 나서 답을 받을 시간이 남지 않으면 쉬지 않고 바로 TooSlow."""
-        if deadline is not None and deadline - time.monotonic() - wait < REREAD_MIN_S:
-            raise TooSlow(f"Gemini 서버가 바쁘거나 한도에 닿아 {REREAD_LIMIT_S}초 안에 다시 읽지 못했습니다. "
+    def _check_time(limit: _Limit | None, wait: float = 0.0, stop: Exception | None = None) -> None:
+        """wait초 쉬고 나서 답을 받을 시간이 남지 않으면 쉬지 않고 바로 TooSlow.
+        stop: 늦어서가 아니라 한도·네트워크 때문에 쉬려던 것이면 대신 낼 예외 (다시 읽기는 늘 TooSlow)."""
+        if limit is not None and limit.until - time.monotonic() - wait < min(REREAD_MIN_S, limit.total_s / 2):
+            if stop is not None and not limit.reread:
+                raise stop
+            what = "다시 읽지" if limit.reread else "답을 받지"
+            raise TooSlow(f"Gemini 서버가 바쁘거나 한도에 닿아 {limit.total_s:.3g}초 안에 {what} 못했습니다. "
                           "잠시 뒤 다시 하세요", 120)
 
     def _rest_for(self, seconds: float, why: str) -> None:
@@ -688,7 +757,7 @@ class GeminiClient:
                  path.removeprefix("/models/").removesuffix(":generateContent"), sum(errors.values()))
 
     def _late_cost(self, raw: bytes, model: str) -> None:
-        """취소하고 버린 요청에 뒤늦게 온 답: 내용은 쓰지 않고 비용만 프로젝트에 적는다."""
+        """취소하거나 시간이 다 되어 버린 요청에 뒤늦게 온 답: 내용은 쓰지 않고 비용만 프로젝트에 적는다."""
         try:
             d = json.loads(raw)
         except ValueError:
@@ -704,15 +773,17 @@ class GeminiClient:
 
     def _open(self, req, timeout: float, late=None) -> bytes:
         """요청을 보내고 답을 받는다. 작업에 취소가 걸려 있으면 답을 기다리는 동안에도 1초마다 취소를 본다
-        (서버가 요청을 받아 놓고 답하지 않으면 시간 초과까지 몇 분 동안 취소가 먹지 않았다). 취소하면 그 요청은 버리고,
-        뒤늦게 답이 오면 late(답)을 부른다 (비용 적기. 그 전에 프로그램을 끄면 적지 못한다)."""
+        (서버가 요청을 받아 놓고 답하지 않으면 시간 초과까지 몇 분 동안 취소가 먹지 않았다). 취소하거나 timeout이 지나면
+        그 요청은 버리고(late가 있으면 끊지 않고 뒤에서 self.timeout_s까지 받는다), 뒤늦게 답이 오면 late(답)을 부른다 (비용 적기. 그 전에 프로그램을 끄면 적지 못한다)."""
         def fetch() -> bytes:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with urllib.request.urlopen(req, timeout=max(timeout, self.timeout_s) if late else timeout) as r:
                 return r.read()
 
         cancel = active_cancel()
-        if cancel is None:
+        if cancel is None and late is None:
             return fetch()
+        # late가 없는 일괄 처리(큰 파일)는 전체 시간을 재지 않는다: 데이터가 오가는 중에 끊지 않게 (urlopen의 제한만)
+        end = time.monotonic() + timeout if late else float("inf")
         box: dict = {}
         lock = threading.Lock()  # 답이 온 순간과 취소한 순간이 겹쳐도 비용을 꼭 한 번 적게
 
@@ -732,7 +803,10 @@ class GeminiClient:
         t.start()
         while t.is_alive():
             try:
-                cancel.check()
+                if cancel:
+                    cancel.check()
+                if (left_s := end - time.monotonic()) <= 0:
+                    raise TimeoutError
             except BaseException:
                 with lock:
                     box["left"] = True
@@ -740,7 +814,7 @@ class GeminiClient:
                 if raw is not None and late:
                     late(raw)
                 raise
-            t.join(1.0)
+            t.join(min(1.0, left_s))
         if "err" in box:
             raise box["err"]
         return box["raw"]
@@ -915,13 +989,15 @@ def _quota(details: list, msg: str, full: str) -> Exception:
                 quota_ids.append(f"{v.get('quotaId', '')} {v.get('quotaMetric', '')}")
     eventlog.add(quota=" | ".join(q.strip() for q in quota_ids)[:200] or None)
     if _NO_QUOTA.search(full):
-        return _ModelOut(Paused(f"이 Gemini 키(프로젝트)에는 이 모델의 한도가 없습니다 (무료 등급에서 못 쓰는 모델일 수 "
-                                f"있습니다). 설정에서 다른 모델을 고르거나 결제를 연결하세요: {msg}",
-                                seconds_to_pacific_midnight()))
+        none = DailyLimit(f"이 Gemini 키(프로젝트)에는 이 모델의 한도가 없습니다 (무료 등급에서 못 쓰는 모델일 수 "
+                          f"있습니다). 설정에서 다른 모델을 고르거나 결제를 연결하세요: {msg}",
+                          seconds_to_pacific_midnight())
+        none.never = True
+        return _ModelOut(none)
     if any(_DAILY.search(q) for q in quota_ids) or (not quota_ids and _DAILY.search(full)):
         wait = seconds_to_pacific_midnight()
-        return _ModelOut(Paused(f"Gemini 하루 한도에 닿았습니다. 태평양 시간 자정(약 {wait / 3600:.0f}시간 뒤)에 다시 "
-                                f"채워집니다. 결제를 연결하면 한도가 크게 오릅니다: {msg}", wait))
+        return _ModelOut(DailyLimit(f"Gemini 하루 한도에 닿았습니다. 태평양 시간 자정(약 {wait / 3600:.0f}시간 뒤)에 다시 "
+                                    f"채워집니다. 결제를 연결하면 한도가 크게 오릅니다: {msg}", wait))
     return _Retry(Paused(f"Gemini 분당 한도에 닿았습니다. 잠시 뒤 다시 하세요: {msg}", max(60.0, retry or 60)),
                   wait_s=retry if retry is not None else 30, model=True, quota=True)
 

@@ -316,9 +316,26 @@ def _ask_part(client, model: str, system: str, prompt: str, schema: dict, work_d
     return out
 
 
+NOT_CHECKED = "AI가 늦어 번역 확인을 하지 못함"  # 검증 표의 ‘다른 후보’ 칸에 보인다
+
+
+def others_text(t: "Term") -> str:
+    """검증 표의 ‘다른 후보’ 칸: 후보들 — 이유. 확인이 필요하거나 확인하지 못한 용어만."""
+    if not t.check:
+        return f"— {NOT_CHECKED}" if t.check_reason == NOT_CHECKED else ""
+    return ", ".join(t.alternatives) + (f" — {t.check_reason}" if t.check_reason else "")
+
+
+def split_others(text: str) -> tuple[str, str]:
+    """others_text를 (후보들, 이유)로 (후보 없이 이유만 있으면 ‘— 이유’로 시작한다)."""
+    alts, _sep, reason = f" {text}".partition(" — ")
+    return alts.strip(), reason
+
+
 def assess_terms(info: ProjectInfo, terms: list["Term"], client, model: str, work_dir: Path) -> tuple[float, float]:
     """새 후보에 대해 '번역 확인 필요'를 모델이 판단한다 (t.check·alternatives를 채움).
     이미 확정된 용어는 확인 필요가 아니므로 묻지 않는다."""
+    from app.extract import TooSlow
     from app.extract_cc import CardError
 
     terms = [t for t in terms if not t.confirmed]
@@ -341,6 +358,13 @@ def assess_terms(info: ProjectInfo, terms: list["Term"], client, model: str, wor
                 raise
             log.warning("용어 번역 확인 묶음 실패 (%d개는 확인 표시 없이 둠): %s", len(part), err)
             continue  # 확인 표시만 빠진다: 뽑은 후보를 버리지 않는다
+        except TooSlow as err:  # 표시만 붙이는 단계 때문에 ③ 전체를 멈추지 않는다. 확인하지 못했다고는 알린다
+            log.warning("용어 번역 확인이 늦어 건너뜀 (%d개는 확인 표시 없이 둠): %s", len(part), err.reason)
+            late = {json.loads(x)["term"] for x in part}
+            for t in terms:
+                if t.source in late:
+                    t.check_reason = NOT_CHECKED
+            continue
         items += data.get("items", [])
         api, eq = api + a, eq + e
     by = {t.source: t for t in terms}
@@ -451,7 +475,9 @@ def find_candidates(info: ProjectInfo, sources: list[Source], client, model: str
         raise
     api_usd += a2
     equiv += e2
-    for p in Path(work_dir).glob(f"{SAVED_ANSWER}*.json"):  # 끝까지 했다: 다음에 다시 만들 때는 새로 묻는다
+    # 확인만 못 했으면 받은 후보 답은 남긴다: 다시 만들면 확인만 새로 묻는다
+    done = not any(t.check_reason == NOT_CHECKED for t in terms.values())
+    for p in Path(work_dir).glob(f"{SAVED_ANSWER}*.json") if done else ():  # 끝까지 했다: 다음에 다시 만들 때는 새로 묻는다
         p.unlink(missing_ok=True)
     order = sorted(terms.values(), key=lambda t: (not t.confirmed, CATEGORIES.index(t.category)
                                                   if t.category in CATEGORIES else 99, -t.count, t.source))
@@ -519,8 +545,7 @@ def export_review(info: ProjectInfo, terms: list[Term], out: Path) -> Path:
                 "분류": t.category, "등장 횟수": t.count, "예문": "\n".join(t.examples),
                 "변형": ", ".join(t.variants), "메모": ("이미 확정된 용어. " if t.confirmed else "") + t.note,
                 "원문 상태": t.verdict or VERDICT_SURE, "번역 확인": "확인 필요" if t.check else None,
-                "다른 후보": (", ".join(t.alternatives) + (f" — {t.check_reason}" if t.check_reason else ""))
-                if t.check else None}
+                "다른 후보": others_text(t) or None}
         for h, v in vals.items():
             c = ws.cell(i, COL[h], v)
             c.alignment = Alignment(wrap_text=True, vertical="top")
@@ -665,7 +690,7 @@ def terms_from_review(xlsx: Path) -> list[Term]:
             continue
         note = get(row, "메모")
         alt = get(row, "다른 후보")
-        alts, reason = (alt.split(" — ", 1) + [""])[:2] if alt else ("", "")
+        alts, reason = split_others(alt)
         cnt = row[ix["등장 횟수"]] if "등장 횟수" in ix else 0
         out.append(Term(src, ko=get(row, "번역"), suggested=get(row, "추천 번역"), category=get(row, "분류") or "기타",
                         count=int(cnt) if isinstance(cnt, (int, float)) else 0,

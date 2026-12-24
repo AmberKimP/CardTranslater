@@ -50,6 +50,7 @@ class Run:
         self.id = run_id
         self.events: list[dict] = []
         self.files: list[str] = []
+        self.late: dict[int, list[dict]] = {}  # 동작이 끝나기를 기다리는 ai.late
         self.ops: dict[int, dict] = {}  # op id -> {"start", "end"}: 실행마다 따로라 다른 실행과 섞이지 않는다
 
     def feed(self, e: dict) -> None:
@@ -60,10 +61,14 @@ class Run:
         kind = e["ev"].rsplit(".", 1)[-1]
         if "op" in e and kind in ("start", "end"):
             self.ops.setdefault(e["op"], {})[kind] = e
-        if e["ev"] == "ai.late" and (end := self.ops.get(e.get("in_op"), {}).get("end")):  # 취소한 뒤에 온 답의 토큰·비용
-            for k in AI_SUMS:
-                if e.get(k):
-                    end[k] = (end.get(k) or 0) + e[k]
+        if e["ev"] == "ai.late":  # 버린 뒤에 온 답의 토큰·비용. 다른 모델로 넘긴 요청이면 끝나기 전에 올 수도 있다
+            self.late.setdefault(e.get("in_op"), []).append(e)
+        op = e.get("in_op") if e["ev"] == "ai.late" else e.get("op") if kind == "end" else None
+        if op in self.late and (end := self.ops.get(op, {}).get("end")):
+            for x in self.late.pop(op):
+                for k in AI_SUMS:
+                    if x.get(k):
+                        end[k] = (end.get(k) or 0) + x[k]
 
     @property
     def info(self) -> dict:

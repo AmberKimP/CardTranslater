@@ -448,7 +448,7 @@ class FontPlanDialog(QDialog):
                 tips = []
                 orig = next((r.get("original_style") for r in reg["recommended"] if r.get("original_style")), None)
                 if orig:
-                    tips.append(f"원문 글씨 (Claude 판단): {orig}")
+                    tips.append(f"원문 글씨 (AI 판단): {orig}")
                 if reg.get("font_mode") == "sentence":
                     tips.append("문단마다 글꼴을 고를 수 있는 영역입니다 (위 기준 카드 문단 줄, 카드를 펼치면 그 카드의 문단 목록)")
                 if tips:

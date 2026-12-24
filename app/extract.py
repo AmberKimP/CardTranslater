@@ -144,6 +144,12 @@ class Paused(Exception):
         self.retry_after_s = retry_after_s
 
 
+class DailyLimit(Paused):
+    """이 모델의 하루 한도를 다 썼거나 한도가 아예 없다(never): 잠깐 기다려서는 풀리지 않는다."""
+
+    never = False
+
+
 class TooSlow(Paused):
     """AI 서버가 정한 시간 안에 답하지 않았다. 두 번째 확인은 그 카드만 건너뛰고 이어 간다 (run_recheck)."""
 
@@ -801,7 +807,12 @@ def classify_error(e: Exception) -> Paused | None:
 EXTRACT_WORKERS = {"api": 4, "claude-code": 2, "local": 1, "gemini": 2}
 # 카드 한 장씩 client.prepare_card·run_card로 읽는 엔진 (Anthropic API는 build_params·send_message)
 CARD_BY_CARD_ENGINES = ("claude-code", "gemini")
-ENGINE_NAMES = {"claude-code": "Claude Code", "gemini": "Gemini", "api": "Claude"}  # 진행 글·시간 기록에 쓰는 이름
+ENGINE_NAMES = {"claude-code": "Claude Code", "gemini": "Gemini", "api": "Claude",
+                "local": "로컬 서버"}  # 진행 글·시간 기록에 쓰는 이름
+
+
+def engine_name(client) -> str:
+    return ENGINE_NAMES.get(getattr(client, "engine", "api"), "Claude")
 
 
 def actual_model(client, model: str) -> str:
@@ -1741,6 +1752,7 @@ class RecheckResult:
     agreed: int = 0  # 두 모델이 같게 읽어 '확인 필요'를 지운 칸
     disagreed: int = 0  # 다르게 읽어 '확인 필요'를 남긴 칸
     skipped_edited: int = 0  # 읽는 동안 사람이 고쳐 그대로 둔 칸
+    daily_limit: bool = False  # 모델의 하루 한도로 멈춤 (오늘은 다시 해도 같다)
     slow_cells: int = 0  # 답이 너무 늦어 '확인 필요'로 두고 건너뛴 칸 (다시 실행하면 다시 읽는다)
     reason: str = ""
     retry_after: str | None = None
@@ -1983,7 +1995,7 @@ def flag_lookalikes(base: Path, pages: list[int] | None = None) -> int:
 
 
 @eventlog.traced("file", lambda project, pages, client, *, check_model, **k: {
-    "step": "recheck", **eventlog.where(project.root), "pages": len(pages), "model": check_model,
+    "step": "recheck", **eventlog.where(project.root), "pages": len(pages), "model": actual_model(client, check_model),
     "engine": getattr(client, "engine", "api")})
 def run_recheck(project, pages: list[int], client, *, base: Path, check_model: str,
                 progress=None, cancel=None) -> RecheckResult:
@@ -2034,8 +2046,7 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
         try:
             with tm.part("원본 자르기·요청 준비"):  # 나눠 부를 수 없는 클라이언트는 여기서 읽기까지 한다
                 job = _prepare_read(client, project, pno, src_doc, check_model, base, regs)
-            who = ENGINE_NAMES.get(getattr(client, "engine", "api"), "Claude")
-            return tm.timed(f"{who} 요청", eventlog.labelled(job, purpose="recheck", page=pno, cells=len(regs)))
+            return tm.timed(f"{engine_name(client)} 요청", eventlog.labelled(job, purpose="recheck", page=pno, cells=len(regs)))
         except CardError as e:
             def fail(e=e):
                 raise e
@@ -2124,12 +2135,16 @@ def run_recheck(project, pages: list[int], client, *, base: Path, check_model: s
         return out
     except Paused as p:
         out.state, out.reason, out.retry_after = "paused", p.reason, _iso_after(p.retry_after_s)
+        out.daily_limit = isinstance(p, DailyLimit)
         log.warning("두 번째 확인 일시 정지: %s", p.reason)
         return out
     except NotAvailable as e:
         out.state, out.reason = "blocked", str(e)
         log.warning("두 번째 확인 할 수 없음: %s", e)
         return out
+    except Cancelled:
+        out.state = "cancelled"  # 아래 시간 줄에 ‘done’으로 남지 않게
+        raise
     finally:
         src_doc.close()
         tm.log(상태=out.state, 카드=f"{len(todo)}장", 칸=out.checked_cells, 같음=out.agreed, 다름=out.disagreed,

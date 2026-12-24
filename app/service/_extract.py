@@ -36,6 +36,7 @@ class ExtractResult:
     recheck_disagreed: int = 0  # 다르게 읽어 '확인 필요'로 남긴 칸
     lookalike_cells: int = 0  # 닮은 한자로 잘못 읽었을 법해 '확인 필요'로 바꾼 칸
     missing_label_cells: int = 0  # 다른 카드에 모두 있는 라벨 줄이 빠진 듯해 '확인 필요'로 바꾼 칸
+    recheck_daily_limit: bool = False  # 첫 읽기는 끝났고 두 번째 확인만 하루 한도로 멈춤
 
 
 EXTRACT_MODES = {  # 모드 -> (1차 모델, 다시 확인 모델 또는 None)
@@ -47,7 +48,7 @@ EXTRACT_MODES = {  # 모드 -> (1차 모델, 다시 확인 모델 또는 None)
 def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "double-check",
             model: str | None = None, engine: str = "claude-code", batch: bool = False,
             budget_usd: float | None = None, retry_failed: bool = False, test: bool = False,
-            out_root: Path | str = "test_runs", client=None,
+            out_root: Path | str = "test_runs", client=None, recheck: bool = True,
             progress: _base.ProgressFn | None = None, cancel: _base.CancelToken | None = None) -> ExtractResult:
     """영역 원문을 Claude로 읽어 extract/에 쪽마다 저장한다. 끊겨도 다시 부르면 이어 간다.
 
@@ -62,6 +63,7 @@ def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "d
             | "api"(Anthropic API, .env의 ANTHROPIC_API_KEY 또는 `ant auth login`, 사용료 별도).
             | "gemini"(Gemini API 키). 일괄 처리(batch)는 api·gemini 엔진에서만 쓴다
             (Gemini 일괄은 1차 읽기만, 두 번째 확인은 결과를 받은 뒤 한 장씩).
+    recheck=False면 두 번째 확인을 미룬다 (‘확인 필요’ 칸은 다음 실행이 다시 읽는다).
     test=True면 프로젝트 extract/ 대신 test_runs/extract-<프로젝트>-<모드>/ 에 쓴다(비교용, 다시 부르면 이어 감).
     """
     import pymupdf
@@ -105,7 +107,7 @@ def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "d
         with EXTRACT_LOCK:  # 쪽 파일을 읽고 다시 쓰는 사이 사람이 저장한 것을 덮지 않게
             res.lookalike_cells = flag_lookalikes(r.out_dir, page_list)
             res.missing_label_cells = flag_missing_labels(r.out_dir, page_list)  # 다른 카드에 다 있는 라벨 줄이 빠진 칸도
-    if check_id and r.state == "done":
+    if check_id and recheck and r.state == "done":
         # 두 번째 확인: 1차가 끝난 카드의 '확인 필요' 칸만. 끊기면 다시 불렀을 때 남은 칸부터.
         rc = run_recheck(project, page_list, client, base=r.out_dir, check_model=check_id,
                          progress=progress or _base._noop, cancel=cancel)
@@ -114,6 +116,7 @@ def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "d
         res.equiv_usd = round(res.equiv_usd + rc.equiv_usd, 4)
         if rc.state != "done":
             res.state, res.reason, res.retry_after = rc.state, f"두 번째 확인 중: {rc.reason}", rc.retry_after
+            res.recheck_daily_limit = rc.daily_limit
     return res
 
 
@@ -230,25 +233,37 @@ def scoped_file_dirs(info, group: str | None = None, files: list | None = None) 
 def extract_project(project_dir: Path | str, group: str | None = None, *, mode: str = "double-check",
                     engine: str = "claude-code", client=None, progress: _base.ProgressFn | None = None,
                     cancel: _base.CancelToken | None = None, files: list | None = None) -> ProjectExtractResult:
-    """그룹(없으면 모든 그룹)의 모든 파일에서 텍스트를 추출한다. files를 주면 그 파일만. 멈추면 다시 불러 이어 간다."""
+    """그룹(없으면 모든 그룹)의 모든 파일에서 텍스트를 추출한다. files를 주면 그 파일만. 멈추면 다시 불러 이어 간다.
+    두 번째 확인이 하루 한도에 닿으면 남은 파일도 첫 읽기까지는 하고 나서 멈춘다 (내일까지 아무것도 못 하지 않게)."""
     from app import workspace
 
     info = workspace.load_project_info(project_dir)
     if group and group not in [g["name"] for g in workspace.list_groups(info)]:
         return ProjectExtractResult("blocked", reason=f"그룹이 없습니다: {group}")
     out = ProjectExtractResult("done")
+    held = None  # 두 번째 확인이 하루 한도로 멈춘 첫 파일의 (이름, 결과)
     for fd in scoped_file_dirs(info, group, files):
         if not ((fd / "regions.json").exists() or (fd.parent.parent / "regions.json").exists()):
             out.files.append({"file": workspace.file_key(fd), "state": "blocked", "reason": "영역 템플릿 없음"})
             out.state, out.reason = "blocked", f"{workspace.file_key(fd)}: 영역 지정이 필요합니다"
             return out
-        r = extract(fd, mode=mode, engine=engine, client=client, progress=progress, cancel=cancel)
+        r = extract(fd, mode=mode, engine=engine, client=client, recheck=held is None, progress=progress, cancel=cancel)
         out.files.append({"file": workspace.file_key(fd), "state": r.state, "done": len(r.done_pages),
                           "remaining": len(r.remaining_pages), "failed": len(r.failed),
                           "recheck": (r.recheck_agreed, r.recheck_disagreed)})
+        if r.recheck_daily_limit:
+            held = (workspace.file_key(fd), r)
+            continue
         if r.state != "done":
             out.state, out.reason, out.retry_after = r.state, f"{workspace.file_key(fd)}: {r.reason}", r.retry_after
             return out
+    if held:
+        name, r = held
+        out.state, out.retry_after = "paused", r.retry_after
+        failed = sum(f.get("failed") or 0 for f in out.files)
+        out.reason = (f"{name}: {r.reason}\n\n" + (f"읽지 못한 카드 {failed}장을 빼고 " if failed else "모든 카드의 ")
+                      + "첫 읽기는 끝났습니다. 기다리지 않고 ‘② 원문 확인’에서 "
+                      "‘확인 필요’ 칸을 직접 보고 넘어가도 됩니다.")
     return out
 
 
