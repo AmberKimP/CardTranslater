@@ -224,3 +224,111 @@ def test_empty_reading_does_not_replace_the_source(tmp_path, monkeypatch):
     r = service.reread_region(fd, 1, "본문", double=True, client=object())
     cell = json.loads(f.read_text(encoding="utf-8"))["regions"]["본문"]
     assert not r.settled and cell["source"] == f"見出し\n{tok}\n得る" and cell["uncertain"]
+
+
+# ---------------------------------------------------------------- 그림의 일부인 줄 · 얇은 줄 · 숫자 폭 (1.71.1)
+def _match(lines, src, small=(), **kw):
+    tm = _tm()
+    out = match_source_lines(tm, {"lines": lines, **({"small": list(small)} if small else {})}, "\n".join(src), **kw)
+    return tm, out
+
+
+BODY = [_ln(132, 635, 468, 664, 28), _ln(176, 684, 409, 716, 31), _ln(114, 735, 494, 764, 27)]
+BODY_SRC = ["あ" * 11, "あ" * 7, "あ" * 13]
+
+
+def test_label_with_unknown_icon_stays_in_the_picture():
+    """‘FREE [[?]]’를 맨 위 문양에 맞춰 문양을 지우던 것. 이름 없는 아이콘은 지우면 다시 그릴 수 없다."""
+    emblem, art = _ln(227, 24, 332, 112), _ln(130, 172, 276, 254)
+    tm, out = _match([emblem, art] + BODY, ["FREE [[?]]"] + BODY_SRC)
+    assert out["lines"] == BODY and out["kept_labels"] == [0]
+    assert not tm.mask[60, 280] and not tm.mask[210, 200] and tm.mask[650, 300]
+
+
+def test_named_label_stays_only_when_much_taller_than_the_body():
+    art = _ln(130, 172, 330, 254, 82)
+    _tm_, out = _match([art] + BODY, ["FREE [[coin]]"] + BODY_SRC)
+    assert out["kept_labels"] == [0]
+    row = _ln(130, 572, 270, 602, 30)  # 본문 크기의 줄은 예전처럼 지우고 다시 그린다
+    _tm_, out = _match([row] + BODY, ["FREE [[coin]]"] + BODY_SRC)
+    assert "kept_labels" not in out and out["lines"] == [row] + BODY
+
+
+def test_line_with_japanese_words_is_not_a_label():
+    row = _ln(130, 572, 270, 602, 30)
+    _tm_, out = _match([row] + BODY, ["得る [[?]]"] + BODY_SRC)
+    assert "kept_labels" not in out and row in out["lines"]
+
+
+def test_thin_line_beside_big_art_is_used_only_when_the_body_needs_it():
+    art, note = _ln(103, 302, 473, 418, 95), _ln(200, 800, 370, 818, 18)
+    _tm_, out = _match([art] + BODY, BODY_SRC + ["あ" * 9], small=[note])
+    assert out["lines"] == BODY + [note] and "small" not in out
+    _tm_, out = _match([art] + BODY, BODY_SRC, small=[note])
+    assert out["lines"] == BODY
+
+
+def test_wide_digits_and_format_tags_still_match_the_body():
+    lines = [_ln(153, 320, 452, 412), _ln(163, 657, 447, 686, 27.8), _ln(208, 707, 398, 735, 27.8)]
+    assert _clear_lines(lines, ["6を9、9を6として", "扱ってもよい"]) == lines[1:]
+    assert _clear_lines(BODY, [f"<b>{t}</b>" for t in BODY_SRC]) == BODY
+
+
+def test_piece_of_a_letter_is_erased_with_its_line():
+    top, row = _ln(379, 287, 407, 301, 14), _ln(203, 302, 406, 343, 36)
+    tm, out = _match([top, row], ["FREE ×3"])
+    assert out["lines"] == [row] and tm.mask[294, 390]
+
+
+def test_compose_leaves_out_the_kept_label():
+    from app.typeset_compose import _drop_kept_labels
+
+    entry = {"source": "FREE [[?]]\nあ\nい", "paragraph_breaks": [1, 2]}
+    text, out, _b = _drop_kept_labels("FREE [[?]]\n가\n나", entry, None, [0])
+    assert text == "가\n나" and out["source"] == "あ\nい" and out["paragraph_breaks"] == [1]
+    text, _out, _b = _drop_kept_labels("가 나\nFREE [[?]]", entry, None, [0])  # 번역이 줄 수를 바꿨다
+    assert text == "가 나"
+
+
+def test_centered_line_widens_instead_of_losing_its_end(monkeypatch):
+    import pymupdf
+
+    from app import typeset_slots as ts
+
+    def fake(_page, r, _ko, _st, **_k):
+        return types.SimpleNamespace(overflow_text="" if r.width >= 60 else "둔다", size=6.0)
+    monkeypatch.setattr(ts, "typeset_region", fake)
+    ctx = types.SimpleNamespace(page=None, rect=pymupdf.Rect(0, 0, 100, 50))
+    s = {"r": pymupdf.Rect(30, 0, 70, 10), "ko": "가", "st": types.SimpleNamespace(align="center"), "top": 0}
+    assert ts._widen_centered(ctx, s).overflow_text == ""
+    assert 60 <= s["r"].width < 70 and abs((s["r"].x0 + s["r"].x1) / 2 - 50) < 1e-6
+    s = {**s, "r": pymupdf.Rect(30, 0, 70, 10), "st": types.SimpleNamespace(align="left")}
+    assert ts._widen_centered(ctx, s) is None
+
+
+def test_only_the_label_itself_leaves_the_translation():
+    """같은 아이콘이 든 본문 줄이나 본문과 이은 줄을 라벨 대신 빼지 않는다."""
+    from app.typeset_compose import _drop_kept_labels
+
+    def ko(src, text, labels):
+        return _drop_kept_labels(text, {"source": src}, None, labels)[0]
+    assert ko("コイン[[coin]]を得て捨てる\nFREE [[coin]]", "동전 [[coin]]을 얻고\n버린다\nFREE [[coin]]", [1]) == "동전 [[coin]]을 얻고\n버린다"
+    assert ko("FREE [[?]]\nカードを引く", "FREE [[?]] 카드를 뽑는다", [0]) == "FREE [[?]] 카드를 뽑는다"
+    text = "손에서\nVP [[?]] 얻고 버린다\n끝"
+    assert ko("手札から\nVP [[?]]\nを得て捨てる", text, [1]) == text
+    assert ko("FREE [[?]]\nあ", "<b>무료</b> [[?]]\n가", [0]) == "가"
+
+
+def test_padding_of_a_kept_label_does_not_uncover_the_body():
+    label = _ln(130, 597, 270, 627, 30)  # 본문 첫 줄(635) 바로 위
+    tm, out = _match([label] + BODY, ["FREE [[?]]"] + BODY_SRC)
+    assert out["kept_labels"] == [0] and out["kept_boxes"] == [label["bbox"]]
+    assert tm.mask[635:664, 140:260].all() and not tm.mask[600:625, 140:260].any()
+
+
+def test_underline_is_not_a_piece_of_a_letter():
+    from app.erase_text import _piece_of
+
+    row = _ln(203, 302, 406, 343, 36)
+    assert _piece_of(_ln(379, 287, 407, 301, 14), row)
+    assert not _piece_of(_ln(210, 344, 400, 348, 4), row)

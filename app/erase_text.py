@@ -27,10 +27,10 @@ numpy 배열만 다룬다(PDF·화면을 모름).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-import re
 import cv2
 import numpy as np
 
@@ -903,7 +903,9 @@ def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -
     # 글자 높이의 45%보다 얇은 조각(탁점·점·위로 튀어나온 획)만 가까운 이웃 줄에 붙인다
     bands = _merge_thin_bands(_bands(on, 0), glyph, max(2, int(glyph * 0.12)))
     hmax = max(b - a + 1 for a, b in bands)
-    bands = [b for b in bands if b[1] - b[0] + 1 >= 0.25 * hmax]
+    # 큰 그림보다 훨씬 얇은 줄은 뺀다. 본문·각주일 수도 있어 따로 돌려준다 (match_source_lines가 원문과 맞을 때만 쓴다)
+    thin = {b[0] for b in bands if b[1] - b[0] + 1 < 0.25 * hmax}
+    bands = [b for b in bands if b[0] not in thin or b[1] - b[0] + 1 >= THIN_LINE * glyph]
     bg_px = I[inbox & ~tm.mask]
     bg = np.median(bg_px, axis=0) if len(bg_px) > 20 else None
     lines = []
@@ -981,10 +983,12 @@ def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -
     def section(ln):
         return sum((ln["bbox"][1] + ln["bbox"][3]) / 2 > c for c in cuts)
 
-    for ln in lines:
+    small = [ln for ln in lines if ln["bbox"][1] in thin]
+    lines = [ln for ln in lines if ln["bbox"][1] not in thin]
+    for ln in lines + small:
         left, _t, right, _b = ln["bbox"]
         mid = (left + right) / 2
-        same = [o for o in lines if section(o) == section(ln)]
+        same = [o for o in lines if section(o) == section(ln)] or [ln]
         lmin = min(o["bbox"][0] for o in same)
         if abs(mid - cx) <= 0.06 * bw and (left - lmin > 0.04 * bw or len(same) == 1):
             ln["align"] = "center"
@@ -998,7 +1002,7 @@ def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -
             ln["align"] = "left"
     _center_widest(lines, x0, x1, cuts)
     _even_bold(lines)
-    return {"lines": lines, "dividers": divs, "box_x": [x0, x1], "cuts": cuts}
+    return {"lines": lines, "dividers": divs, "box_x": [x0, x1], "cuts": cuts, **({"small": small} if small else {})}
 
 
 _SLANTS = np.arange(-12, 25)  # 재어 볼 기울기 (도)
@@ -1208,6 +1212,8 @@ CHAR_W = 1.05  # 글자 한 개의 폭 / 줄의 글자 높이 (일본어 본문�
 CLEAR_FIT = 0.15  # 줄 폭이 글자 수 × 글자 크기와 평균 이만큼 안에서 맞으면 확실히 그 원문의 줄들로 본다
 CLEAR_GAP = 0.03  # 다른 줄을 골라도 이만큼 안에서 비슷하게 맞으면 폭만으로는 확실하지 않은 것으로 본다
 HEIGHT_GAP = 0.03  # 그때는 글자 높이가 이만큼 더 고른 쪽을 고른다 (본문 줄끼리는 글자 크기가 같다)
+THIN_LINE = 0.4  # 큰 그림 옆의 얇은 줄도 글자 높이의 이만큼은 되어야 글 줄 후보로 본다 (각주)
+LABEL_TALL = 1.6  # 영문·기호와 아이콘뿐인 줄이 본문 글자보다 이만큼 크면 그림의 일부로 본다
 MAX_FITS = 5000  # 견줄 조합 수의 상한 (줄 14개에서 6개를 빼면 3003)
 
 
@@ -1225,8 +1231,15 @@ def _clear_lines(lines: list[dict], src: list[str]) -> list[dict] | None:
     if len(plain) < 2 or len(lines) < len(src) or comb(len(lines), len(src)) > MAX_FITS:
         return None  # 글 한 줄은 우연히 맞는 그림 조각이 많다
     # 영어 대문자는 반각(0.5)보다 넓다 (‘START (通過/STOP) で’)
+    src = [_TOKEN.sub(lambda m: m[0] if m[0].startswith("[[") else "", t) for t in src]  # <b> 같은 서식 태그는 폭이 없다
     units = [_line_units(t) + 0.25 * sum("A" <= ch <= "Z" for ch in TOKEN_RE.sub("", t)) for t in src]
-    off = [[abs((ln["bbox"][2] - ln["bbox"][0]) / max(u * ln["glyph_h"] * CHAR_W, 1e-6) - 1) for u in units] for ln in lines]
+    # 숫자는 글꼴에 따라 반각부터 전각까지다 (‘6を9、9を6として’): 그 사이의 폭이면 맞는 것으로 본다
+    wide = [u + 0.5 * sum("0" <= ch <= "9" for ch in TOKEN_RE.sub("", t)) for u, t in zip(units, src)]
+
+    def misfit(ln, lo: float, hi: float) -> float:
+        n = (ln["bbox"][2] - ln["bbox"][0]) / max(ln["glyph_h"] * CHAR_W, 1e-6)  # 이 줄에 들어가는 글자 수
+        return max(0.0, 1 - n / max(lo, 1e-6), n / max(hi, 1e-6) - 1)
+    off = [[misfit(ln, lo, hi) for lo, hi in zip(units, wide)] for ln in lines]
     fits: dict[tuple, tuple] = {}  # 재는 줄의 짝 -> (어긋남, 아이콘 섞인 줄의 어긋남, 줄 번호들)
     for keep in combinations(range(len(lines)), len(src)):
         errs = [off[keep[j]][j] for j in plain]
@@ -1361,6 +1374,48 @@ def _line_tails(core: np.ndarray, lines: list[dict], allowed: np.ndarray) -> np.
     return out
 
 
+_CJK = re.compile(r"[ぁ-んァ-ヶ一-龯々가-힣]")
+
+
+def _picture_labels(lines: list[dict], src: list[str]) -> list[int]:
+    """그림의 일부로 보고 원본 그대로 둘 원문 줄 번호: 아이콘과 영문·숫자·기호뿐인 줄(‘FREE [[?]]’, ‘[[?]] or [[?]] +1/1’) 가운데
+    이름 없는 아이콘이 있거나(지우면 다시 그릴 수 없다) 본문보다 훨씬 크게 그려진 것. 본문이 일본어·한국어이고 나머지 줄을
+    확실히 찾았을 때만 (아니면 [])."""
+    labels = [i for i, t in enumerate(src) if "[[" in t and not is_icon_line(t) and not _CJK.search(_TOKEN.sub("", t))]
+    body = [t for i, t in enumerate(src) if i not in labels and not is_icon_line(t)]
+    found = _clear_lines(lines, body) if labels and all(_CJK.search(t) for t in body) else None
+    if found is None:
+        return []
+    out = [i for i in labels if "[[?]]" in src[i]]
+    rest = [i for i in range(len(src)) if i not in out and not is_icon_line(src[i])]
+    tall = LABEL_TALL * float(np.median([ln["glyph_h"] for ln in found]))
+    for i, ln in zip(rest, _clear_lines(lines, [src[i] for i in rest]) or []):
+        if i in labels and ln["glyph_h"] > tall:
+            out.append(i)
+    return sorted(out)
+
+
+def without_lines(text: str, idx) -> str:
+    """빈 줄을 뺀 번호가 idx인 줄을 뺀 글."""
+    out, n = [], 0
+    for t in text.split("\n"):
+        if t.strip():
+            n += 1
+            if n - 1 in idx:
+                continue
+        out.append(t)
+    return "\n".join(out)
+
+
+def _piece_of(ln: dict, body: dict) -> bool:
+    """ln이 body 줄 글자의 떨어져 나온 획인가 (바로 붙어 있고 얇고 그 줄의 폭 안: ‘3’의 윗부분)."""
+    a, b = ln["bbox"], body["bbox"]
+    gap = max(a[1] - b[3], b[1] - a[3])
+    if a[2] - a[0] > 4 * (a[3] - a[1]):
+        return False  # 넓고 납작한 것은 획이 아니라 밑줄·장식 선이다
+    return gap <= 2 and a[3] - a[1] < 0.5 * body["glyph_h"] and a[0] >= b[0] - 2 and a[2] <= b[2] + 2
+
+
 def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | None = None,
                        img: np.ndarray | None = None, allowed_px: np.ndarray | None = None,
                        keep_idx: list[int] | None = None, keep_rows: list | None = None,
@@ -1378,8 +1433,20 @@ def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | N
         return _match_keeping(tm, lay, source, keep_idx, keep_rows or [], icon_rows, img, allowed_px)
     src = [t for t in source.split("\n") if t.strip()]
     lines = list(lay.get("lines") or [])
+    small = lay.get("small") or []
+    lay = {k: v for k, v in lay.items() if k != "small"}
     if not src or not lines:
         return lay
+    if small:  # 큰 그림에 견줘 얇아서 뺀 줄: 그 줄까지 있어야 본문이 확실히 맞을 때만 넣는다
+        body = [t for t in src if not is_icon_line(t) and _CJK.search(_TOKEN.sub("", t))]
+        more = sorted(lines + small, key=lambda ln: ln["bbox"][1])
+        if _clear_lines(lines, body) is None and _clear_lines(more, body) is not None:
+            lines = more
+    labels = _picture_labels(lines, src) if _info is None else []
+    if labels:
+        src = [t for i, t in enumerate(src) if i not in labels]
+        lay["kept_labels"] = labels
+        tm.notes.append(f"그림의 일부인 줄 {len(labels)}개는 지우지 않음")
     src_text = [t for t in src if not is_icon_line(t)]
     if len(src_text) < len(src):
         # 색 그림 아이콘만 있는 줄(예: 큰 칼 두 개)은 글자로 잡히지 않는다: 그 줄은 그대로 두고 글 줄끼리 맞춘다.
@@ -1410,7 +1477,7 @@ def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | N
             src = src_text
     extra = _extra_lines(lines, src, lay.get("box_y"), tm.glyph_px or None, lay.get("edge_y"))
     kept = [ln for ln in lines if ln not in extra]
-    restore = list(extra)
+    restore = [ln for ln in extra if len(kept) != len(src) or not any(_piece_of(ln, k) for k in kept)]
     if _info is not None:
         _info["matched"] = len(kept) == len(src)
     if len(kept) == len(src):
@@ -1440,10 +1507,21 @@ def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | N
             pad = int(max(4, 0.5 * ln["glyph_h"]))
             allowed[max(0, y0 - pad):min(H, y1 + pad), max(0, x0 - pad):min(W, x1 + pad)] = True
         tm.mask &= allowed | _line_tails(tm.core, kept, allowed)
+    before = tm.mask.copy() if labels else None
     for ln in restore:
         x0, y0, x1, y1 = ln["bbox"]
         pad = int(max(3, 0.35 * ln["glyph_h"]))
         tm.mask[max(0, y0 - pad):min(H, y1 + pad), max(0, x0 - pad):min(W, x1 + pad)] = False
+    if labels:
+        # 남긴 그림 줄이 본문에 바짝 붙어 있으면 둘레 여백이 본문 줄의 윗부분까지 되살린다: 지울 줄의 자리는 돌려놓는다
+        for ln in kept:
+            if not ln.get("keep"):
+                x0, y0, x1, y1 = (max(0, v) for v in ln["bbox"])
+                tm.mask[y0:y1, x0:x1] = before[y0:y1, x0:x1]
+        for ln in restore:
+            x0, y0, x1, y1 = (max(0, v) for v in ln["bbox"])
+            tm.mask[y0:y1, x0:x1] = False
+        lay["kept_boxes"] = [ln["bbox"] for ln in restore]  # 그 줄의 아이콘을 본문 아이콘으로 지우지 않게 (erase)
     if lay.get("box_x"):  # 원문에 없는 줄·아이콘 조각을 뺀 뒤 정렬을 다시 본다
         _center_widest(kept, lay["box_x"][0], lay["box_x"][1], lay.get("cuts") or [])
     out = dict(lay)

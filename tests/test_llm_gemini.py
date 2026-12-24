@@ -994,6 +994,8 @@ def test_short_minute_limit_is_waited_when_other_key_is_out_for_the_day(monkeypa
 
 def test_pause_tells_the_earliest_reset(monkeypatch):
     long = _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [{"retryDelay": "300s"}])
+    # 실제 시계를 쓰면 태평양 자정 직전 5분(한국 16:55~17:00) 동안은 하루 한도가 먼저 풀려 실패한다
+    monkeypatch.setattr(llm_gemini, "seconds_to_pacific_midnight", lambda *_a: 3600.0)
     out, sent, _t = _rotate(monkeypatch, "k1,k2", lambda m, k, t: long if k == "k1" else DAILY, fallback=False)
     assert isinstance(out, Paused) and "분당" in out.reason and out.retry_after_s == 300 and len(sent) == 2
 

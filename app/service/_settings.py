@@ -16,13 +16,13 @@ def engine_status() -> dict:
     gem = bool(gemini_key_source()[0])
     eng = get_settings().engine
     if eng == "api":
-        msg = "API 키로 실행 (사용한 만큼 요금)" if api else "API 키가 없습니다 — 파일 > 로그인 방식에서 키를 넣으세요"
+        msg = "Claude API 키로 실행 (사용한 만큼 요금)" if api else "Claude API 키가 없습니다 — 파일 > 로그인 방식에서 키를 넣으세요"
     elif eng == "gemini":
         msg = ("Gemini API 키로 실행 (사용한 만큼 요금)" if gem else
                "Gemini API 키가 없습니다 — 파일 > 로그인 방식에서 키를 넣으세요")
     else:
         msg = ("Claude 구독으로 실행 (Claude Code)" if cc else
-               "Claude Code가 없습니다 — 파일 > 로그인 방식에서 ‘Claude Code 설치’를 누르거나 API 키 방식을 쓰세요")
+               "Claude Code가 없습니다 — 파일 > 로그인 방식에서 ‘Claude Code 설치’를 누르거나 Claude API 키 방식을 쓰세요")
     return {"claude-code": cc, "api": api, "gemini": gem, "message": msg}
 
 

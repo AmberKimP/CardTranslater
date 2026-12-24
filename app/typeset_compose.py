@@ -329,6 +329,43 @@ def _compose_region_box(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict, 
     rec.update(source_ink=ink.to_dict(), draw_rect_pt=[round(v, 3) for v in draw_rect], **rd)
 
 
+def _drop_kept_labels(text: str, entry: dict, para_breaks: list | None, labels: list[int]) -> tuple:
+    """지우기가 그림의 일부로 보고 남긴 줄(‘FREE [[?]]’, layout의 kept_labels: 원문 줄 번호)을 번역문·원문·문단 나눔에서 뺀다.
+    번역문에서는 글과 아이콘이 그 줄과 같은 줄(가장 가까운 번호)만 뺀다. 줄 수가 원문과 같으면 같은 번호의 줄이 글만 옮긴 것
+    (아이콘이 같고 낱말이 더 많지 않음)일 때도 뺀다. 그런 줄이 없으면(본문과 한 줄로 이음 등) 번역문은 그대로 둔다."""
+    from app.erase_text import without_lines
+    from app.icons import TOKEN_RE
+
+    def parts(t: str) -> tuple:
+        return sorted(TOKEN_RE.findall(t)), re.sub(r"<[^<>]*>", "", TOKEN_RE.sub(" ", t)).casefold().split()
+
+    source = str(entry.get("source") or "")
+    src, ko = ([t for t in x.split("\n") if t.strip()] for x in (source, text))
+    drop: list[int] = []
+    for i in labels:
+        if i >= len(src):
+            continue
+        want = parts(src[i])
+        same = [j for j, t in enumerate(ko) if j not in drop and parts(t) == want]
+        if same:
+            drop.append(min(same, key=lambda j: abs(j - i)))
+        elif len(src) == len(ko) and i not in drop:
+            icons, words = parts(ko[i])
+            if icons == want[0] and len(words) <= len(want[1]):
+                drop.append(i)
+
+    def moved(breaks, gone, n):
+        """줄을 뺀 뒤의 문단 시작 줄 번호 (뺀 줄에서 시작하던 문단은 다음 줄에서)."""
+        left = [i for i in range(n) if i not in gone]
+        return sorted({sum(i < b for i in left) for b in breaks} - {0, len(left)}) if isinstance(breaks, list) else breaks
+
+    out = {**entry, "source": without_lines(source, labels)}
+    for key, gone, n in (("paragraph_breaks", drop, len(ko)), ("source_paragraph_breaks", labels, len(src))):
+        if key in entry:
+            out[key] = moved(entry[key], gone, n)
+    return without_lines(text, drop), out, moved(para_breaks, drop, len(ko))
+
+
 def _compose_text_region(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict, reg: dict, name: str,
                          entry: dict, style_d: dict, rect: pymupdf.Rect, work: pymupdf.Rect | None, tl: dict,
                          base_dir: Path, region_erase: dict | None, sentence_fonts: dict | None, rec: dict) -> None:
@@ -350,6 +387,8 @@ def _compose_text_region(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict,
                    drawn=False, draw_rect_pt=[round(v, 3) for v in rect])
         rec["warnings"].append("원본 그대로 둘 문단의 줄을 찾지 못해 칸 전체를 원본 그대로 둠")
         return
+    if layout.get("kept_labels") and text:
+        text, entry, para_breaks = _drop_kept_labels(text, entry, para_breaks, layout["kept_labels"])
     partial_keep = bool(layout.get("keep_paragraphs"))
     if partial_keep:
         # 아이콘 문단만 원본 그대로: 남긴 줄(keep)은 지우지도 그리지도 않았다. 번역(남은 문단)은 남은 줄 자리에만 넣는다

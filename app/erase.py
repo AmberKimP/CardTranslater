@@ -1300,6 +1300,16 @@ def _text_region_icons(ctx: _PageCtx, tr: _TextRegion, regs_by_name: dict, icon_
         found = _confirmed_icons(found, icon_boxes[name], src, ctx.to_px, (ox0, oy0))
         confirmed_px = {tuple(f_[1]) for f_ in found if len(f_) > 3}
         found = [f_[:3] for f_ in found]
+    if lay.get("kept_labels"):  # 원본 그대로 둔 그림 줄(‘FREE [[?]]’)의 아이콘: 지우는 글 줄 높이에 있는 것만 글 속 아이콘이다
+        # (그림 줄이 본문에 바짝 붙었으면 그림 줄 쪽 아이콘이다: 지우면 다시 그리지 않아 사라진다)
+        def in_body(box) -> bool:
+            cy = (box[1] + box[3]) / 2
+            off = lambda b: max(b[1] - cy, cy - b[3], 0)  # noqa: E731
+            near = min(((off(ln["bbox"]), ln["glyph_h"]) for ln in lay.get("lines") or []), default=None)
+            art = min((off(b) for b in lay.get("kept_boxes") or []), default=float("inf"))
+            return near is not None and near[0] <= near[1] and (near[0] == 0 or near[0] < art)
+
+        found = [f_ for f_ in found if f_[2] or in_body(f_[1])]
     if lay.get("keep_failed"):
         found, confirmed_px = [], set()  # 남길 문단을 찾지 못해 영역을 지우지 않는다: 글 속 아이콘 자리도 지우지 않는다
     icons_found = _inline_icons(found, lay, tm)
@@ -1352,12 +1362,13 @@ def _text_region_frames(tr: _TextRegion) -> None:
 
 def _lines_match(tr: _TextRegion) -> bool:
     """지울 줄이 읽은 원문의 글 줄(아이콘만 있는 줄 빼고)과 수도 폭도 맞는가 (점 몇 개를 줄로 본 것은 폭이 모자란다)."""
-    from app.erase_text import is_icon_line
+    from app.erase_text import is_icon_line, without_lines
     from app.icons import _line_units
 
     if not isinstance(tr.src, str):
         return False
-    want = [t for t in tr.src.split("\n") if t.strip() and not is_icon_line(t)]
+    src = without_lines(tr.src, tr.lay.get("kept_labels") or [])
+    want = [t for t in src.split("\n") if t.strip() and not is_icon_line(t)]
     lines = [ln for ln in tr.lay.get("lines") or [] if not ln.get("keep")]
     return bool(want) and len(want) == len(lines) and all(
         ln["bbox"][2] - ln["bbox"][0] >= 0.5 * _line_units(t) * ln["glyph_h"] for ln, t in zip(lines, want))
@@ -1481,6 +1492,8 @@ def _text_region_layout(ctx: _PageCtx, tr: _TextRegion, keep_lines: dict | None)
         # 한글 넣기도 건너뛴다)
         **({"keep_paragraphs": True} if (keep_lines or {}).get(name) is not None else {}),
         **({"keep_failed": True} if lay.get("keep_failed") else {}),
+        # 그림의 일부로 보고 지우지 않은 원문 줄 번호 (한글 넣기도 그 줄은 그리지 않는다)
+        **({"kept_labels": lay["kept_labels"]} if lay.get("kept_labels") else {}),
     }
 
 

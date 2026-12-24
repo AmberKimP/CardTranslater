@@ -846,7 +846,7 @@ def test_login_dialog_sets_engine(qapp, tmp_path, monkeypatch):
     dlg._refresh_api()
     dlg.accept()
     assert service.get_settings().engine == "api" and "sk-ant-…0000" in dlg.api_status.text()
-    assert service.engine_status()["message"].startswith("API 키로 실행")
+    assert service.engine_status()["message"].startswith("Claude API 키로 실행")
     dlg2 = LoginDialog(first_run=False)
     assert dlg2.r_api.isChecked()  # 다음에 열면 고른 방식
 

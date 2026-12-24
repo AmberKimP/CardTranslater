@@ -1,4 +1,4 @@
-"""시작할 때 로그인 방식 고르기: Claude 구독(Claude Code)으로 로그인 / API 키 사용 / Gemini API 키 사용."""
+"""시작할 때 로그인 방식 고르기: Claude 구독(Claude Code)으로 로그인 / Claude API 키 사용 / Gemini API 키 사용."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ class LoginDialog(QDialog):
         self.setMinimumWidth(620)
         self.group = QButtonGroup(self)
         self.r_claude = QRadioButton("Claude로 로그인 (Claude 구독 · Claude Code)")
-        self.r_api = QRadioButton("API 키 사용 (Anthropic API · 사용한 만큼 요금)")
+        self.r_api = QRadioButton("Claude API 키 사용 (Anthropic · 사용한 만큼 요금)")
         self.r_gemini = QRadioButton("Gemini API 키 사용 (Google · 사용한 만큼 요금)")
         for r in (self.r_claude, self.r_api, self.r_gemini):
             f = r.font()
@@ -73,7 +73,7 @@ class LoginDialog(QDialog):
         crow.addWidget(self.b_check)
         crow.addStretch(1)
 
-        # ---- API 키
+        # ---- Claude API 키
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.EchoMode.Password)
         self.key.setPlaceholderText("sk-ant-… (붙여 넣기)")
@@ -241,7 +241,7 @@ class LoginDialog(QDialog):
             service.launch_claude_login()
         except OSError as e:
             show_problem(self, "로그인 창을 열지 못했습니다", str(e),
-                         "Claude Code가 설치되어 있는지 확인하세요. 아니면 ‘API 키 사용’을 고르세요.")
+                         "Claude Code가 설치되어 있는지 확인하세요. 아니면 ‘Claude API 키 사용’을 고르세요.")
             return
         self.claude_status.setText("○ 검은 창의 안내대로 로그인한 뒤(로그인 방법: Claude account with subscription) "
                                    "그 창을 닫고 ‘로그인 확인’을 누르세요")
@@ -249,18 +249,18 @@ class LoginDialog(QDialog):
     def save_key(self):
         key = self.key.text().strip()
         if not key:
-            QMessageBox.information(self, "API 키", "키를 붙여 넣으세요")
+            QMessageBox.information(self, "Claude API 키", "키를 붙여 넣으세요")
             return
         job = worker.Job(service.set_api_key, key, with_progress=False, secret_args=True)
-        worker.run_with_dialog(self, "API 키 확인 중", job, self._key_saved,
-                               lambda m: show_failure(self, "API 키를 확인하지 못했습니다", m), cancellable=False)
+        worker.run_with_dialog(self, "Claude API 키 확인 중", job, self._key_saved,
+                               lambda m: show_failure(self, "Claude API 키를 확인하지 못했습니다", m), cancellable=False)
 
     def _key_saved(self, r):
         ok, msg = r
         if ok:
-            QMessageBox.information(self, "API 키", msg)
+            QMessageBox.information(self, "Claude API 키", msg)
         else:
-            show_problem(self, "API 키를 저장하지 못했습니다", msg,
+            show_problem(self, "Claude API 키를 저장하지 못했습니다", msg,
                          "키를 처음부터 끝까지 다시 복사해 붙여 넣고 ‘확인하고 저장’을 누르세요.")
         if ok:
             self.key.clear()
@@ -268,7 +268,7 @@ class LoginDialog(QDialog):
         self._sync()
 
     def clear_key(self):
-        if QMessageBox.question(self, "API 키", "이 컴퓨터에 저장한 API 키를 지울까요?") == QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, "Claude API 키", "이 컴퓨터에 저장한 Claude API 키를 지울까요?") == QMessageBox.StandardButton.Yes:
             service.clear_api_key()
             self._refresh_api()
             self._sync()
@@ -300,7 +300,7 @@ class LoginDialog(QDialog):
                        "키를 붙여 넣고 ‘확인하고 저장’을 누르세요. 아니면 다른 방식을 고르세요.")
             return
         if eng == "api" and not self._api["has_key"]:
-            show_error(self, "API 키가 없습니다", "‘API 키 사용’을 골랐지만 저장한 키가 없습니다.",
+            show_error(self, "Claude API 키가 없습니다", "‘Claude API 키 사용’을 골랐지만 저장한 키가 없습니다.",
                        "키를 붙여 넣고 ‘확인하고 저장’을 누르세요. 아니면 ‘Claude로 로그인’을 고르세요.")
             return
         if eng == "claude-code" and not self._claude["installed"]:

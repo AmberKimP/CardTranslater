@@ -783,6 +783,27 @@ def _slot_size_key(s: dict):
     return (s["mode"], id(s["ln"])) if s.get("mode") in ("segment", "frame") else s["ln"]["_g"]
 
 
+WIDEN_STEP = 0.1  # 가운데 정렬 줄이 가장 작은 크기로도 넘치면 자리를 이만큼씩 좌우로 넓혀 본다
+
+
+def _widen_centered(ctx: _LayoutCtx, s: dict):
+    """가장 작은 크기로도 글자가 빠지는 가운데 정렬 줄: 가운데는 그대로 두고 들어갈 만큼만 좌우로 넓힌다 (영역 안에서).
+    들어가면 s의 자리를 바꾸고 그 결과를, 안 되면 None. 원문 줄 폭에 묶으면 번역의 끝 낱말이 카드에서 사라졌다."""
+    if s["st"].align != "center" or s.get("pinned") or s.get("mode") in ("segment", "frame"):
+        return None
+    r = s["r"]
+    cx, hw = (r.x0 + r.x1) / 2, r.width / 2
+    room = min(cx - ctx.rect.x0, ctx.rect.x1 - cx)
+    while hw < room - 1e-6:
+        hw = min(room, hw + WIDEN_STEP * r.width)
+        wide = pymupdf.Rect(cx - hw, r.y0, cx + hw, r.y1)
+        d = typeset_region(ctx.page, wide, s["ko"], s["st"], top_anchor=s["top"], draw=False)
+        if not d.overflow_text:
+            s["r"] = wide
+            return d
+    return None
+
+
 def _fit_slot_sizes(ctx: _LayoutCtx, slots: list[dict]) -> None:
     """1차: 그리지 않고 줄마다 맞는 크기 -> 같은 묶음은 가장 작은 크기로. 줄마다 size·dry(그리지 않은 결과)를 넣는다."""
     page = ctx.page
@@ -790,6 +811,8 @@ def _fit_slot_sizes(ctx: _LayoutCtx, slots: list[dict]) -> None:
     own: dict[int, float] = {}
     for i, s in enumerate(slots):
         d = typeset_region(page, s["r"], s["ko"], s["st"], top_anchor=s["top"], draw=False)
+        if d.overflow_text:
+            d = _widen_centered(ctx, s) or d
         if d.size:
             own[i] = d.size
             if _WORDY.search(re.sub(r"\[\[[^\]]*\]\]|</?(?:b|i|c\d+)>", "", s["ko"])):

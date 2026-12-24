@@ -509,6 +509,9 @@ def _paragraph_samples(metas: list[dict], name: str, cards: dict, src, cl, cance
         lines = tl.get("lines") or []
         if tl.get("keep_paragraphs"):  # 아이콘 문단만 원본 그대로: 번역 원문(source)에는 남긴 줄이 없다
             lines = [ln for ln in lines if not ln.get("keep_para")]
+        if tl.get("kept_labels"):
+            continue  # 그림으로 남긴 줄이 있는 카드: 문단 번호가 한글 넣기(그 줄도 한 문단으로 센다)와 어긋난다. 다른 카드로 고른다
+        kos = ko_paras(m["_page"])
         rects = paragraph_rects(source, lines, _src_breaks(entry))
         if not rects:
             continue
@@ -516,7 +519,6 @@ def _paragraph_samples(metas: list[dict], name: str, cards: dict, src, cl, cance
             cancel.check()
         used += 1
         n = len(rects)
-        kos = ko_paras(m["_page"])
         for i, rect in enumerate(rects):
             k = slot_of(i, n, r)
             if len(feats[k]) >= SAMPLE_PAGES:

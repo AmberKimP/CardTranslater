@@ -336,7 +336,7 @@ def set_api_key(key: str, *, validate: bool = True, client_factory=None) -> tupl
 
     key = (key or "").strip()
     if not key.startswith("sk-"):
-        return False, "API 키 형식이 아닙니다 (sk-ant-… 로 시작)"
+        return False, "Claude API 키 형식이 아닙니다 (sk-ant-… 로 시작)"
     if validate:
         try:
             client = (client_factory or make_client)(key)
@@ -347,7 +347,7 @@ def set_api_key(key: str, *, validate: bool = True, client_factory=None) -> tupl
                 return False, "키가 맞지 않습니다 (인증 실패)"
             return False, f"키를 확인하지 못했습니다: {msg[:200]}"
     save_api_key(key)
-    return True, "API 키를 확인하고 이 컴퓨터에 암호화해 저장했습니다"
+    return True, "Claude API 키를 확인하고 이 컴퓨터에 암호화해 저장했습니다"
 
 
 def clear_api_key() -> None:
