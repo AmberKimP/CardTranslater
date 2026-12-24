@@ -454,7 +454,7 @@ pm`, winget, 이 앱의 `tools\claude`)에서도 찾으므로 설치 직후 PATH
 | 배경 복원 (P1) | OpenCV inpaint → 부족하면 LaMa(`simple-lama-inpainting`) | 그림에 박힌 글자를 지울 때만 |
 | 일본어 처리 | SudachiPy | 용어 후보·등장 횟수를 위한 단어 나누기 |
 | 글자 인식 (P1) | Claude API(비전) 기본, PaddleOCR 대안 | 텍스트 레이어가 없거나 깨진 페이지, 캡처 이미지 |
-| 번역·용어 후보 | Claude API(`anthropic` 패키지) | 용어 후보 뽑기, 용어집을 지키는 초벌 번역, 아이콘 이름 제안 |
+| 번역·용어 후보 | Claude API(`anthropic` 패키지) | 용어 후보 뽑기, 용어집을 지키는 초벌 번역, 아이콘 이름 제안(설정에서 끄면 묻지 않고 구분용 번호 이름 `icon_1`, `icon_2` …) |
 | 엑셀 | openpyxl | xlsx 쓰기·읽기, 셀 잠금, 색 표시, 썸네일·아이콘 이미지 삽입 |
 | 한글 글꼴 | 본고딕(Noto Sans KR)·본명조(Noto Serif KR), 굵기별 파일 + 어울림 후보(검은고딕, 도현, 주아, 개구, 나눔손글씨 펜 등 OFL 글꼴) | 기본 글꼴. 굵기를 맞추려면 Regular·Bold·Black 파일을 모두 둔다. 후보 글꼴은 F28 글꼴 찾기에 쓴다 |
 | 테스트 | pytest | 좌표 변환, 줄바꿈, 태그·아이콘 검사, 엑셀 왕복, 용어 검사 |

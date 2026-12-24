@@ -188,6 +188,8 @@ def _suggest_unasked(info, work, res, engine: str | None, client=None) -> str:
     """_unasked_groups만 이름 제안을 받는다 (모양이 같은 줄에 이름이 있으면 옮겨 적기만). 돌려줌: 못 받은 까닭 또는 ""."""
     from app import icons
 
+    if not _settings.get_settings().icon_ai_names:  # AI에게 묻지 않는다: 이름 없는 줄 모두에 번호 이름 (물어본 적 있는 줄도)
+        return _extract.suggest_missing_names(info, work, res) if res is not None else ""
     groups = _unasked_groups(res)
     if not groups:
         return ""

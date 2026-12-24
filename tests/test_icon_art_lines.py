@@ -4,11 +4,13 @@ import json
 import types
 
 import numpy as np
+import pytest
 
-from app import icons, service
+from app import icons, project, service
 from app.erase_text import _clear_lines, _extra_lines, match_source_lines
 from app.icons_place import own_line_gap
 from tests.test_icon_review import _changed_project
+from tests.test_icons import _project
 
 SRC = ["あ" * 15, "あ" * 10, "あ" * 8]
 
@@ -184,6 +186,84 @@ def test_hidden_icon_lines_are_never_lost():
     e = {"source": "A\nB"}
     _put_boxed_icons(e, _boxed([1, 5]))
     assert e["source"] == "A\n[[?]]\nB\n[[?]]"
+
+
+def _drop_second(info, page=1):
+    """원문의 둘째 [[?]]를 ‘아이콘 아님’으로 (확정 전)."""
+    work = info.game_dir / "work" / "icons"
+    res = icons.load_scan(work)
+    o = [x for x in res.occurrences if x.page == page][1]
+    return o
+
+
+@pytest.mark.parametrize("line, first", [("[[?]] + [[?]]", ""), ("[[?]] [[?]]", "FREE FREE\n")])
+def test_text_inside_one_box_over_the_whole_row_is_not_read(tmp_path, monkeypatch, line, first):
+    """‘[그림] + [그림]’·‘FREE FREE / [그림] [그림]’을 상자 하나로 감싸고 나머지 아이콘을 지운 칸: 상자를 가리고 읽는다.
+    지운 [[?]]가 확정 전이라 원문에 남아 있어 가리지 않고 읽었고, 상자 속 ‘+’·‘FREE’가 원문에 들어갔다."""
+    from app.service import _cells_icons as ci
+
+    info, fd = _project(tmp_path, "row", pages=1)
+    f = fd / "extract" / "pages" / "page-001.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    rec["regions"]["본문"]["source"] = f"{first}{line}\n見出し\n得る"
+    f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    service.find_icons(info.dir, suggest=False)
+    work = info.game_dir / "work" / "icons"
+    res = icons.load_scan(work)
+    a, b = res.occurrences
+    a.manual, a.box = True, [115, 100, 475, 365]
+    res.groups[b.group]["staged"] = {"not_icon": True}
+    icons.save_scan(work, res)
+    img = _picture()
+    monkeypatch.setattr(icons, "source_region", lambda *_a, **_k: (img, None))
+    seen = []
+    _read(monkeypatch, "見出し\n得る", seen)
+    r = service.reread_region(fd, 1, "본문", double=True, client=object())
+    assert len(seen[-1]) == 1 and r.settled and "FREE" not in r.source and "+" not in r.source
+    assert r.source.count("[[?]]") == 2  # 지운 것은 확정할 때 빠진다 (수가 맞아야 이 글을 원문으로 쓴다)
+    # 같은 높이에 상자 밖 인쇄가 있으면 그 글을 잃지 않게 가리지 않는다
+    img[250:290, 530:560] = 0
+    reg = next(x for x in project.load_project(fd).template.regions_for(1) if x.name == "본문")
+    assert ci._boxed_icon_lines(fd, 1, reg) is None
+
+
+def test_masked_words_do_not_move_the_icon_line():
+    """상자 속 ‘FREE FREE’는 읽은 글에 없다: 원문의 글 줄 수로 세면 아이콘 줄이 한 줄 아래로 가 이름이 서로 바뀌었다."""
+    from app.service._cells_icons import _BoxedIcons, _put_boxed_icons
+
+    def put(source, read, before):
+        e = {"source": read}
+        _put_boxed_icons(e, _BoxedIcons(_picture(), source, [[(0, 0, 9, 9)]], False, [before], [2]))
+        return e["source"]
+    assert put("FREE FREE\n[[?]] [[?]]\n見出し[[?]]\n得る", "見出し[[?]]\n得る", 1) == "[[?]] [[?]]\n見出し[[?]]\n得る"
+    assert put("見出し[[?]]\n[[?]] [[?]]\nFREE\n得る", "見出し[[?]]\n得る", 1) == "見出し[[?]]\n[[?]] [[?]]\n得る"
+
+
+def test_printed_digit_taller_than_the_box_is_outside_text():
+    from app.service._cells_icons import _alone_in_row
+
+    img = np.full((400, 600, 3), 255, np.uint8)
+    img[200:240, 300:340] = 60
+    assert _alone_in_row(img, [(298, 198, 342, 242)])
+    img[195:245, 250:275] = 0
+    assert not _alone_in_row(img, [(298, 198, 342, 242)])
+
+
+@pytest.mark.parametrize("row, line, masked", [
+    ((150, 200, 400, 230), "FREE", True), ((150, 200, 400, 230), "あ" * 15, False), ((150, 200, 490, 230), "FREE", False)])
+def test_only_short_words_wholly_inside_the_box_are_masked(tmp_path, monkeypatch, row, line, masked):
+    from app.project import load_project
+    from app.service import _cells_icons as ci
+
+    fd, f, tok = _boxed_cell(tmp_path, "inside", f"{line}\n@\n得る")
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    rec["regions"]["본문"]["icon_boxes"] = [{"name": tok.strip("[]"), "k": 0, "box": [115, 175, 475, 365]}]
+    f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(icons, "load_scan", lambda *_a: icons.ScanResult())
+    monkeypatch.setattr(icons, "source_region", lambda *_a, **_k: (_picture(), None))
+    monkeypatch.setattr("app.icons_place.sure_text_rows", lambda *_a: {0: list(row), 2: [200, 700, 300, 730]})
+    reg = next(r for r in load_project(fd).template.regions_for(1) if r.name == "본문")
+    assert bool(ci._boxed_icon_lines(fd, 1, reg)) is masked
 
 
 def test_saved_boxes_are_used_only_when_every_same_named_icon_has_one(tmp_path):

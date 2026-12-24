@@ -574,7 +574,7 @@ class CardViewer(CardFillMixin, QDialog):
             b.setAutoDefault(False)
         self._build_float_save()
         self.view.box_moved.connect(self._sync_float)
-        for keys, fn in (("Ctrl+Return", self._confirm_next), ("Ctrl+Enter", self._confirm_next),
+        for keys, fn in (("Ctrl+Return", self._confirm_shortcut), ("Ctrl+Enter", self._confirm_shortcut),
                          ("Ctrl+S", self._save_shortcut),
                          ("Alt+Down", lambda: self._go("next")), ("Alt+Up", lambda: self._go("prev")),
                          ("Alt+Right", lambda: self._go("next")), ("Alt+Left", lambda: self._go("prev")),
@@ -864,11 +864,8 @@ class CardViewer(CardFillMixin, QDialog):
         self._refresh_when_idle()
 
     def _idle(self) -> bool:
-        from PySide6.QtWidgets import QApplication, QLineEdit
-
-        fw = QApplication.focusWidget()
         # 이름 칸에 커서만 있는 것은 적는 중이 아니다 (Enter 뒤에도 커서가 남아 다시 그리기가 끝없이 미뤄졌다)
-        typing = isinstance(fw, QLineEdit) and self.icon_list.isAncestorOf(fw) and fw.isModified()
+        typing = self._typed_name() is not None
         editing = self.edit.hasFocus() and self._dirty()  # 원문 칸을 고치는 중 (다시 그리면 커서가 맨 앞으로 간다)
         return not (self._busy_depth or self._rereading or self._loading or self.view.new is not None
                     or self.view.drawing() or typing or editing)
@@ -1131,7 +1128,7 @@ class CardViewer(CardFillMixin, QDialog):
         return "두 아이콘의 자리를 원문 순서대로 바꿨습니다. 이름이 그림과 맞는지 확인하세요"
 
     def _suggest_then(self, occ: str, msg: str) -> None:
-        """손으로 잡은 자리에 이름이 없으면 Claude에게 이름·뜻을 제안 받아 이름 칸에 채운 뒤 다시 그린다
+        """손으로 잡은 자리에 이름이 없으면 Claude에게 이름·뜻을 제안 받아(설정에서 껐으면 번호 이름) 이름 칸에 채운 뒤 다시 그린다
         (사전과 모양이 같아 이름이 정해졌거나 연결할 수 없으면 바로). 제안은 ‘확정 전’ 값이 아니라 줄의 제안으로 남는다."""
         def after(note: str = "", fetched: bool = False):
             try:
@@ -1157,6 +1154,14 @@ class CardViewer(CardFillMixin, QDialog):
                 log.warning("카드 보기: 임시 이름을 넣지 못함", exc_info=True)
             after(f"{why}. 임시 이름 {name} (이름 칸에서 바꿀 수 있습니다)" if name else f"{why}. 이름을 적으세요")
 
+        if not service.get_settings().icon_ai_names:  # 설정 ‘아이콘 이름 자동 생성하지 않음’: 바로 번호 이름
+            try:
+                name = service.number_icon_name(self.project_dir, group)
+            except Exception:  # noqa: BLE001 - 못 넣으면 사람이 적는다
+                log.warning("카드 보기: 번호 이름을 넣지 못함", exc_info=True)
+                name = ""
+            after(f"이름: {name}" if name else "이름을 적으세요")
+            return
         if not service.engine_status().get(eng):
             fallback("AI에 연결할 수 없어 이름 제안 없음")
             return
@@ -1450,6 +1455,28 @@ class CardViewer(CardFillMixin, QDialog):
         self._flash("확정 → 다시 읽는 중" if in_reread else
                     "아이콘이 덜 끝나 다시 읽지 않았습니다" if in_still else "확인됨", "warn" if in_still else "ok")
         return r
+
+    def _typed_name(self) -> QLineEdit | None:
+        """아직 적용하지 않은 이름이 든, 포커스가 있는 이름 칸 (없으면 None). isModified로 보지 않는다: 자동 완성 목록에서
+        고른 이름은 고침 표시가 꺼져, 화면에 보이는 이름 대신 예전 이름이 확정됐다."""
+        fw = QApplication.focusWidget()
+        if isinstance(fw, QLineEdit) and self.icon_list.isAncestorOf(fw) \
+                and fw.text().strip() != fw.parentWidget().entry["name"]:
+            return fw
+        return None
+
+    def _confirm_shortcut(self) -> None:
+        """Ctrl+Enter. 이름 칸에 적던 이름이 있으면 Enter처럼 그 이름부터 적는다 (단추를 누를 때와 달리 포커스가 옮겨지지 않아
+        적던 이름이 빠진 채 확정되거나, 이름이 없다고 꺼진 단추 때문에 아무 일도 없었다). 확정은 결과를 보고 한 번 더 누른다."""
+        field = self._typed_name()
+        if field is not None:
+            field.editingFinished.emit()
+            return
+        if not self.confirm_btn.isEnabled():
+            self._flash("아직 확정할 수 없습니다. " + self.confirm_btn.toolTip(), "warn")
+            QApplication.beep()
+            return
+        self._confirm_next()
 
     def _confirm_next(self) -> None:
         if not self.confirm_btn.isEnabled():  # Ctrl+Enter도 버튼이 꺼져 있으면 하지 않는다

@@ -344,7 +344,8 @@ class StepActions:
             f = next((f for f in mine if f["key"] == focus_key), None)
             focus = (str(f["dir"]), None) if f else None
         eng = self.extract_engine or service.get_settings().engine
-        ok = bool(service.engine_status().get(eng))
+        # 이름을 AI에게 묻지 않는 설정이면 연결과 상관없이 번호 이름을 넣는다
+        ok = bool(service.engine_status().get(eng)) or not service.get_settings().icon_ai_names
         job = worker.Job(service.ensure_icon_scan, self.pdir, engine=eng, suggest=ok, with_progress=False,
                          chime=chime)
         worker.run_with_dialog(self.page, "아이콘 찾는 중", job,

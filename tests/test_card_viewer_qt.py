@@ -875,6 +875,79 @@ def test_card_viewer_auto_close_after_edited_confirm_does_not_ask_again(qapp, tm
     assert len(calls) == 1 and asked == [] and not v.isVisible()
 
 
+# ---------------------------------------------------------------- Ctrl+Enter: 포커스가 어디에 있든
+def _shown_active(qapp, tmp_path, monkeypatch, name):
+    """보이는 활성 창과, 확정이 불린 기록."""
+    from app.qt.card_viewer import CardViewer
+
+    hits = []
+    monkeypatch.setattr(CardViewer, "_confirm_next", lambda self: hits.append(1))
+    v = _viewer_of(qapp, tmp_path, name)
+    v.show()
+    v.activateWindow()
+    QTest.qWait(30)
+    assert QApplication.activeWindow() is v
+    return v, hits
+
+
+def _ctrl_enter(v):
+    """창(QWindow)에 보낸다: 위젯에 바로 보내면 창이 활성인지와 상관없이 단축키가 먹는 것처럼 보일 수 있다."""
+    QTest.keyClick(v.windowHandle(), Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    QTest.qWait(30)
+
+
+def test_ctrl_enter_works_right_after_deleting_an_icon(qapp, tmp_path, monkeypatch):
+    """아이콘 줄을 새로 그릴 때 부모 없는 라벨이 잠깐 별도 창으로 떠서 카드 보기가 활성 상태를 잃었고, 빈 곳을 한 번 누를 때까지
+    Ctrl+Enter가 먹지 않았다."""
+    v, hits = _shown_active(qapp, tmp_path, monkeypatch, "ce_del")
+    v.icon_list.itemWidget(v.icon_list.item(0)).name.setFocus()
+    QTest.mouseClick(v.del_btn, Qt.MouseButton.LeftButton)
+    QTest.qWait(50)
+    assert v.confirm_btn.isEnabled() and QApplication.activeWindow() is v
+    _ctrl_enter(v)
+    assert hits == [1]
+    v.close()
+
+
+def test_ctrl_enter_while_typing_a_name_stages_it_first(qapp, tmp_path, monkeypatch):
+    v, hits = _shown_active(qapp, tmp_path, monkeypatch, "ce_name")
+    name = v.icon_list.itemWidget(v.icon_list.item(0)).name
+    name.setFocus()
+    QTest.keyClicks(name, "lily")
+    assert not v.confirm_btn.isEnabled()
+    _ctrl_enter(v)
+    assert hits == [] and v.edit.toPlainText() == "AB[[lily]]CD" and v.confirm_btn.isEnabled()
+    _ctrl_enter(v)  # 결과를 보고 한 번 더: 확정
+    assert hits == [1]
+    v.close()
+
+
+def test_ctrl_enter_applies_a_name_picked_from_the_completer(qapp, tmp_path, monkeypatch):
+    """자동 완성에서 고른 이름은 QLineEdit의 고침 표시가 꺼진다: 보이는 이름 대신 예전 이름이 확정되면 안 된다."""
+    v, hits = _shown_active(qapp, tmp_path, monkeypatch, "ce_comp")
+    _type_name(qapp, v, "icon_1")
+    assert v.confirm_btn.isEnabled()
+    name = v.icon_list.itemWidget(v.icon_list.item(0)).name
+    name.setFocus()
+    name.setText("lily")  # 자동 완성이 하는 일
+    assert not name.isModified() and not v._idle()  # 뒤에서 다시 그려 지우지도 않는다
+    _ctrl_enter(v)
+    assert hits == [] and v.edit.toPlainText() == "AB[[lily]]CD"
+    _ctrl_enter(v)
+    assert hits == [1]
+    v.close()
+
+
+def test_ctrl_enter_says_why_when_it_cannot_confirm(qapp, tmp_path, monkeypatch):
+    v, hits = _shown_active(qapp, tmp_path, monkeypatch, "ce_why")
+    said = []
+    monkeypatch.setattr(v, "_flash", lambda text, kind="info": said.append((text, kind)))
+    v.edit.setFocus()
+    _ctrl_enter(v)
+    assert hits == [] and len(said) == 1 and "아이콘을 모두 정한 뒤" in said[0][0] and said[0][1] == "warn"
+    v.close()
+
+
 # ---------------------------------------------------------------- 2B 아이콘 2칸씩
 def test_card_viewer_icon_buttons_one_column_and_two_icons_per_row(qapp, tmp_path):
     v = _viewer_of(qapp, tmp_path, "strip2")

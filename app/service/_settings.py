@@ -336,6 +336,15 @@ def save_done_sound(enabled: bool, path: str = "") -> Path:
     return settings.save(s)
 
 
+def save_icon_ai_names(on: bool) -> Path:
+    """새 아이콘의 이름을 AI에게 물을지 (끄면 번호 이름 icon_1 …)."""
+    from app import settings
+
+    s = settings.load()
+    s.icon_ai_names = bool(on)
+    return settings.save(s)
+
+
 AUTO_OPEN_KEYS = ("auto_open_source_check", "auto_open_review", "auto_open_regions", "auto_open_fonts",
                   "auto_open_results")  # 작업이 끝나면 다음 창을 자동으로 여는 단계 (설정 이름)
 
@@ -451,6 +460,7 @@ __all__ = [
     "AUTO_OPEN_KEYS",
     "auto_open_enabled",
     "save_auto_open",
+    "save_icon_ai_names",
     "save_upscale",
     "upscale_methods",
     "upscale_model_available",

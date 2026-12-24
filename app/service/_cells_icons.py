@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import time
+from difflib import SequenceMatcher
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -473,11 +474,29 @@ class _BoxedIcons:
     lines: list  # 원문 차례대로 줄마다 그 줄 아이콘들의 상자 [(x0, y0, x1, y1), …]
     all_icons: bool  # 원문의 아이콘이 모두 이 줄들에 있다
     before: list  # 줄마다 원문에서 그 앞에 있는 글 줄 수 (숫자·아이콘만 있는 줄은 세지 않는다)
+    counts: list | None = None  # 줄마다 원문의 [[…]] 수 (지우기로 해 확정하면 빠질 것도 센다). None이면 상자 수
+
+    def tokens(self) -> list[int]:
+        return self.counts or [len(ln) for ln in self.lines]
+
+
+def _alone_in_row(img, boxes: list[tuple]) -> bool:
+    """상자들과 같은 높이에 상자 밖 인쇄가 없는가 (그 줄이 모두 상자 안이다). 상자보다 훨씬 크거나 영역을 가로지르는 것(테두리)은
+    보지 않는다. 상자보다 조금 큰 글자(‘3 [[?]]’의 3)는 인쇄로 본다."""
+    from app import icons
+
+    y0, y1 = min(b[1] for b in boxes), max(b[3] for b in boxes)
+    em = min(y1 - y0, min(img.shape[:2]) / 15)  # 글자 크기쯤: 큰 상자 높이로 재면 종이 질감까지 잉크로 잡힌다
+    comps, _rules = icons._text_components(icons._ink(img, em))
+    H, W = img.shape[:2]
+    return not any(a >= 30 and max(cw, ch) >= 0.25 * em and ch <= 2 * (y1 - y0) and ch < 0.6 * H and cw < 0.6 * W
+                   and min(cy + ch, y1) - max(cy, y0) >= 0.3 * min(ch, y1 - y0)
+                   and not any(b[0] <= cx + cw / 2 <= b[2] for b in boxes) for cx, cy, cw, ch, a in comps)
 
 
 def _boxed_icon_lines(fd: Path, page: int, reg) -> _BoxedIcons | None:
-    """그 칸에서 가리고 읽을 아이콘 줄. 아이콘만 있는 줄이고 그 줄 아이콘의 자리를 모두 알 때만 (글 줄 속 아이콘을 가리면 자리를
-    잃는다). 글 줄을 덮는 상자, 글 줄이 없는 칸(가리면 빈 그림이 된다)은 가리지 않는다. 없으면 None.
+    """그 칸에서 가리고 읽을 아이콘 줄. 아이콘·숫자·기호만 있는 줄이고 그 줄 아이콘의 자리를 모두 알 때만 (글 줄 속 아이콘을
+    가리면 자리를 잃는다). 글 줄에 걸친 상자, 글 줄이 없는 칸(가리면 빈 그림이 된다)은 가리지 않는다. 없으면 None.
     자리: 확정한 아이콘은 칸의 icon_boxes, 확정하기 전에 사람이 감싼 것은 찾기 결과(scan.json)."""
     from app import icons, icons_place
     from app.erase_text import is_icon_line
@@ -488,6 +507,7 @@ def _boxed_icon_lines(fd: Path, page: int, reg) -> _BoxedIcons | None:
     if not isinstance(src, str) or not icons.TOKEN_RE.search(src):
         return None
     boxes: dict[int, tuple] = {}
+    dropped: set[int] = set()  # 지우기로 했거나 옆 아이콘에 합친 자리 (확정하기 전이라 원문에는 아직 있다)
     saved = {(e["name"], e["k"]): e["box"] for e in cell.get("icon_boxes") or [] if len(e.get("box") or []) == 4}
     seen: dict[str, int] = {}
     names = [t.group(1) for t in icons.TOKEN_RE.finditer(src)]
@@ -505,30 +525,46 @@ def _boxed_icon_lines(fd: Path, page: int, reg) -> _BoxedIcons | None:
         a = next((o for o in res.occurrences if o.page == page and o.region == reg.name
                   and icons.occ_dir(info, o.file).resolve() == fd.resolve()), None)
         for ti, o in (icons_place.cell_occurrences(res, a, src) if a is not None else {}).items():
-            if o.manual and len(o.box or []) == 4:
+            gi = res.groups.get(o.group) or {}
+            if gi.get("not_icon") or gi.get("absorbed") or (gi.get("staged") or {}).get("not_icon"):
+                dropped.add(ti)
+                boxes.pop(ti, None)
+            elif o.manual and len(o.box or []) == 4:
                 boxes[ti] = tuple(float(v) for v in o.box)
-    lines, before, ti, n_text = [], [], 0, 0
+    img = icons.source_region(load_project(fd).source_pdf, page, reg)[0]
+    lines, counts, before, ti, n_text = [], [], [], 0, 0
     for ln in src.split("\n"):
         here = range(ti, ti + len(icons.TOKEN_RE.findall(ln)))
         ti = here.stop
-        if len(here) and not icons.TOKEN_RE.sub("", ln).strip() and all(k in boxes for k in here):
-            lines.append([boxes[k] for k in here])
-            before.append(n_text)
+        known = [boxes[k] for k in here if k in boxes]
+        if known and all(k in boxes or k in dropped for k in here) and is_icon_line(icons.FORMAT_TAG_RE.sub("", ln)):
+            # 지운 아이콘이나 ‘+’ 같은 기호·숫자가 함께 있는 줄(‘[[?]] + [[?]]’을 한 상자로 감쌈)은 줄이 모두 상자 안일 때만
+            pure = len(known) == len(here) and not icons.TOKEN_RE.sub("", ln).strip()
+            if pure or _alone_in_row(img, known):
+                lines.append(known)
+                counts.append(len(here))
+                before.append(n_text)
         n_text += bool(ln.strip()) and not is_icon_line(ln)
     if not lines or not n_text:
         return None
-    img = icons.source_region(load_project(fd).source_pdf, page, reg)[0]
-    text = icons_place.sure_text_rows(img, [ln for ln in src.split("\n") if ln.strip()]).values()
+    rows = [ln for ln in src.split("\n") if ln.strip()]
+    text = [(t, len(icons.FORMAT_TAG_RE.sub("", rows[i]).strip()))
+            for i, t in icons_place.sure_text_rows(img, rows).items()]
 
     def covers_text(b) -> bool:
+        """글 줄을 덮는 상자. 짧은 글이 통째로 든 것만 사람이 그림으로 감싼 글자(‘FREE’)로 본다: 조금이라도 밖에 남으면
+        가리고 읽은 글이 토막 나고, 긴 줄은 상자를 너무 크게 잡은 것일 수 있다."""
+        def inside(t) -> bool:
+            return b[0] - 3 <= t[0] and b[1] - 3 <= t[1] and t[2] <= b[2] + 3 and t[3] <= b[3] + 3
+
         return any(max(0, min(b[2], t[2]) - max(b[0], t[0])) * max(0, min(b[3], t[3]) - max(b[1], t[1]))
-                   > 0.1 * (t[2] - t[0]) * (t[3] - t[1]) for t in text)
+                   > 0.1 * (t[2] - t[0]) * (t[3] - t[1]) and not (n <= 12 and inside(t)) for t, n in text)
 
     ok = [i for i, ln in enumerate(lines) if not any(covers_text(b) for b in ln)]
     if not ok:
         return None
-    lines, before = [lines[i] for i in ok], [before[i] for i in ok]
-    return _BoxedIcons(img, src, lines, sum(map(len, lines)) == ti, before)
+    lines, before, counts = [lines[i] for i in ok], [before[i] for i in ok], [counts[i] for i in ok]
+    return _BoxedIcons(img, src, lines, sum(counts) == ti, before, counts)
 
 
 def _with_icon_masks(proj, reg, boxed: _BoxedIcons):
@@ -549,6 +585,22 @@ def _with_icon_masks(proj, reg, boxed: _BoxedIcons):
     out.template = copy.copy(proj.template)
     out.template.icon_masks = masks
     return out
+
+
+def _lines_above(src_text: list[str], n: int, read_text: list[str]) -> int:
+    """원문에서 글 줄 n개 뒤에 있던 아이콘 줄이 읽은 글에서는 글 줄 몇 개 뒤인가. 글 줄 수가 같으면 n.
+    상자 속 글자(‘FREE FREE’)는 가려져 읽은 글에 없으므로, 줄 수가 다르면 앞·뒤 글과 가장 잘 맞는 자리로."""
+    from app.erase_text import _TOKEN
+
+    if not src_text or len(src_text) == len(read_text):
+        return n
+
+    def best(line: str, among: list[str]) -> float:
+        a = _TOKEN.sub("", line)
+        return max((SequenceMatcher(None, a, _TOKEN.sub("", x), autojunk=False).ratio() for x in among), default=0.0)
+
+    up, down = [best(r, src_text[:n]) for r in read_text], [best(r, src_text[n:]) for r in read_text]
+    return max(range(len(read_text) + 1), key=lambda g: (sum(up[:g]) + sum(down[g:]), -abs(g - n)))
 
 
 def _put_boxed_icons(entry: dict, boxed: _BoxedIcons) -> None:
@@ -573,10 +625,12 @@ def _put_boxed_icons(entry: dict, boxed: _BoxedIcons) -> None:
             gaps.append(own_line_gap(boxed.img, read, box, {}))
     if not gaps or None in gaps or gaps != sorted(gaps):
         text = [i for i, ln in enumerate(rows) if not is_icon_line(ln)]
-        gaps = [text[n] if n < len(text) else len(rows) for n in boxed.before]
+        was = [ln for ln in boxed.source.split("\n") if ln.strip() and not is_icon_line(ln)]
+        at = [_lines_above(was, n, [rows[i] for i in text]) for n in boxed.before]
+        gaps = [text[n] if n < len(text) else len(rows) for n in at]
     out = []
     for i in range(len(rows) + 1):
-        out += [" ".join([PLACEHOLDER] * len(ln)) for ln, g in zip(boxed.lines, gaps) if g == i]
+        out += [" ".join([PLACEHOLDER] * n) for n, g in zip(boxed.tokens(), gaps) if g == i]
         out += rows[i:i + 1]
     entry["read"], entry["source"] = read, "\n".join(out)
 
@@ -1138,13 +1192,23 @@ def reopen_icon(project_dir: Path | str, anchor_occ: str, ti: int) -> dict:
 
 
 def icon_box_problem(project_dir: Path | str, occ_id: str, box) -> str:
-    """사람이 잡으려는 상자가 아이콘 하나로 맞지 않으면 그 이유 (글자 두 줄 높이인데 글자와 섞임), 맞으면 ""."""
+    """사람이 잡으려는 상자가 아이콘 하나로 맞지 않으면 그 이유 (글자 두 줄 높이인데 글자와 섞임), 맞으면 "".
+    원문에서 아이콘만 있는 줄의 아이콘은 높이를 따지지 않는다."""
     from app import icons, workspace
 
     info = workspace.load_project_info(project_dir)
     work = info.game_dir / "work" / "icons"
     o = next(x for x in icons.load_scan(work).occurrences if x.id == occ_id)
     _fd, img, text = icons._occ_region(info, o)
+    # 같은 줄에 글이 없으면(숫자·기호는 글로 보지 않음) 묻지 않는다: 이 검사는 글 두 줄 사이의 위아래 아이콘 두 개를 한
+    # 상자로 잡는 것을 막으려는 것인데, 아이콘만 있는 줄의 큰 아이콘은 그림 속 조각이 글자로 보여 걸렸다
+    m = icons._occ_token(text, o)
+    if m is not None:
+        end = text.find("\n", m.end())
+        line = text[text.rfind("\n", 0, m.start()) + 1:end if end >= 0 else None]
+        rest = icons.TOKEN_RE.sub("", icons.FORMAT_TAG_RE.sub("", line))
+        if not any(ch.isalpha() and ch not in "xXｘＸ" for ch in rest):  # x는 곱하기 표
+            return ""
     return icons.tall_box_problem(img, text, box)
 
 
@@ -1486,6 +1550,8 @@ def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None
     gi = res.groups.get(group)
     if not gi or not gi.get("rep"):
         return {"suggest": "", "meaning": "", "note": "그림이 없는 줄"}
+    if not _settings.get_settings().icon_ai_names:  # AI에게 묻지 않는 설정
+        return {"suggest": number_icon_name(project_dir, group), "meaning": ""}
     one = icons.ScanResult([o for o in res.occurrences if o.id == gi["rep"]], {group: dict(gi)})
     try:
         if client is None:
@@ -1505,6 +1571,22 @@ def suggest_icon_name(project_dir: Path | str, group: str, *, engine: str | None
     g = res.groups.get(group) or one.groups[group]
     return {"suggest": g.get("suggest", ""), "meaning": g.get("meaning", ""),
             "dict": g.get("dict", ""), "name_clash": how}
+
+
+@_locked
+def number_icon_name(project_dir: Path | str, group: str) -> str:
+    """설정에서 AI 이름을 껐을 때: 한 묶음에 구분용 번호 이름(icon_1 …)을 넣는다. 돌려줌: 그 줄의 이름 (없으면 "")."""
+    from app import icons, workspace
+
+    info = workspace.load_project_info(project_dir)
+    work = info.game_dir / "work" / "icons"
+    res = icons.load_scan(work)
+    if group not in res.groups:
+        return ""
+    if icons.number_names(info, res, {group}):
+        icons.save_scan(work, res)
+    gi = res.groups[group]
+    return str((gi.get("staged") or {}).get("name") or icons.prefill_name(gi))
 
 
 FALLBACK_ICON_NAME = "icon"
@@ -1641,6 +1723,7 @@ __all__ = [
     "cell_keep_mode",
     "has_text_besides_icons",
     "suggest_icon_name",
+    "number_icon_name",
     "fallback_icon_name",
     "icon_dictionary",
     "update_icon_dictionary",

@@ -1488,6 +1488,9 @@ class SettingsDialog(QDialog):
         self.b_gemini_keys.setProperty("ui_code_last", True)
         self.b_gemini_keys.clicked.connect(self._manage_gemini_keys)
         grow.addWidget(self.b_gemini_keys)
+        self.no_icon_names = QCheckBox("아이콘 이름 자동 생성하지 않음")
+        self.no_icon_names.setChecked(not s.icon_ai_names)
+        self.no_icon_names.setProperty("ui_code_last", True)  # ui_codes.LAST
         grow.addWidget(self.b_gemini)
         model_rows = []
         for label, box in (("Claude 저렴 모델", self.claude_cheap), ("Claude 고급 모델", self.claude_strong),
@@ -1533,6 +1536,11 @@ class SettingsDialog(QDialog):
                                     "Pro 미리 보기)입니다. Gemini 모델은 ‘연결 시험’을 누르면 목록에서 고를 수 있습니다. "
                                     "단가를 모르는 모델의 사용료는 Claude는 Opus, Gemini는 Pro 미리 보기 단가로 "
                                     "어림합니다.")))
+        bl.addWidget(card(section_title("아이콘 이름"), self.no_icon_names,
+                          grey_note("켜면 새 아이콘의 이름을 AI에게 묻지 않고 icon_1, icon_2처럼 구분용 번호로 붙입니다 "
+                                    "(기본 끔). 모양이 같은 아이콘은 같은 이름을 쓰고, 아이콘 사전에 있는 아이콘은 사전 이름을 "
+                                    "그대로 씁니다. 이미 붙은 이름은 바뀌지 않습니다. 번호로 붙인 아이콘은 "
+                                    "번역할 때 뜻이 AI에게 전해지지 않습니다.")))
         bl.addWidget(card(section_title("번역 엔진"), erow, urow, morow, self.local_note, grow,
                           grey_note("로컬을 고르면 ③ 용어 후보와 ④ 번역을 Ollama·llama.cpp·LM Studio 같은 내 PC의 서버로 "
                                     "보냅니다. 글자 추출과 아이콘 이름은 그대로 로그인 방식으로 합니다. 서버 주소에 다른 "
@@ -1678,4 +1686,5 @@ class SettingsDialog(QDialog):
         service.save_upscale(self.up_on.isChecked(), self.up_method.currentData() or "lanczos",
                              self.up_descreen.isChecked())
         service.save_print_crosshair(self.print_cross.isChecked())
+        service.save_icon_ai_names(not self.no_icon_names.isChecked())
         super().accept()

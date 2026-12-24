@@ -2014,7 +2014,12 @@ def shape_of_row(res: ScanResult, o: Occurrence, sh) -> str:
         seen.add(sg)
         if same_icon(sh, shape_pair(_cells.load_png(Path(rep.png)))) >= SAME_SHAPE:
             return sg
-    return f"s-{o.id}"
+    # 이 자리의 예전 모양 값을 같은 그림이던 다른 줄이 아직 쓰고 있을 수 있다 (상자를 옮기거나 두 자리를 바꾼 뒤): 겹치지 않는 값으로
+    used = {gi.get("shape") for g, gi in res.groups.items() if g != o.group}
+    out, k = f"s-{o.id}", 2
+    while out in used:
+        out, k = f"s-{o.id}-{k}", k + 1
+    return out
 
 
 def prefill_name(gi: dict) -> str:
@@ -2123,7 +2128,9 @@ def number_variant(sh, known: dict, occ_num: str) -> str:
     """사전에 모양은 같고 그림 속 숫자만 다른 아이콘이 있으면 숫자만 바꾼 이름 (variant_name), 없으면 "".
     best_known은 숫자가 다르면 후보로 보지 않는다 (모양 비교는 숫자를 거의 보지 못해 상자+2를 상자+5로 바꿀 수 있다):
     여기서는 이름만 제안하고 그림은 이 자리의 그림을 쓰므로 숫자가 틀린 그림이 들어가지 않는다."""
-    if not occ_num:
+    from app import settings
+
+    if not occ_num or not settings.load().icon_ai_names:  # 번호 이름을 쓰는 설정: 다른 아이콘 이름에서 이름을 만들지 않는다
         return ""
     cand = [(nm, en, same_icon(sh, ks)) for nm, (ks, en) in known.items() if en is not None and en != occ_num]
     cand = [c for c in cand if c[2] >= SAME_SHAPE]

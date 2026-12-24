@@ -107,7 +107,6 @@ class IconRow(QFrame):
         self.where = QLabel(snippet)
         self.where.setStyleSheet("color: #3A3A3C;")
         self.where.setFont(source_font(self.where.font(), 0))
-        self.where.setVisible(bool(snippet))
         lay = QGridLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
         lay.setHorizontalSpacing(8)
@@ -116,6 +115,7 @@ class IconRow(QFrame):
         lay.addWidget(self.name, 0, 1)
         lay.addWidget(self.tag, 1, 1)
         lay.addWidget(self.where, 2, 1)
+        self.where.setVisible(bool(snippet))  # 배치에 넣은 뒤에: 부모가 없을 때 보이면 잠깐 별도 창으로 떠 카드 보기가 활성 상태를 잃는다
         lay.setColumnStretch(1, 1)
         self.name.editingFinished.connect(self._done)
         self.name.installEventFilter(self)
@@ -130,7 +130,6 @@ class IconRow(QFrame):
         return super().eventFilter(obj, ev)
 
     def _done(self) -> None:
-        self.name.setModified(False)  # 적기를 마침 (카드 보기가 ‘이름을 적는 중’으로 보지 않게)
         self.edited.emit(self.occ, self.name.text().strip())
 
 

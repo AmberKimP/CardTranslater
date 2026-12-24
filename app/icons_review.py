@@ -93,6 +93,71 @@ def suggest_names(res: ScanResult, client, model: str, work_dir: Path) -> tuple[
     return api, eq
 
 
+# ---------------------------------------------------------------- 번호 이름 (설정 ‘아이콘 이름 자동 생성하지 않음’)
+NUMBER_NAME = "icon"
+
+
+def number_names(info, res: ScanResult, groups: set | None = None) -> int:
+    """이름 없는 줄(그림이 있고 아이콘 아님이 아님)에 구분용 이름 icon_1, icon_2 …를 제안으로 넣는다 (AI를 부르지 않음).
+    모양과 그림이 같은 줄은 같은 아이콘이므로 같은 이름을 쓴다 (이미 이름이 있는 줄이 있으면 그 이름). 번호는 사전·원문·다른 줄에서
+    쓰지 않는 것. groups: 볼 줄 (None이면 모두). res만 고친다 (저장은 부른 쪽이). 돌려줌: 이름을 넣은 줄 수."""
+    def staged(gi: dict) -> dict:
+        return gi.get("staged") or {}
+
+    def name_of(gi: dict) -> str:
+        return str(staged(gi).get("name") or _ic.prefill_name(gi)).strip()
+
+    def is_icon(gi: dict) -> bool:
+        return not (gi.get("not_icon") or gi.get("absorbed") or staged(gi).get("not_icon"))
+
+    by_id = {o.id: o for o in res.occurrences}
+    pairs: dict[str, tuple] = {}
+
+    def pair(o):
+        if o.id not in pairs:
+            pairs[o.id] = _ic.shape_pair(_ic.load_png(Path(o.png)))
+        return pairs[o.id]
+
+    def same_picture(a: dict, b: dict) -> bool:
+        """모양 값이 같아도 그림을 견준다: 예전 찾기 결과에는 그림이 다른데 모양 값이 같은 줄이 있을 수 있다."""
+        x, y = by_id.get(a.get("rep") or ""), by_id.get(b.get("rep") or "")
+        if x is None or y is None or x.unique or y.unique or x.num != y.num or not x.png or not y.png:
+            return False
+        try:
+            return _ic.same_icon(pair(x), pair(y)) >= _ic.SAME_SHAPE
+        except Exception:  # noqa: BLE001 - 그림을 못 읽으면 다른 아이콘으로 본다 (다른 번호는 나중에 합칠 수 있다)
+            return False
+
+    # 적어 둔 이름에 가려진 제안도 쓰는 이름이다 (적은 이름을 지우면 다시 나온다)
+    taken = {n.casefold() for n in (*_ic.load_dictionary(info)["icons"], *(o.named for o in res.occurrences if o.named),
+                                    *(name_of(gi) for gi in res.groups.values()),
+                                    *(str(gi.get(k) or "") for gi in res.groups.values() for k in ("named", "dict", "suggest")))}
+    by_shape: dict[str, list[dict]] = {}
+    for gi in res.groups.values():
+        # ‘비슷함’·숫자만 다른 사전 이름은 다른 아이콘일 수 있어 옮기지 않는다 (사람이 적은 이름이면 옮긴다)
+        sure = staged(gi).get("name") or gi.get("dict_how") not in ("legacy", "variant")
+        if gi.get("shape") and is_icon(gi) and sure and _ic.NAME_RE.match(name_of(gi)):
+            by_shape.setdefault(gi["shape"], []).append(gi)
+    n, k = 0, 1
+    for g, gi in res.groups.items():
+        if (groups is not None and g not in groups) or not gi.get("rep") or not is_icon(gi) or name_of(gi):
+            continue
+        like = next((x for x in by_shape.get(gi.get("shape") or "", []) if same_picture(gi, x)), None)
+        if like is not None:
+            gi["suggest"] = name_of(like)
+            meaning = staged(like).get("meaning") or like.get("meaning")
+            if meaning:
+                gi["meaning"] = meaning
+        else:
+            while f"{NUMBER_NAME}_{k}" in taken:
+                k += 1
+            gi["suggest"] = f"{NUMBER_NAME}_{k}"
+            taken.add(gi["suggest"])
+            if gi.get("shape"):
+                by_shape.setdefault(gi["shape"], []).append(gi)
+        n += 1
+    return n
+
 
 
 # ---------------------------------------------------------------- 검증 엑셀

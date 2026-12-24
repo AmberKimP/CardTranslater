@@ -324,11 +324,15 @@ def find_icons(project_dir: Path | str, *, engine: str = "claude-code", client=N
 def suggest_missing_names(info, work: Path, res, *, engine: str = "claude-code", client=None,
                           groups: set | None = None) -> str:
     """이름이 없는 줄(icons.needs_suggest)에 모델 이름 제안을 받아 res에 넣고 저장한다. groups가 있으면 그 줄만
-    (칸만 다시 찾은 뒤: 새로 생긴 줄). 돌려줌: 못 받았을 때 까닭 (받았으면 "")."""
+    (칸만 다시 찾은 뒤: 새로 생긴 줄). 설정에서 AI 이름을 껐으면 번호 이름을 넣는다. 돌려줌: 못 받았을 때 까닭 (받았으면 "")."""
     from app import icons
     from app.extract import Paused
     from app.extract_cc import CardError, NotAvailable
 
+    if not _settings.get_settings().icon_ai_names:  # AI에게 묻지 않고 번호 이름 (icon_1 …)
+        if icons.number_names(info, res, groups):
+            icons.save_scan(work, res)
+        return ""
     want = {g for g, gi in res.groups.items() if icons.needs_suggest(gi) and (groups is None or g in groups)}
     if not want:
         return ""

@@ -464,7 +464,8 @@ class SourceCheckDialog(QDialog):
                 self._guard(self.refresh)
                 loop.quit()
 
-            job = worker.Job(service.ensure_icon_scan, self.project_dir, engine=self.engine, suggest=False,
+            job = worker.Job(service.ensure_icon_scan, self.project_dir, engine=self.engine,
+                             suggest=not service.get_settings().icon_ai_names,  # AI에게는 묻지 않는다 (번호 이름만)
                              full_if_missing=False, with_progress=False)
             worker.run_with_dialog(self, "다시 정한 아이콘의 칸 다시 찾는 중", job, after,
                                    lambda m: (log.warning("다시 정한 아이콘의 칸을 다시 찾지 못함: %s", m), after()),
