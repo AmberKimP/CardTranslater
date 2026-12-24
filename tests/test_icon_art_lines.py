@@ -352,6 +352,51 @@ def test_label_with_unknown_icon_stays_in_the_picture():
     assert not tm.mask[60, 280] and not tm.mask[210, 200] and tm.mask[650, 300]
 
 
+def test_emblem_is_not_erased_as_a_label_taken_for_the_icon_row():
+    """‘FREE FREE’ 줄을 그 아래 아이콘의 자리로 보고 빼면, 맨 위 문양이 ‘FREE FREE’ 줄이 되어 지워졌다."""
+    emblem, free = _ln(228, 24, 379, 108, 84), _ln(146, 207, 469, 243, 35)
+    src = ["FREE FREE", "[[coin]]"] + BODY_SRC
+    tm, out = _match([emblem, free] + BODY, src, icon_rows=[(205, 245)])
+    assert out["lines"] == BODY and out["kept_labels"] == [0]
+    assert not tm.mask[24:108, 228:379].any() and not tm.mask[207:243, 146:469].any() and tm.mask[650, 300]
+    # 아이콘 줄이 앞에 있어도 원문 줄 번호는 그대로다
+    _tm_, out = _match([emblem, free] + BODY, [src[1], src[0]] + BODY_SRC, icon_rows=[(205, 245)])
+    assert out["lines"] == BODY and out["kept_labels"] == [1]
+
+
+@pytest.mark.parametrize("emblem", [_ln(228, 24, 379, 108, 84), _ln(250, 24, 355, 112, 88), _ln(260, 24, 340, 112, 88)])
+def test_emblem_is_not_erased_as_one_short_label(emblem):
+    """‘FREE’ 하나는 문양 폭으로도 절반이 찬다: 뺀 줄에 그 글이 들어가는지까지 본다."""
+    free = _ln(146, 207, 316, 243, 35)
+    tm, out = _match([emblem, free] + BODY, ["FREE", "[[coin]]"] + BODY_SRC, icon_rows=[(205, 245)])
+    assert out["lines"] == BODY and out["kept_labels"] == [0] and not tm.mask[24:108, 260:340].any()
+
+
+def test_large_title_in_a_narrow_font_is_not_an_emblem():
+    """좁은 글꼴의 ‘TITLE’은 폭이 문양과 같지만 글자마다 떨어져 있다."""
+    title, icons_row = _ln(200, 100, 385, 185, 85), _ln(150, 590, 400, 625, 35)
+    tm = _tm()
+    for x in range(200, 385, 38):
+        tm.core[100:185, x:x + 33] = True
+    out = match_source_lines(tm, {"lines": [title, icons_row] + BODY}, "\n".join(["TITLE", "[[coin]]"] + BODY_SRC),
+                             icon_rows=[(590, 625)])
+    assert "kept_labels" not in out and out["lines"] == [title] + BODY
+
+
+def test_emblem_is_kept_when_the_card_number_was_read_too():
+    emblem, free, number = _ln(228, 24, 379, 108, 84), _ln(146, 207, 469, 243, 35), _ln(270, 820, 330, 840, 20)
+    _tm_, out = _match([emblem, free] + BODY + [number], ["FREE FREE", "[[coin]]"] + BODY_SRC + ["A-001"],
+                       icon_rows=[(205, 245)])
+    assert out["lines"] == BODY + [number] and out["kept_labels"] == [0]
+
+
+@pytest.mark.parametrize("title", [_ln(200, 540, 380, 580, 40), _ln(150, 100, 480, 170, 70)])
+def test_latin_title_that_fits_its_line_is_still_erased(title):
+    icons_row = _ln(150, 590, 400, 625, 35)  # 아이콘 여러 개로 된 줄에도 제목이 들어갈 폭은 된다
+    _tm_, out = _match([title, icons_row] + BODY, ["BATTLE", "[[coin]]"] + BODY_SRC, icon_rows=[(590, 625)])
+    assert "kept_labels" not in out and out["lines"] == [title] + BODY
+
+
 def test_named_label_stays_only_when_much_taller_than_the_body():
     art = _ln(130, 172, 330, 254, 82)
     _tm_, out = _match([art] + BODY, ["FREE [[coin]]"] + BODY_SRC)
@@ -424,6 +469,11 @@ def test_only_the_label_itself_leaves_the_translation():
     text = "손에서\nVP [[?]] 얻고 버린다\n끝"
     assert ko("手札から\nVP [[?]]\nを得て捨てる", text, [1]) == text
     assert ko("FREE [[?]]\nあ", "<b>무료</b> [[?]]\n가", [0]) == "가"
+    # 아이콘 없는 영문 줄은 번역의 낱말이 늘어도 뺀다. 아이콘 줄이 밀렸으면 어느 줄인지 몰라 그대로 둔다
+    assert ko("START\n[[coin]]\nあ", "게임 시작\n[[coin]]\n가", [0]) == "[[coin]]\n가"
+    assert ko("START\n[[coin]]\nあ", "[[coin]]\n게임 시작\n가", [0]) == "[[coin]]\n게임 시작\n가"
+    text = "[[coin]]\n게임 시작 시 카드를\n두 장 뽑고 한 장을\n버린다"  # 라벨을 본문에 이었다
+    assert ko("[[coin]]\nSTART\nあ\nい", text, [1]) == text
 
 
 def test_padding_of_a_kept_label_does_not_uncover_the_body():

@@ -351,7 +351,9 @@ def _drop_kept_labels(text: str, entry: dict, para_breaks: list | None, labels: 
             drop.append(min(same, key=lambda j: abs(j - i)))
         elif len(src) == len(ko) and i not in drop:
             icons, words = parts(ko[i])
-            if icons == want[0] and len(words) <= len(want[1]):
+            # 아이콘 없는 영문 줄(‘START’)은 번역하면 한 낱말쯤 늘기도 한다(‘게임 시작’). 더 길면 본문과 이은 줄일 수 있다
+            same_rows = not want[0] and all(parts(a)[0] == parts(b)[0] for a, b in zip(src, ko))
+            if icons == want[0] and len(words) <= len(want[1]) + same_rows:
                 drop.append(i)
 
     def moved(breaks, gone, n):

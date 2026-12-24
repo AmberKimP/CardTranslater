@@ -1395,6 +1395,38 @@ def _picture_labels(lines: list[dict], src: list[str]) -> list[int]:
     return sorted(out)
 
 
+def _misplaced_labels(kept: list[dict], src: list[str], on_icon: list[dict], core: np.ndarray) -> list[int]:
+    """영문·기호뿐인 원문 줄(‘FREE FREE’)이 그 글이 들어갈 수 없게 짧은 줄과 짝지어진 것의 번호: 그 줄은 글자가 아니라 문양이다.
+    아이콘 바로 위에 인쇄된 ‘FREE’ 줄을 아이콘 자리로 보고 빼면(on_icon), 남은 문양이 줄 수를 채워 문양이 지워졌다.
+    일본어·한국어 본문을 확실히 찾았을 때만 (아니면 [])."""
+    from app.icons import _line_units
+
+    if len(kept) != len(src):
+        return []
+    body = [(ln, t) for ln, t in zip(kept, src) if not is_icon_line(t) and _CJK.search(_TOKEN.sub("", t))]
+    if _clear_lines([ln for ln, _t in body], [t for _ln, t in body]) is None:
+        return []
+    tall = LABEL_TALL * float(np.median([ln["glyph_h"] for ln, _t in body]))
+
+    def fill(ln, units: float) -> float:  # 줄 폭 / 그 줄 글자 크기로 쓴 글의 폭
+        return (ln["bbox"][2] - ln["bbox"][0]) / max(units * CHAR_W * ln["glyph_h"], 1e-6)
+    out = []
+    for j, (ln, t) in enumerate(zip(kept, src)):
+        text = _TOKEN.sub("", t).strip()
+        if "[[" in t or is_icon_line(t) or _CJK.search(text) or len(text) < 3:  # ‘II’는 글자가 가늘어 폭으로 알 수 없다
+            continue
+        units = _line_units(text) + 0.25 * sum("A" <= ch <= "Z" for ch in text)  # _clear_lines와 같은 대문자 폭
+        # ‘FREE’처럼 짧은 글은 문양 폭으로도 절반이 찬다: 본문보다 훨씬 크고, 뺀 줄에 그 글이 들어갈 때는 더 엄하게 본다.
+        # 좁은 글꼴의 큰 제목도 폭은 문양과 같지만 글자마다 떨어져 있다 (문양은 한두 덩이)
+        x0, y0, x1, y1 = (max(0, int(v)) for v in ln["bbox"])
+        pieces = len(_ink_segments(core[y0:y1, x0:x1].any(axis=0)))
+        strict = (ln["glyph_h"] > tall and pieces < 0.5 * len(re.sub(r"\s", "", text))
+                  and any(fill(o, units) >= 1 - CLEAR_FIT for o in on_icon))
+        if fill(ln, units) < (1 - 2 * CLEAR_FIT if strict else 0.35):
+            out.append(j)
+    return out
+
+
 def without_lines(text: str, idx) -> str:
     """빈 줄을 뺀 번호가 idx인 줄을 뺀 글."""
     out, n = [], 0
@@ -1447,6 +1479,7 @@ def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | N
         src = [t for i, t in enumerate(src) if i not in labels]
         lay["kept_labels"] = labels
         tm.notes.append(f"그림의 일부인 줄 {len(labels)}개는 지우지 않음")
+    all_src, on = src, []
     src_text = [t for t in src if not is_icon_line(t)]
     if len(src_text) < len(src):
         # 색 그림 아이콘만 있는 줄(예: 큰 칼 두 개)은 글자로 잡히지 않는다: 그 줄은 그대로 두고 글 줄끼리 맞춘다.
@@ -1477,6 +1510,14 @@ def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | N
             src = src_text
     extra = _extra_lines(lines, src, lay.get("box_y"), tm.glyph_px or None, lay.get("edge_y"))
     kept = [ln for ln in lines if ln not in extra]
+    wrong = _misplaced_labels(kept, src, on, tm.core) if _info is None and not labels else []
+    if wrong:  # 그 자리의 줄(문양)은 되살리고, 원문 줄은 그림의 일부로 남긴다
+        at = [i for i, t in enumerate(all_src) if src is not src_text or not is_icon_line(t)]
+        labels = lay["kept_labels"] = [at[j] for j in wrong]
+        extra = extra + [kept[j] for j in wrong]
+        kept = [ln for j, ln in enumerate(kept) if j not in wrong]
+        src = [t for j, t in enumerate(src) if j not in wrong]
+        tm.notes.append(f"자리를 찾지 못한 영문 줄 {len(labels)}개는 지우지 않음")
     restore = [ln for ln in extra if len(kept) != len(src) or not any(_piece_of(ln, k) for k in kept)]
     if _info is not None:
         _info["matched"] = len(kept) == len(src)
