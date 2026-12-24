@@ -1459,7 +1459,7 @@ def test_minute_limit_that_does_not_fit_switches_without_marking_slow(monkeypatc
     real = GeminiClient._ask_keys
     monkeypatch.setattr(GeminiClient, "_ask_keys", lambda self, *a: seen.append(self) or real(self, *a))
     out, sent, _t = _rotate(monkeypatch, "k", lambda m, k, t: minute60 if m == PRO else _ok('{"a": "f"}'))
-    assert out == FLASH and [m for m, _k in sent] == [PRO, PRO, FLASH] and not seen[0]._slow
+    assert out == FLASH and [m for m, _k in sent] == [PRO, PRO, FLASH] and seen and not llm_gemini._SLOW
 
 
 def test_slow_network_failure_is_reported_as_network(monkeypatch):
@@ -1472,7 +1472,7 @@ def test_slow_network_failure_is_reported_as_network(monkeypatch):
     monkeypatch.setattr(c, "_call", call)
     with pytest.raises(Paused, match="연결할 수 없습니다"):
         c.ask_json("p", SCHEMA, PRO, "s")
-    assert ck.t - 1000 <= 90 and all(PRO in p for p in sent) and not c._slow
+    assert ck.t - 1000 <= 90 and all(PRO in p for p in sent) and not llm_gemini._SLOW
 
 
 def test_cost_of_a_request_given_up_for_time_is_added_later(serve, monkeypatch):
@@ -1525,3 +1525,145 @@ def test_late_cost_is_counted_before_or_after_the_request_ends(late_first):
     for e in ([late, end] if late_first else [end, late]):
         r.feed(e)
     assert r.ops[3]["end"]["cost_usd"] == pytest.approx(0.6) and not r.late
+
+
+# ---------------------------------------------------------------- 1.70.4: 작업이 바뀌어도 기억하기
+def test_model_given_up_in_reread_is_skipped_by_the_next_job(monkeypatch):
+    """두 번째 확인이 90초를 기다리다 만 모델을 63초 뒤 용어집이 또 90초 기다렸다 (2026-12-24)."""
+    from app.extract import TooSlow
+
+    c, ck, sent = _timed(monkeypatch, lambda m: 200 if m == PRO else 2)
+    with pytest.raises(TooSlow):
+        c._ask([{"text": "p"}], SCHEMA, PRO, "s", False)
+    nxt = GeminiClient("k", model=FLASH, sleep=ck.sleep)
+    monkeypatch.setattr(nxt, "_call", c._call)
+    nxt.ask_json("p", SCHEMA, PRO, "s")
+    assert [m for m, _t in sent] == [PRO, FLASH]
+
+
+def test_reread_stopped_by_minute_limit_does_not_mark_the_model_slow(monkeypatch):
+    from app.extract import TooSlow
+
+    long60 = _err(429, "RESOURCE_EXHAUSTED", "Quota exceeded", [
+        {"retryDelay": "60s", "violations": [{"quotaId": "GenerateRequestsPerMinutePerProjectPerModel"}]}])
+    out, _sent, _t = _rotate(monkeypatch, "k", lambda m, k, t: long60, fallback=False)
+    assert isinstance(out, TooSlow) and not llm_gemini._SLOW
+
+
+def test_next_job_skips_keys_out_for_the_day_and_tries_again_later(serve, monkeypatch):
+    srv = serve(lambda p, b: DAILY if srv.calls[-1][1]["x-goog-api-key"] == "k1" else _ok('{"a": "x"}'))
+    for _ in range(2):
+        GeminiClient("k1,k2", base_url=srv.url).ask_json("p", SCHEMA, FLASH, "s")
+    assert _keys_sent(srv) == ["k1", "k2", "k2"]
+    monkeypatch.setattr(llm_gemini, "DAILY_SKIP_S", 0)  # 시간이 지나면 다시 보내 본다 (결제를 연결했을 수 있다)
+    GeminiClient("k1,k2", base_url=srv.url).ask_json("p", SCHEMA, FLASH, "s")
+    assert _keys_sent(srv)[3:] == ["k1", "k2"]
+
+
+def test_job_after_all_keys_are_out_still_reports_the_daily_limit(serve):
+    from app.extract import DailyLimit
+
+    srv = serve(lambda p, b: DAILY)
+    for n in (2, 4):  # 넘길 모델이 없으면 둘째 작업도 키마다 한 번씩 보내 본다
+        with pytest.raises(DailyLimit) as e:
+            GeminiClient("k1,k2", base_url=srv.url).run_card(([{"text": "x"}], SCHEMA, FLASH, "s", False))
+        assert len(srv.calls) == n and e.value.retry_after_s > 0
+
+
+def test_wait_time_is_summed_over_keys(serve, monkeypatch):
+    srv = serve(lambda p, b: BUSY if len(srv.calls) in (1, 2, 4) else DAILY if len(srv.calls) == 3
+                else _ok('{"a": "x"}'))
+    added = {}
+    monkeypatch.setattr(llm_gemini.eventlog, "add", lambda **f: added.update(f))
+    GeminiClient("k1,k2", base_url=srv.url).ask_json("p", SCHEMA, FLASH, "s")
+    assert added["retry_wait_s"] == sum(serve.waits) == 25 and added["retries"] == 3
+
+
+def test_cells_not_rechecked_are_told_after_extraction(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from app import workspace
+    from app.service import _extract
+
+    fd = tmp_path / "files" / "g" / "a"
+    fd.mkdir(parents=True)
+    (fd / "regions.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(workspace, "load_project_info", lambda d: SimpleNamespace(dir=tmp_path))
+    monkeypatch.setattr(workspace, "file_key", lambda f: f.name)
+    monkeypatch.setattr(_extract, "scoped_file_dirs", lambda *a: [fd])
+    monkeypatch.setattr(_extract, "extract", lambda *a, **k: _extract.ExtractResult("done", recheck_slow=2))
+    r = _extract.extract_project(tmp_path)
+    assert r.state == "done" and r.recheck_slow == 2 and r.files[0]["recheck_slow"] == 2
+
+
+@pytest.mark.parametrize("paid", ["k1", "k2"])
+def test_key_that_got_billing_works_in_the_next_job(serve, paid):
+    """모든 키가 하루 한도에 닿은 뒤 한 키에만 결제를 연결했다: 어느 키든 다음 작업에서 바로 쓰인다."""
+    now = {"paid": None}
+    srv = serve(lambda p, b: _ok('{"a": "x"}') if srv.calls[-1][1]["x-goog-api-key"] == now["paid"] else DAILY)
+    with pytest.raises(Paused):
+        GeminiClient("k1,k2", base_url=srv.url).ask_json("p", SCHEMA, FLASH, "s")
+    now["paid"] = paid
+    c = GeminiClient("k1,k2", base_url=srv.url)
+    assert c.ask_json("p", SCHEMA, FLASH, "s")[0] == {"a": "x"} and not c.is_resting(FLASH)
+
+
+def test_time_spent_waiting_for_the_minute_limit_is_not_a_slow_model(monkeypatch):
+    from app.extract import TooSlow
+
+    c, ck, sent = _timed(monkeypatch, lambda m: 0)
+
+    def call(method, path, body, timeout, key=None, late=None):
+        sent.append(timeout)
+        if len(sent) == 1:
+            raise llm_gemini._Retry(Paused("분당"), wait_s=60, model=True, quota=True)
+        ck.t += timeout
+        raise TooSlow("늦음", 120)
+    monkeypatch.setattr(c, "_call", call)
+    with pytest.raises(TooSlow):
+        c._ask([{"text": "p"}], SCHEMA, PRO, "s", False)
+    assert sent == [90, 30] and not llm_gemini._SLOW
+
+
+def test_connect_timeout_is_not_a_slow_model(monkeypatch):
+    import urllib.error
+
+    from app.extract import TooSlow
+
+    def refuse(self, *a, **k):
+        raise urllib.error.URLError(TimeoutError("10060"))
+    monkeypatch.setattr(GeminiClient, "_open", refuse)
+    with pytest.raises(TooSlow):
+        GeminiClient("k", model=FLASH)._ask([{"text": "p"}], SCHEMA, PRO, "s", False)
+    assert not llm_gemini._SLOW
+
+
+@pytest.mark.parametrize("revived", [True, False])
+def test_rest_cleared_by_another_thread_does_not_loop_forever(monkeypatch, revived):
+    """k1이 분당 한도라 k2로 보내는 사이 다른 스레드가 k1로 성공해 쉼을 지웠고, k2는 무효 키였다."""
+    c, sent = GeminiClient("k1,k2", model=FLASH), []
+
+    def call(method, path, body, timeout, key=None, late=None):
+        sent.append(key)
+        assert len(sent) <= 10, "끝없이 다시 보낸다"
+        if key == "k2":
+            c._rests.clear()
+            raise llm_gemini._KeyBad("무효")
+        if len(sent) > 1 and revived:
+            return _ok('{"a": "x"}')[1]
+        raise llm_gemini._ModelOut(Paused("분당 한도"), soon_s=30)
+    monkeypatch.setattr(c, "_call", call)
+    real, turns = c._alive, []
+
+    def alive():  # 보내지 않고 도는 것도 잡는다
+        turns.append(1)
+        assert len(turns) < 200, "끝없이 돈다"
+        return real()
+    monkeypatch.setattr(c, "_alive", alive)
+    monkeypatch.setattr(c, "_wait", lambda s: c._rests.clear())
+    if revived:
+        assert c.ask_json("p", SCHEMA, FLASH, "s")[0] == {"a": "x"}
+    else:
+        with pytest.raises(Paused, match="분당"):
+            c.ask_json("p", SCHEMA, FLASH, "s")
+    assert sent == ["k1", "k2", "k1"]

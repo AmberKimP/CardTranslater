@@ -56,6 +56,14 @@ def _isolated_user_files(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _forget_gemini_limits():
+    """앱을 켠 동안 기억하는 Gemini 한도·늦은 모델이 다음 시험으로 넘어가지 않게."""
+    yield
+    if (m := sys.modules.get("app.llm_gemini")) is not None:
+        m.forget_limits()
+
+
+@pytest.fixture(autouse=True)
 def _event_log_off():
     """이벤트 로그를 켠 시험이 다음 시험에 켜진 채로 남기지 않게."""
     yield

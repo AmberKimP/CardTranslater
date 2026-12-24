@@ -151,7 +151,10 @@ class DailyLimit(Paused):
 
 
 class TooSlow(Paused):
-    """AI 서버가 정한 시간 안에 답하지 않았다. 두 번째 확인은 그 카드만 건너뛰고 이어 간다 (run_recheck)."""
+    """AI 서버가 정한 시간 안에 답하지 않았다. 두 번째 확인은 그 카드만 건너뛰고 이어 간다 (run_recheck).
+    model_slow: 모델이 늦은 것 (한도·네트워크 때문에 시간이 다 됐으면 False)."""
+
+    model_slow = True
 
 
 def price_of(model: str | None, default: str = MODEL) -> tuple[float, float]:

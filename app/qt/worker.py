@@ -114,7 +114,9 @@ class Job(QRunnable):
             if self.args and isinstance(self.args[0], Path):
                 out.update(eventlog.where(self.args[0]))
             out.update((k, v) for k, v in self.kwargs.items()
-                       if k in ("engine", "model", "mode", "redo", "stale", "workers", "accept_issues"))
+                       if k in ("engine", "mode", "redo", "stale", "workers", "accept_issues"))
+            if slot := self.kwargs.get("model"):  # 고른 자리일 뿐 실제 모델이 아니다 (Gemini도 ‘sonnet’으로 넘긴다)
+                out["model_slot"] = {"sonnet": "cheap", "opus": "strong"}.get(slot, slot)
             files = self.kwargs.get("files")
             if isinstance(files, (list, tuple)):
                 out["files"] = len(files)

@@ -280,8 +280,9 @@ def cmd_extract_project(args: argparse.Namespace) -> int:
         print("[extract-project] 멈춤. 다시 실행하면 이어 갑니다.", file=sys.stderr)
         return 130
     for f in r.files:
+        slow = f", 늦어서 두 번째 확인 못 함 {f['recheck_slow']}칸" if f.get("recheck_slow") else ""
         print(f"  {f['file']}: {f['state']}" + (f", 읽음 {f['done']}장, 남음 {f['remaining']}장, 실패 {f['failed']}장, "
-                                              f"두 번 확인 같음 {f['recheck'][0]}·다름 {f['recheck'][1]}"
+                                              f"두 번 확인 같음 {f['recheck'][0]}·다름 {f['recheck'][1]}{slow}"
                                               if "done" in f else f" ({f.get('reason', '')})"))
     if r.state == "done":
         print("[extract-project] 완료. 모든 그룹이 끝나면 finish-extraction 으로 ‘추출 완료’를 보내세요.")

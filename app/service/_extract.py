@@ -36,6 +36,7 @@ class ExtractResult:
     recheck_disagreed: int = 0  # 다르게 읽어 '확인 필요'로 남긴 칸
     lookalike_cells: int = 0  # 닮은 한자로 잘못 읽었을 법해 '확인 필요'로 바꾼 칸
     missing_label_cells: int = 0  # 다른 카드에 모두 있는 라벨 줄이 빠진 듯해 '확인 필요'로 바꾼 칸
+    recheck_slow: int = 0  # 답이 너무 늦어 두 번째 확인을 하지 못한 칸 ('확인 필요'로 남고, 다시 실행하면 다시 읽는다)
     recheck_daily_limit: bool = False  # 첫 읽기는 끝났고 두 번째 확인만 하루 한도로 멈춤
 
 
@@ -112,6 +113,7 @@ def extract(project_dir: Path | str, pages: str | None = None, *, mode: str = "d
         rc = run_recheck(project, page_list, client, base=r.out_dir, check_model=check_id,
                          progress=progress or _base._noop, cancel=cancel)
         res.recheck_cells, res.recheck_agreed, res.recheck_disagreed = rc.checked_cells, rc.agreed, rc.disagreed
+        res.recheck_slow = rc.slow_cells
         res.spent_usd = round(res.spent_usd + rc.spent_usd, 4)
         res.equiv_usd = round(res.equiv_usd + rc.equiv_usd, 4)
         if rc.state != "done":
@@ -217,6 +219,7 @@ class ProjectExtractResult:
     files: list[dict] = field(default_factory=list)  # 파일마다 ExtractResult 요약
     reason: str = ""
     retry_after: str | None = None
+    recheck_slow: int = 0  # 모든 파일에서 답이 늦어 두 번째 확인을 하지 못한 칸
 
 
 def scoped_file_dirs(info, group: str | None = None, files: list | None = None) -> list[Path]:
@@ -250,7 +253,9 @@ def extract_project(project_dir: Path | str, group: str | None = None, *, mode: 
         r = extract(fd, mode=mode, engine=engine, client=client, recheck=held is None, progress=progress, cancel=cancel)
         out.files.append({"file": workspace.file_key(fd), "state": r.state, "done": len(r.done_pages),
                           "remaining": len(r.remaining_pages), "failed": len(r.failed),
-                          "recheck": (r.recheck_agreed, r.recheck_disagreed)})
+                          "recheck": (r.recheck_agreed, r.recheck_disagreed), "recheck_slow": r.recheck_slow})
+        if r.recheck_slow:
+            out.recheck_slow += r.recheck_slow
         if r.recheck_daily_limit:
             held = (workspace.file_key(fd), r)
             continue

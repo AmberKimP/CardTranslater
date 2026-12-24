@@ -276,6 +276,7 @@ class StepActions:
             return
         lines = [f"{f['file']}: {state_label(f['state'])} — 읽음 {f['done']}장, 남음 {f['remaining']}장, 실패 {f['failed']}장"
                  + (f", 두 번 확인 같음 {f['recheck'][0]}·다름 {f['recheck'][1]}" if f.get("recheck") else "")
+                 + (f"·늦어서 못 함 {f['recheck_slow']}" if f.get("recheck_slow") else "")
                  for f in r.files]
         if cost:
             lines.append(cost)
@@ -284,7 +285,8 @@ class StepActions:
                           for c in service.extracted_cells(f["dir"]) if _needs_attention(c))
             failed = sum(f.get("failed", 0) for f in r.files)
             left = sum(f.get("remaining", 0) for f in r.files)
-            if not failed and not left:  # 문제 없이 다 읽음: 창 대신 알림 한 줄 (조건이 맞으면 ② 원문 확인도 바로 연다)
+            slow = sum(f.get("recheck_slow") or 0 for f in r.files)
+            if not failed and not left and not slow:  # 문제 없이 다 읽음: 창 대신 알림 한 줄 (조건이 맞으면 ② 원문 확인도 바로 연다)
                 summary = (f"글자 추출 끝: 파일 {len(r.files)}개를 다 읽었습니다 · "
                            + (f"확인할 칸 {n_check}개" if n_check else "확인할 칸 없음") + (f" · {cost}" if cost else ""))
                 if not self._same_project(pdir):
@@ -299,7 +301,9 @@ class StepActions:
             box.setText("\n".join(lines)
                         + (f"\n\n확인할 칸 {n_check}개 — ‘② 원문 확인’에서 이미지와 비교해 고치세요."
                            if n_check else "\n\n확인할 칸이 없습니다.")
-                        + ("\n\n실패한 카드나 남은 카드가 있습니다. ‘① 글자 추출’을 다시 누르면 이어서 읽습니다." if failed or left else ""))
+                        + ("\n\n실패한 카드나 남은 카드가 있습니다. ‘① 글자 추출’을 다시 누르면 이어서 읽습니다." if failed or left else "")
+                        + (f"\n\nAI 서버가 늦어 두 번째 확인을 하지 못한 칸이 {slow}개 있습니다. 첫 읽기 그대로이니 이미지와 "
+                           "비교해 주세요. 나중에 ‘① 글자 추출’을 다시 누르면 그 칸만 다시 읽습니다." if slow else ""))
             openb = box.addButton("② 원문 확인 열기", QMessageBox.ButtonRole.AcceptRole)
             box.addButton("닫기", QMessageBox.ButtonRole.RejectRole)
             box.exec()

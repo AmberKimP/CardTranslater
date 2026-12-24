@@ -355,3 +355,17 @@ def test_locked_spend_file_is_not_overwritten(tmp_path, monkeypatch):
         translate._add_spend(tmp_path, m, batch[:1], 0.1)
         assert translate.estimate_usd(tmp_path, m, ["勇者"]) > 0
     assert path.read_bytes() == before
+
+
+def test_extraction_end_tells_cells_that_were_not_rechecked(qapp, tmp_path, monkeypatch):
+    """늦어서 두 번째 확인을 못 했는데 아무 말 없이 ② 원문 확인이 열렸다 (2026-12-24)."""
+    from PySide6.QtWidgets import QMessageBox
+
+    win, page, info = _page(tmp_path)
+    act, shown, opened = page.steps, [], []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: shown.append(self.text()))
+    monkeypatch.setattr(act, "_auto_open", lambda *a: opened.append(a) or True)
+    f = {"file": "f", "state": "done", "done": 3, "remaining": 0, "failed": 0, "recheck": (0, 0), "recheck_slow": 1}
+    act._extract_done(NS(state="done", files=[f]), (None, "double-check", "gemini"), Path(info.dir))
+    assert not opened and "하지 못한 칸이 1개" in shown[0] and "실패한 카드나" not in shown[0]
+    win.close()

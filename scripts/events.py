@@ -272,12 +272,14 @@ def cmd_stops(runs, args, live):
         if e["ev"] not in ("job.end", "file.end") or e["outcome"] == "cancelled" and not args.cancelled:
             continue
         failed = e.get("failed") or e.get("n_failed")
-        if e["outcome"] == "ok" and not failed:
+        slow = e.get("slow_cells") or e.get("recheck_slow")  # 늦어서 두 번째 확인을 하지 못한 칸
+        if e["outcome"] == "ok" and not failed and not slow:
             continue
         out.append({"ts": e["ts"], "run": r.id, "what": _label(e), "outcome": e["outcome"],
                     **_keep(e, "job", "op", "project", "file", "state", "reason", "retry_after", "exit_code", "err",
                             "n_issues", "issue_kinds", "n_blocking"),
-                    **({"failed": failed} if failed else {}), **_keep(e, "failed_pages", "failed_why")})
+                    **({"failed": failed} if failed else {}), **({"slow_cells": slow} if slow else {}),
+                    **_keep(e, "failed_pages", "failed_why")})
     return sorted(out, key=lambda x: x["ts"], reverse=True)
 
 
