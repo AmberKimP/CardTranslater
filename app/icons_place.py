@@ -1011,16 +1011,21 @@ def add_icon_in_region(info, work: Path, file_dir: Path, page: int, region: str,
 def sure_text_rows(img, lines: list[str]) -> dict[int, list]:
     """지우기와 같은 방법으로 찾은 글 줄 {원문 줄 순번: [x0, y0, x1, y1]}. 폭이 글자 수 × 글자 크기와 확실히 맞을 때만, 아니면 {}
     (문양·테두리가 글 줄과 붙는 큰 영역은 _bands_text_first로 줄을 찾지 못한다). 아이콘이 든 줄·숫자만 있는 줄은 넣지 않는다."""
-    from app.erase_text import _clear_lines, is_icon_line, text_layout, text_mask
+    from app.erase_text import _CJK, _clear_lines, is_icon_line, text_layout, text_mask
 
     plain = [i for i, t in enumerate(lines) if not is_icon_line(t) and not _ic.TOKEN_RE.search(t)]
     if len(plain) < 2:
         return {}
     H, W = img.shape[:2]
     tm = text_mask(img, (0, 0, W, H))
-    found = text_layout(img, tm, (0, 0, W, H)).get("lines") or []
-    kept = _clear_lines(found, [lines[i] for i in plain]) or []
-    return {i: ln["bbox"] for i, ln in zip(plain, kept)}
+    lay, body = text_layout(img, tm, (0, 0, W, H)), [lines[i] for i in plain]
+    found, small = lay.get("lines") or [], lay.get("small") or []
+    kept = _clear_lines(found, body)
+    if kept is None and small:  # 큰 그림에 견줘 얇아서 따로 준 줄(괄호 각주)까지 있어야 맞는 칸
+        # 얇은 줄에는 카드 번호도 있다: 짧은 영문 줄(‘FREE’)은 그것과 맞을 수 있어 넣지 않는다 (match_source_lines와 같다)
+        plain = [i for i in plain if _CJK.search(lines[i])]
+        kept = _clear_lines(sorted(found + small, key=lambda ln: ln["bbox"][1]), [lines[i] for i in plain])
+    return {i: ln["bbox"] for i, ln in zip(plain, kept or [])}
 
 
 def _sure_gap(img, lines: list[str], y0: float, y1: float, token_boxes: dict) -> int | None:

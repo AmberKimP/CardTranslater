@@ -482,14 +482,17 @@ class _BoxedIcons:
 
 def _alone_in_row(img, boxes: list[tuple]) -> bool:
     """상자들과 같은 높이에 상자 밖 인쇄가 없는가 (그 줄이 모두 상자 안이다). 상자보다 훨씬 크거나 영역을 가로지르는 것(테두리)은
-    보지 않는다. 상자보다 조금 큰 글자(‘3 [[?]]’의 3)는 인쇄로 본다."""
+    보지 않는다. 영역 가장자리에 걸린 실낱(카드 테두리가 2px쯤 남은 조각)도 보지 않는다: 그것 때문에 상자를 가리지 않고 읽었다.
+    상자보다 조금 큰 글자(‘3 [[?]]’의 3)는 인쇄로 본다."""
     from app import icons
 
     y0, y1 = min(b[1] for b in boxes), max(b[3] for b in boxes)
     em = min(y1 - y0, min(img.shape[:2]) / 15)  # 글자 크기쯤: 큰 상자 높이로 재면 종이 질감까지 잉크로 잡힌다
     comps, _rules = icons._text_components(icons._ink(img, em))
     H, W = img.shape[:2]
+    thin = max(3, 0.06 * em)  # 잉크로 잰 폭 (_ink가 1px쯤 넓힌다). 위·아래 끝에 닿은 것은 _text_components가 이미 뺀다
     return not any(a >= 30 and max(cw, ch) >= 0.25 * em and ch <= 2 * (y1 - y0) and ch < 0.6 * H and cw < 0.6 * W
+                   and not (cw <= thin and (cx <= 1 or cx + cw >= W - 1))
                    and min(cy + ch, y1) - max(cy, y0) >= 0.3 * min(ch, y1 - y0)
                    and not any(b[0] <= cx + cw / 2 <= b[2] for b in boxes) for cx, cy, cw, ch, a in comps)
 

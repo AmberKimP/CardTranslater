@@ -6,7 +6,7 @@ import types
 import numpy as np
 import pytest
 
-from app import icons, project, service
+from app import icons, icons_place, project, service
 from app.erase_text import _clear_lines, _extra_lines, match_source_lines
 from app.icons_place import own_line_gap
 from tests.test_icon_review import _changed_project
@@ -86,6 +86,20 @@ def _picture():
 
 def test_added_icon_above_the_text_goes_before_the_first_line():
     assert own_line_gap(_picture(), "\n".join(SRC), (115, 175, 475, 365), {}) == 0
+
+
+def test_icon_above_the_text_of_a_card_with_a_thin_footnote(monkeypatch):
+    """큰 그림에 견줘 얇은 각주는 text_layout이 따로 준다(small): 그 줄을 빼고 세면 줄을 찾지 못해 아이콘이 첫 줄 아래로 갔다."""
+    art, body, note = [_ln(427, 470, 850, 620, 116)], [_ln(309, 1222, 811, 1284, 60), _ln(271, 1323, 843, 1383, 58)], \
+        _ln(236, 1455, 871, 1492, 36)
+    lay = {"lines": art + body, "small": [note, _ln(504, 1713, 605, 1741, 28)]}
+    monkeypatch.setattr("app.erase_text.text_mask", lambda *_a: None)
+    monkeypatch.setattr("app.erase_text.text_layout", lambda *_a: lay)
+    img, src = np.full((1800, 1150, 3), 255, np.uint8), ["あ" * 8, "あ" * 10, "あ" * 17]
+    assert icons_place.sure_text_rows(img, src) == {i: ln["bbox"] for i, ln in enumerate(body + [note])}
+    assert own_line_gap(img, "\n".join(src), (119, 253, 1040, 822), {}) == 0
+    # 얇은 줄의 카드 번호를 ‘FREE’의 자리로 보지 않는다
+    assert icons_place.sure_text_rows(img, src + ["FREE"]) == {i: ln["bbox"] for i, ln in enumerate(body + [note])}
 
 
 def _boxed_cell(tmp_path, name, source):
@@ -246,6 +260,19 @@ def test_printed_digit_taller_than_the_box_is_outside_text():
     img[200:240, 300:340] = 60
     assert _alone_in_row(img, [(298, 198, 342, 242)])
     img[195:245, 250:275] = 0
+    assert not _alone_in_row(img, [(298, 198, 342, 242)])
+
+
+@pytest.mark.parametrize("sliver", [(slice(205, 235), slice(0, 2)), (slice(205, 235), slice(598, 600))])
+def test_card_border_sliver_at_the_region_edge_is_not_text(sliver):
+    from app.service._cells_icons import _alone_in_row
+
+    img = np.full((400, 600, 3), 255, np.uint8)
+    img[200:240, 300:340] = 60
+    img[sliver] = 0
+    assert _alone_in_row(img, [(298, 198, 342, 242)])
+    img[sliver] = 255
+    img[205:235, 40:42] = 0  # 가장자리에서 떨어진 가는 획(‘1’)은 글자다
     assert not _alone_in_row(img, [(298, 198, 342, 242)])
 
 
