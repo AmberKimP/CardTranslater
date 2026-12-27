@@ -170,6 +170,49 @@ def fill_icon_names(reading: str, source: str, known=None, removed: bool | None 
     return "".join(out)
 
 
+def _drop_inside_symbols(a: list[str], out: list[str], same: set[int], pre: dict[int, str]) -> None:
+    """뺀 아이콘 자리 사이의 기호·숫자도 뺀다 (out을 고침): 아이콘 여럿을 상자 하나로 합쳤으면 ‘[[?]] ➡ [[?]]’의 ➡도
+    그림 안에 있다. 원문에도 있는 글자(same)와 글자가 섞인 곳은 그대로. 자리를 모두 뺀 줄이 비면 줄째 없앤다."""
+    from app.service import symbols_only
+
+    def clear(idx) -> None:
+        for i in idx:
+            if len(a[i]) == 1 and not a[i].isspace() and i not in same:
+                out[i] = ""
+
+    # 합친 아이콘의 이름이 묶음의 마지막 [[?]]에 붙었으면 첫 자리로 옮긴다 (줄 끝에 있고 사이에 글자가 없을 때).
+    # 그대로 두면 ‘[[?]] [[?]]\n1 [[?]] ➤ [[?]]’에서 1이 아이콘 앞 숫자처럼 남는다
+    icons = [i for i, u in enumerate(a) if ICON_TOKEN_RE.fullmatch(u)]
+    for k, i in enumerate(icons):
+        tail = a[i + 1:a.index("\n", i) if "\n" in a[i:] else len(a)]
+        if not out[i] or "".join(tail).strip():
+            continue
+        first = k
+        while first > 0 and not out[icons[first - 1]] and symbols_only("".join(a[icons[first - 1] + 1:icons[first]])) \
+                and not any(j in same and not a[j].isspace() for j in range(icons[first - 1] + 1, icons[first])):
+            first -= 1
+        if first < k:
+            out[icons[first]], out[i] = out[i], ""
+
+    start = 0
+    for end in [i for i, u in enumerate(a) if u == "\n"] + [len(a)]:
+        line = range(start, end)
+        icons_at = [i for i in line if ICON_TOKEN_RE.fullmatch(a[i])]
+        gone = [i for i in icons_at if not out[i]]
+        for p, q in zip(icons_at, icons_at[1:]):
+            between = "".join(a[p + 1:q])
+            if (not out[p] or not out[q]) and "<" not in between and symbols_only(between):
+                clear(range(p + 1, q))
+        if len(gone) >= 2 and gone == icons_at:
+            rest = "".join(a[i] for i in line if i not in icons_at)
+            if "<" not in rest and symbols_only(rest):
+                clear(line)
+                if end < len(a) and not "".join(pre.get(i, "") + out[i] for i in line).strip():
+                    for i in range(start, end + 1):
+                        out[i] = ""
+        start = end + 1
+
+
 def _fill_dropping_removed(a: list[str], b: list[str], known=None) -> str:
     """fill_icon_names에서 읽은 결과(a)의 아이콘이 원문(b)보다 많을 때: 아이콘을 한 기호로 보고 두 글을 맞춘다.
     짝이 맞는 아이콘은 원문 이름으로, 짝이 없는 [[?]]는 빼고, 아이콘만 다른 곳은 원문 글자로 (‘아이콘 아님’에 적은 글자)."""
@@ -177,9 +220,12 @@ def _fill_dropping_removed(a: list[str], b: list[str], known=None) -> str:
         return "<icon>" if ICON_TOKEN_RE.fullmatch(u) else u
 
     out = list(a)
+    same: set[int] = set()  # 원문에도 있는 글자
     pre: dict[int, str] = {}  # 그 자리 앞에 넣을 원문 글자 (insert). i1 == len(a)면 맨 뒤
     for op, i1, i2, j1, j2 in SequenceMatcher(None, [norm(u) for u in a], [norm(u) for u in b],
                                                autojunk=False).get_opcodes():
+        if op == "equal":
+            same.update(range(i1, i2))
         if op == "insert":
             # 원문에만 있는 것 (‘아이콘 아님’에 적은 글자 등): 원문을 따라 그 자리에 넣는다
             pre[i1] = pre.get(i1, "") + "".join(b[j1:j2])
@@ -196,6 +242,7 @@ def _fill_dropping_removed(a: list[str], b: list[str], known=None) -> str:
                     out[i] = names[k]
             elif a[i] == UNKNOWN_ICON:
                 out[i] = ""  # 원문에 없는 아이콘 자리: ‘아이콘 아님’으로 뺀 자리 (옆 빈칸은 읽은 그대로)
+    _drop_inside_symbols(a, out, same, pre)
     return "".join(pre.get(i, "") + u for i, u in enumerate(out)) + pre.get(len(a), "")
 
 

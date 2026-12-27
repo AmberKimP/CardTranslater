@@ -302,22 +302,65 @@ def clean_area(
     return CleanResult(out_u8, M2, flat_mask, inpaint_mask, strong, thr, noise)
 
 
-def dark_ink(img: np.ndarray, dark_delta: float = 70.0, bg_px: int = 61) -> np.ndarray:
-    """주변 종이보다 dark_delta 이상 어두운 픽셀 (회색 띠 214 vs 흰 종이 250 ≈ 36은 잉크가 아님; 글자 ≈ 160)."""
-    return ink_depth(img, bg_px) > dark_delta
+def dark_ink(img: np.ndarray, dark_delta: float = 70.0, bg_px: int = 61,
+             box: tuple[int, int, int, int] | None = None) -> np.ndarray:
+    """주변 종이보다 dark_delta 이상 어두운 픽셀 (회색 띠 214 vs 흰 종이 250 ≈ 36은 잉크가 아님; 글자 ≈ 160).
+    box를 주면 그 상자 안만 (ink_depth)."""
+    return ink_depth(img, bg_px, box) > dark_delta
 
 
-def ink_depth(img: np.ndarray, bg_px: int = 61) -> np.ndarray:
+def ink_depth(img: np.ndarray, bg_px: int = 61, box: tuple[int, int, int, int] | None = None) -> np.ndarray:
     """픽셀마다 주변 종이보다 어두운 정도 (기준을 여럿 쓸 때 오래 걸리는 이 계산을 한 번만 한다).
 
     배경은 bg_px 크기의 최대값 필터(가장 밝은 이웃)를 흐린 것이다. 중앙값 흐림은 굵은 획(+2 숫자)
     안쪽에서 배경까지 어두워져 획 가장자리만 잉크로 잡힌다.
+    box(그림 안의 상자): 그 안만 재어 상자 크기로 돌려준다 (전체를 재고 자른 것과 같은 값, 반올림 오차만 다름).
+    큰 아이콘은 흐림 창이 그림보다 커서 전체를 흐리면 몇 초씩 화면이 멈췄다.
     """
+    sigma = bg_px / 6
+    if box is not None:  # 상자 안의 값에 닿는 둘레까지만 본다
+        m = _blur_radius(sigma) + bg_px // 2 + 8
+        cx, cy = max(0, box[0] - m), max(0, box[1] - m)
+        img = img[cy:box[3] + m, cx:box[2] + m]
+        box = (box[0] - cx, box[1] - cy, box[2] - cx, box[3] - cy)
     # 종이 결 잡음(밝은 점)에 최대값 필터가 끌려가지 않도록 먼저 살짝 흐린다
     lum = cv2.GaussianBlur(luminance(img.astype(np.float32)), (0, 0), 1.2)
-    k = cv2.getStructuringElement(cv2.MORPH_RECT, (bg_px, bg_px))
-    bg = cv2.GaussianBlur(cv2.dilate(lum, k), (0, 0), bg_px / 6)
-    return bg - lum
+    if box is None:
+        k = cv2.getStructuringElement(cv2.MORPH_RECT, (bg_px, bg_px))
+        return cv2.GaussianBlur(cv2.dilate(lum, k), (0, 0), sigma) - lum
+    h, w = lum.shape
+    x0, y0, x1, y1 = box
+    bright = _window_max(_window_max(lum, bg_px // 2).T, bg_px // 2).T
+    bg =_blur_weights(h, y0, y1, sigma) @ bright @ _blur_weights(w, x0, x1, sigma).T
+    return bg - lum[y0:y1, x0:x1]
+
+
+def _window_max(a: np.ndarray, r: int) -> np.ndarray:
+    """세로로 위아래 r칸 안의 최대값 (cv2.dilate의 세로 창과 같은 값). 창을 두 배씩 키워 큰 창에서 dilate보다 빠르다."""
+    r = min(r, len(a))
+    out, size = np.pad(a, ((r, r), (0, 0)), constant_values=-np.inf), 1
+    while size < 2 * r + 1:
+        step = min(size, 2 * r + 1 - size)
+        out = np.maximum(out[:-step], out[step:])
+        size += step
+    return out
+
+
+def _blur_radius(sigma: float) -> int:
+    """cv2.GaussianBlur(float32 그림, (0, 0), sigma)가 쓰는 창의 반지름."""
+    return (round(sigma * 8 + 1) | 1) // 2
+
+
+def _blur_weights(n: int, a: int, b: int, sigma: float) -> np.ndarray:
+    """길이 n인 축을 cv2.GaussianBlur처럼 흐릴 때 a~b번째 값에 들어가는 무게, (b-a)×n.
+    그림 밖은 cv2 기본처럼 가장자리에서 되비춘다 (REFLECT_101)."""
+    r = _blur_radius(sigma)
+    kernel = cv2.getGaussianKernel(2 * r + 1, sigma, cv2.CV_32F).ravel()
+    at = np.arange(a, b)[:, None] + np.arange(-r, r + 1)[None, :]
+    period = max(1, 2 * (n - 1))
+    at = np.abs((at + n - 1) % period - (n - 1))
+    rows = np.arange(b - a)[:, None] * n
+    return np.bincount((at + rows).ravel(), np.tile(kernel, b - a), (b - a) * n).reshape(b - a, n).astype(np.float32)
 
 
 def text_ink_box(img: np.ndarray, box: tuple[int, int, int, int], max_h_px: float,

@@ -1440,13 +1440,78 @@ def number_allows(entry_num: str | None, occ_num: str) -> bool:
     return entry_num is not None and entry_num == occ_num
 
 
+_LETTER = re.compile(r"[^\W\d_]")
+_FORMAT_TAG = re.compile(r"</?(?:b|i|c\d+)>")
+_GONE_LINE = "\x00"  # 합친 자리만 있던 줄: 자리를 뺀 뒤 줄째 없앤다
+
+
+def symbols_only(text: str) -> bool:
+    """글자가 없는 글 (화살표·숫자·부호·빈칸)."""
+    return not _LETTER.search(_FORMAT_TAG.sub("", text))
+
+
+def merged_spans(text: str, merged: list[dict] | None) -> tuple[list[tuple[int, int]], list[int]]:
+    """상자 하나로 합친 자리들 사이의 기호·숫자: 그림 안에 있으므로 원문에서 뺀다 (‘[[?]] ➤ [[?]]’를 합치면 ➤가 남았다).
+    merged = [{"host": (이름 있는 토큰인가, 번호), "index": 합쳐진 [[?]] 순번, "inside": "all"|"mid"}].
+    ‘all’: 상자가 그 줄 전체를 감싸 줄 앞뒤 것(‘1 [[?]] ➤ [[?]]’의 1)도 뺀다. 글자가 섞인 곳은 그대로 둔다.
+    돌려줌 (뺄 구간들, 통째로 비는 줄의 시작 위치들)."""
+    toks = list(TOKEN_RE.finditer(text))
+    ph = [ti for ti, t in enumerate(toks) if t.group(1) == "?"]
+    owner: dict[int, tuple] = {}  # 토큰 번호 -> 어느 아이콘에 들었나
+    inside: dict[int, str] = {}
+    for m in merged or []:
+        if not m.get("inside") or not 0 <= m["index"] < len(ph):
+            continue
+        named, k = m["host"]
+        ti = k if named else ph[k] if 0 <= k < len(ph) else -1
+        owner[ph[m["index"]]] = ("named" if named else "ph", k)
+        inside[ph[m["index"]]] = m["inside"]
+        if 0 <= ti < len(toks):
+            owner[ti] = ("named" if named else "ph", k)
+    spans, gone, pos = [], [], 0
+
+    def cut(a: int, b: int) -> None:  # 서식 태그는 남긴다 (짝이 깨지지 않게)
+        for part in re.finditer(r"</?(?:b|i|c\d+)>|[^<]+|<", text[a:b]):
+            if not _FORMAT_TAG.fullmatch(part.group()):
+                spans.append((a + part.start(), a + part.end()))
+
+    for ln in text.split("\n"):
+        here = [ti for ti, t in enumerate(toks) if pos <= t.start() < pos + len(ln)]
+        for p, q in zip(here, here[1:]):
+            a, b = toks[p].end(), toks[q].start()
+            if p in owner and owner.get(q) == owner[p] and text[a:b].strip() and symbols_only(text[a:b]):
+                cut(a, b)
+        if here and all(ti in inside for ti in here) and len({owner[ti] for ti in here}) == 1:
+            rest = TOKEN_RE.sub("", ln)
+            if symbols_only(rest):
+                head, tail = (pos, toks[here[0]].start()), (toks[here[-1]].end(), pos + len(ln))
+                edges = [e for e in (head, tail) if _FORMAT_TAG.sub("", text[e[0]:e[1]]).strip()]
+                if not edges or all(inside[ti] == "all" for ti in here):
+                    for e in edges:
+                        cut(*e)
+                    gone.append(pos)
+        pos += len(ln) + 1
+    return spans, gone
+
+
+def _drop_merged(text: str, merged: list[dict] | None) -> str:
+    """merged_spans의 구간을 빼고, 통째로 비는 줄에는 표시를 남긴다 ([[…]] 수는 그대로)."""
+    spans, gone = merged_spans(text, merged)
+    edits = [(a, b, "" if text[b:b + 2] == "</" else " ") for a, b in spans] + [(g, g, _GONE_LINE) for g in gone]
+    for a, b, new in sorted(edits, reverse=True):
+        text = text[:a] + new + text[b:]
+    return drop_empty_tags(text) if edits else text
+
+
 def apply_icons(text: str, mapping: dict[int, str], strip: dict[int, dict] | None = None,
-                numbers: list | None = None) -> tuple[str, list[dict], int]:
+                numbers: list | None = None, merged: list[dict] | None = None) -> tuple[str, list[dict], int]:
     """i번째 [[?]]를 mapping대로 바꾸고, strip[i] = {"text", "side"}인 자리는 옆 숫자를 원문에서 뺀다.
     숫자는 지금 원문에서 다시 찾는다(사람이 그사이 지웠거나 다른 숫자면 빼지 않음).
     돌려줌 (새 원문, 칸의 icon_numbers, 이번에 뺀 숫자 수).
     icon_numbers = [{"index": 칸에서 몇 번째 [[…]] (0부터), "name", "text", "side", "sep"}] (‘다시 정하기’가 되살림).
-    numbers = 칸에 이미 있던 icon_numbers (아이콘 아님으로 빠진 [[?]]만큼 번호를 당긴다)."""
+    numbers = 칸에 이미 있던 icon_numbers (아이콘 아님으로 빠진 [[?]]만큼 번호를 당긴다).
+    merged = 상자 하나로 합친 자리들 (merged_spans)."""
+    text = _drop_merged(text, merged)
     toks = list(TOKEN_RE.finditer(text))
     ph = [ti for ti, t in enumerate(toks) if t.group(1) == "?"]
     spans, found = [], {}
@@ -1472,28 +1537,31 @@ def apply_icons(text: str, mapping: dict[int, str], strip: dict[int, dict] | Non
         k += 1
     out = strip_spans(text, spans) if spans else text
     out = replace_placeholders(out, mapping)
-    nums = [{**e, "index": new_idx[e["index"]]} for e in (numbers or [])
+    if _GONE_LINE in out:
+        out = "\n".join(ln.replace(_GONE_LINE, "") for ln in out.split("\n")
+                        if _GONE_LINE not in ln or ln.replace(_GONE_LINE, "").strip())
+    nums = [{**e,"index": new_idx[e["index"]]} for e in (numbers or [])
             if isinstance(e, dict) and isinstance(e.get("index"), int) and e["index"] in new_idx]
     nums += [{"index": new_idx[ti], **v} for ti, v in sorted(found.items())]
     return out, nums, len(found)
 
 
 def apply_region(file_dir: Path, page: int, region: str, mapping: dict[int, str],
-                 strip: dict[int, dict] | None = None, note: str = "") -> str | None:
+                 strip: dict[int, dict] | None = None, note: str = "", merged: list[dict] | None = None) -> str | None:
     """추출 결과 칸에 apply_icons를 적용해 저장한다. 돌려줌: 바뀐 원문(pages/ 파일 기준, 없으면 None)."""
     with workspace.EXTRACT_LOCK:
-        return _apply_region_locked(file_dir, page, region, mapping, strip, note)
+        return _apply_region_locked(file_dir, page, region, mapping, strip, note, merged)
 
 
 def _apply_region_locked(file_dir: Path, page: int, region: str, mapping: dict[int, str],
-                         strip: dict[int, dict] | None, note: str) -> str | None:
+                         strip: dict[int, dict] | None, note: str, merged: list[dict] | None = None) -> str | None:
     got = None
     for f in extract_files(file_dir, page):
         rec = formats.read_page(f)
         r = rec["regions"].get(region)
         if not r or not isinstance(r.get("source"), str):
             continue
-        src, nums, n_strip = apply_icons(r["source"], mapping, strip, r.get("icon_numbers"))
+        src, nums, n_strip = apply_icons(r["source"], mapping, strip, r.get("icon_numbers"), merged)
         r["source"] = src
         if nums:
             r["icon_numbers"] = nums

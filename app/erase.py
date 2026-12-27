@@ -1146,6 +1146,8 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
         tm.notes.append("한 줄 제목에서 놓친 글자를 더 찾아 지움")
     plain = erase_missed.without_rims(tr.look, tm.core, (sources or {}).get(name))
     lay = erase_text.text_layout(tr.look, tm if plain is tm.core else replace(tm, core=plain), lb)
+    if not tm.busy and erase_text.keep_band_ornaments(tr.look, tm, lay.get("lines") or []):
+        lay = erase_text.text_layout(tr.look, tm if plain is tm.core else replace(tm, core=plain & tm.core), lb)
     zone = cs.zone_m[oy0 - cy0:oy1 - cy0, ox0 - cx0:ox1 - cx0] if cs.zone_m is not None else None
     lay["lines"] = _mark_protected_lines(lay.get("lines") or [], zone)
     if lb != lb_region:  # 좁힌 상자: 상자 위·아래 끝에 붙은 줄(띠 안의 그림 조각)을 먼저 원문에 없는 줄로 본다
@@ -1255,6 +1257,15 @@ def _text_region_match(tr: _TextRegion, regs_by_name: dict, sources: dict | None
             ok_px = ok_px & tr.inside
         # 획으로 찾았으면 줄 안의 빈 곳을 색으로 다시 뒤지지 않는다 (img=None): 그림 조각·아이콘 선이 글자색과 비슷하다
         kl = (keep_lines or {}).get(name)
+        if not _has_card_no(src):
+            # 원문에 없는 카드 번호 줄이 숫자만 있는 원문 줄(그림 속 ‘2’) 몫을 채우면 진짜 줄이 한 칸씩 밀려 남는다.
+            # 카드 번호를 뺀 줄 수가 글자 있는 원문 줄 수와 맞을 때만 뺀다
+            body = [ln for ln in tr.lay.get("lines") or [] if not ln.get("protected")]
+            texts = [t for t in src.split("\n") if t.strip() and not erase_text.is_icon_line(t)]
+            digits = [t for t in src.split("\n") if re.fullmatch(r"\s*\d+\s*", t)]
+            words = [t for t in texts if t not in digits]
+            if digits and len(body) == len(words):
+                tr.lay["lines"] = body
         tr.lay = erase_text.match_source_lines(
             tm, tr.lay, src, icon_rows=rows or None, img=None if tr.picture_strokes else tr.look, allowed_px=ok_px,
             keep_idx=kl["lines"] if kl is not None else None,
@@ -1267,6 +1278,7 @@ def _text_region_match(tr: _TextRegion, regs_by_name: dict, sources: dict | None
             core_m[core[1]:core[3], core[0]:core[2]] = True
             allow &= core_m
         _fill_label_lines(tr.sub, tm, tr.lay, allow)
+    _bold_from_source(src, tr.lay.get("lines") or [])
     tr.src, tr.found = src, found
 
 
@@ -1382,7 +1394,48 @@ def _line_misplaced(src, lines: list[dict]) -> bool:
     원문에 카드 번호까지 읽어 둔 칸은 그 줄과 맞으므로 괜찮다."""
     if not isinstance(src, str) or not src.strip() or not any(ln.get("protected") and not ln.get("keep") for ln in lines):
         return False
-    return not any(CARD_NO.match(re.sub(r"<[^>]*>|\s", "", t)) for t in src.split("\n"))
+    return not _has_card_no(src)
+
+
+def _missing_lines(src, lines: list[dict], kept: int = 0) -> int:
+    """읽은 원문의 글 줄 가운데 찾아 지운 줄보다 많은 수. 영역이 본문보다 작게 그려져 아래 줄이 영역 밖에 있으면 그 줄은
+    지워지지 않고 한글이 그 위에 겹친다. kept: 일부러 남긴 줄(그림 속 영문) 수."""
+    from app import erase_text
+
+    if not isinstance(src, str):
+        return 0
+    texts = [t for t in src.split("\n") if erase_text._WORD.search(erase_text._TOKEN.sub("", t))
+             and not re.fullmatch(r"[\d\s]*", re.sub(r"<[^>]*>", "", t)) and not erase_text.is_icon_line(t)]
+    # 원본 그대로 둔 문단(keep_para)과, 원문에 카드 번호까지 읽은 칸의 카드 번호 줄(protected)은 찾은 줄이다
+    found = [ln for ln in lines if (not ln.get("keep") or ln.get("keep_para"))
+             and (not ln.get("protected") or _has_card_no(src))]
+    return max(0, len(texts) - len(found) - kept)
+
+
+def _has_card_no(src: str) -> bool:
+    """읽은 원문에 카드 번호만 있는 줄이 있나."""
+    return any(CARD_NO.match(re.sub(r"<[^>]*>|\s", "", t)) for t in src.split("\n"))
+
+
+def _bold_from_source(src, lines: list[dict]) -> None:
+    """원문에서 일부만 굵으면(<b>) 나머지 글은 보통 굵기다. 획 두께로만 정하면 해상도가 낮은 카드에서 본문까지 모두 굵게
+    잡혀, 정작 굵은 낱말이 본문과 같아 보였다. 줄 전체가 <b>인 줄은 굵게."""
+    if not isinstance(src, str) or "<b>" not in src or "</b>" not in src:
+        return
+    from app.erase_text import is_icon_line
+    from app.typeset_layout import close_tags_per_line
+
+    texts = [t for t in close_tags_per_line(src).split("\n") if t.strip() and not is_icon_line(t)]  # 아이콘만 있는 줄은 남긴 줄(keep)이거나 줄이 없다
+    lines = [ln for ln in lines if not ln.get("keep") or ln.get("keep_para")]
+    whole = ["<b>" in t and not re.search(r"\w", re.sub(r"<b>.*?</b>|\[\[[^\]]*\]\]|<[^>]*>", "", t)) for t in texts]
+    if len(texts) != len(lines) or all(whole):
+        return
+    # 한 줄 안에 굵은 낱말과 보통 글이 섞여 있어야 표시 없는 글이 보통 굵기인 것을 안다. 줄 전체만 <b>이면 표시 없는
+    # 줄은 잰 굵기를 쓴다 (원문 읽기가 굵은 제목에는 <b>를 빼고 부제목에만 적기도 한다)
+    mixed = any("<b>" in t and not w for t, w in zip(texts, whole))
+    for ln, w in zip(lines, whole):
+        if (w or mixed) and not ln.get("stroke_color"):
+            ln["bold"], ln["bold_src"] = w, True
 
 
 def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int, text_mask_meta: dict) -> None:
@@ -1406,6 +1459,8 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
         filled, used, changed = stroke_fill(sub, m_fill, seed=seed), "inpaint", m_fill
     else:
         filled, used, changed = erase_text.fill_text(sub, tm, mode, lb)
+        if used in ("solid", "pattern"):
+            filled = erase_text.bridge_rules(sub, filled, changed, tm.glyph_px)
     if tr.frame_px is not None:  # 네모 테두리는 원본 그대로
         filled = np.where(tr.frame_px[..., None], sub, filled)
         changed = changed & ~tr.frame_px
@@ -1440,6 +1495,9 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
         "picture_bg": tr.picture_bg, "picture_strokes": tr.picture_strokes,
         "leftover": bool(left),  # 결과 보기가 문제 쪽으로 보인다
         "misplaced": _line_misplaced(tr.src, lines),
+        # 남길 문단을 찾지 못해 일부러 지우지 않은 칸(keep_failed)은 따로 알린다
+        "missing_lines": 0 if tr.lay.get("keep_failed") else
+        _missing_lines(tr.src, lines, len(tr.lay.get("kept_labels") or [])),
     }
     if tr.picture_tried:
         from app import erase_picture
@@ -1582,6 +1640,8 @@ def _erase_region_stats(ctx: _PageCtx, cs: _CleanStage, removed_inline: list[Box
                 flags.append("지운 자리에 글자 획이 남음")
             if tmm.get("few_text"):
                 flags.append("글자를 거의 못 찾음: 영역 위치 확인")
+            elif tmm.get("missing_lines"):
+                flags.append(f"원문 {tmm['missing_lines']}줄을 못 찾음: 영역이 글자를 모두 덮는지 확인")
         m_["erase"] = {
             "text_mask": text_mask_meta.get(m_["name"]),
             "redacted_spans": len(m_["text_layer"]["spans"]),

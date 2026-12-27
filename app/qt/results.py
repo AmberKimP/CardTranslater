@@ -138,6 +138,18 @@ def stack_compare(pm: QPixmap) -> QPixmap:
     return out
 
 
+def stack_fits(pair: QSize, room: QSize) -> bool:
+    """좌우로 붙은 비교 그림(pair)을 보일 자리(room)에 위아래로 놓는 편이 나은가. 세로로 긴 영역은 늘 좌우로,
+    나머지는 더 크게 보이는 쪽으로 (번역 검수의 ComparePanes와 같은 생각)."""
+    sep = service.COMPARE_SEP
+    w, h = max(1.0, (pair.width() - sep) / 2), max(1, pair.height())
+    if h > w:
+        return False
+    if room.width() < 50 or room.height() < 50:  # 아직 자리가 정해지지 않은 창
+        return True
+    return min(room.width() / w, room.height() / (2 * h + sep)) >= min(room.width() / pair.width(), room.height() / h)
+
+
 def bad_pages_text(bad: list[int], total: int, show: int = 4) -> str:
     """머리의 쪽 요약. 문제 있는 쪽의 번호를 먼저 적고 쪽 수에는 ‘전체’를 붙인다: ‘18쪽 · 문제 있는 쪽 1’은 ‘문제 있음’ 칩
     옆에서 18쪽에 문제가 있다는 말로 읽혔다."""
@@ -218,8 +230,9 @@ class ResultViewer(QDialog):
         self.image = QLabel()
         self.image.setProperty(ui_codes.IMAGE, True)
         self.image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        # 비교 그림을 좌우·위아래로 바꿔 보기. 기본: 카드 전체는 좌우, 영역은 위아래 (바꾸면 이 창에서 그 종류에 계속)
-        self._stacked = {"card": False, "region": True}
+        # 비교 그림을 좌우·위아래로 바꿔 보기. 기본: 카드 전체는 좌우, 영역은 그림 모양대로(None = 자동, stack_fits).
+        # 사람이 바꾸면 이 창에서 그 종류에 계속
+        self._stacked: dict[str, bool | None] = {"card": False, "region": None}
         self._raw_pm: QPixmap | None = None  # 지금 보이는 비교 그림 (바꾸기 전 좌우 그대로)
         self.layout_btn = QPushButton()
         self.layout_btn.setObjectName("compare_layout_btn")  # 클릭 기록 이름
@@ -646,7 +659,10 @@ class ResultViewer(QDialog):
 
     def _refit(self):
         try:
-            self._set_image(self._img_path)
+            if self._img_path is None and self._raw_pm is not None:  # 저장 전 미리 보기: 파일이 없으니 그 그림을 다시 맞춘다
+                self._show_compare(self._raw_pm)
+            else:
+                self._set_image(self._img_path)
         except RuntimeError:  # 창이 이미 닫혀 지워졌을 때
             pass
 
@@ -672,24 +688,34 @@ class ResultViewer(QDialog):
         """비교 그림을 지금 고른 배치(좌우·위아래)로 창에 맞춰 보여 준다 (원본보다 크게 키우지 않는다)."""
         self._raw_pm = pm
         self._sync_layout_btn()
-        if self._stacked[self._layout_kind()] and not pm.isNull():
+        if self._is_stacked() and not pm.isNull():
             pm = stack_compare(pm)
-        room = self.scroll.viewport().size() - QSize(10, 10)
+        room = self._room()
         if room.width() > 50 and room.height() > 50 and (pm.width() > room.width() or pm.height() > room.height()):
             pm = pm.scaled(room, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         self.image.setPixmap(pm)
 
+    def _room(self) -> QSize:
+        return self.scroll.viewport().size() - QSize(10, 10)
+
+    def _is_stacked(self) -> bool:
+        """지금 그림을 위아래로 놓나: 사람이 고른 배치, 없으면 그림 모양대로."""
+        chosen = self._stacked[self._layout_kind()]
+        if chosen is not None:
+            return chosen
+        return self._raw_pm is None or self._raw_pm.isNull() or stack_fits(self._raw_pm.size(), self._room())
+
     def _sync_layout_btn(self) -> None:
-        stacked = self._stacked[self._layout_kind()]
+        stacked = self._is_stacked()
         self.layout_btn.setText("좌우로 보기" if stacked else "위아래로 보기")
         self.layout_btn.setToolTip("원본과 결과를 " + ("좌우로" if stacked else "위아래로") + " 놓아 봅니다"
-                                   " (카드 전체·영역마다 따로 기억합니다. 기본: 카드 전체는 좌우, 영역은 위아래)")
+                                   ".\n처음에는 카드 전체를 좌우로, 영역은 모양에 맞춰 놓습니다 (세로로 긴 영역은 좌우). "
+                                   "한 번 누르면 이 창을 닫을 때까지 고른 대로 둡니다 (카드 전체·영역 따로).")
         self.layout_btn.setEnabled(self._raw_pm is not None and not self._raw_pm.isNull())
 
     def toggle_compare_layout(self) -> None:
         """9A 비교 그림 좌우 ↔ 위아래."""
-        kind = self._layout_kind()
-        self._stacked[kind] = not self._stacked[kind]
+        self._stacked[self._layout_kind()] = not self._is_stacked()
         if self._raw_pm is not None:
             self._show_compare(self._raw_pm)
         else:

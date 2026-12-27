@@ -99,6 +99,23 @@ def test_ink_matches_old_float_formula():
     assert np.array_equal(icons._ink_uncached(img, 45), (depth > 50.0) | ((sat > 0.35) & (depth > 20.0)))
 
 
+@pytest.mark.parametrize("bg_px", [31, 133, 1321])  # 상자 둘레만 보는 창, 그림보다 큰 창 (여러 번 되비춤)
+def test_ink_depth_in_box_equals_cropped_full_image(bg_px):
+    import cv2
+
+    from app.erase_fill import ink_depth, luminance
+
+    rng = np.random.default_rng(7)
+    img = cv2.resize((rng.random((24, 18, 3)) * 255).astype(np.uint8), (360, 480))
+    lum = cv2.GaussianBlur(luminance(img), (0, 0), 1.2)  # 그림 전체를 재던 예전 식
+    k = cv2.getStructuringElement(cv2.MORPH_RECT, (bg_px, bg_px))
+    want = cv2.GaussianBlur(cv2.dilate(lum, k), (0, 0), bg_px / 6) - lum
+    assert np.array_equal(ink_depth(img, bg_px), want)
+    for x0, y0, x1, y1 in [(150, 200, 210, 260), (0, 0, 40, 30), (320, 440, 360, 480), (0, 0, 360, 480)]:
+        got = ink_depth(img, bg_px, (x0, y0, x1, y1))
+        assert got.dtype == np.float32 and np.allclose(got, want[y0:y1, x0:x1], rtol=0, atol=2e-3)
+
+
 def _page_with_images():
     doc = pymupdf.open()
     page = doc.new_page(width=200, height=140)

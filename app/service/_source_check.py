@@ -283,6 +283,9 @@ def _icon_entries(info, res, dic: dict) -> dict[tuple, list[dict]]:
             "image": (rep.png if rep is not None and rep.png else None) or dimg,
             "state": state, "staged": bool(st),
             "pending": pending, "guess": guess,
+            # 상자 하나로 합친 자리: 확정할 때 그림 안의 기호·숫자도 원문에서 뺀다 (icons.merged_spans)
+            "merged": next((m for m in icons.merged_members(res, (o.file, o.page, o.region))
+                            if m["index"] == o.index), None) if absorbed else None,
             "blocking": state in ("lost", "unnamed"), "reason": o.reason if rep is None else "",
             "line": o.line, "order": order[o.id], "index": o.index, "ti": o.ti,
             # 같은 영역의 다른 아이콘과 상자 순서가 원문 순서와 반대 (위아래 아이콘을 엇갈려 잡음: 그림이 엇갈려 들어간다)
@@ -315,6 +318,13 @@ def _set_members(info, res) -> dict[tuple, list[dict]]:
             out.setdefault((_norm(icons.occ_dir(info, o.file)), o.page, o.region), []).append(
                 {"index": o.index, "host_group": group_of.get(gi["absorbed"], "")})
     return out
+
+
+def symbols_only(text: str) -> bool:
+    """글자가 없는 글 (화살표·숫자·부호·빈칸)인가."""
+    from app import icons
+
+    return icons.symbols_only(text)
 
 
 def strip_icon_numbers(text: str, row: dict, named_only: bool = False) -> str:
@@ -389,7 +399,9 @@ def preview_source(row: dict) -> str:
             mapping[m["index"]] = ""
     if not mapping:
         return src
-    return icons.apply_icons(src, mapping, strip or None, row.get("icon_numbers"))[0]
+    merged = [e["merged"] for e in row.get("icons") or []
+              if e.get("merged") and e["state"] == "absorbed" and mapping.get(e["index"]) == ""]
+    return icons.apply_icons(src, mapping, strip or None, row.get("icon_numbers"), merged)[0]
 
 
 def _same_but_icon_numbers(cell: dict, icons_: list[dict]) -> bool:
@@ -779,6 +791,7 @@ __all__ = [
     "region_status",
     "preview_source",
     "strip_icon_numbers",
+    "symbols_only",
     "source_check_rows",
     "icon_kinds",
     "stage_icon_names",

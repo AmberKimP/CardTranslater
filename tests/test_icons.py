@@ -705,3 +705,26 @@ def test_saved_icon_box_is_not_logged_as_not_found(tmp_path, caplog):
         assert service.set_icon_box(info.dir, o.id, o.box)["group"] == lost
     line = next(m for m in caplog.messages if m.startswith("자리 저장"))
     assert "저장됨" in line and "못 찾음" not in line
+
+
+def test_absorbed_icon_takes_the_arrow_between_along(tmp_path):
+    """상자 하나로 합친 자리 사이의 화살표는 그림 안에 있다: 편집 칸 미리 보기와 확정한 원문에서 모두 빠진다."""
+    info, fd = _project(tmp_path, "arrow", pages=1)
+    host, extra = _add_run_partner(info, fd)
+    p = fd / "extract" / "pages" / "page-001.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["regions"]["본문"]["source"] = "AB[[?]] ➡ [[?]]CD"
+    p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    sp = info.game_dir / "work" / "icons" / "scan.json"
+    scan = json.loads(sp.read_text(encoding="utf-8"))
+    next(o for o in scan["occurrences"] if o["id"] == host)["manual"] = True
+    sp.write_text(json.dumps(scan, ensure_ascii=False), encoding="utf-8")
+    service.absorb_icon_run(info.dir, host, [extra])
+    cards = service.source_check_rows(info.dir, [{"dir": fd, "key": "카드/cards"}])
+    row = next(r for c in cards if c["page"] == 1 for r in c["regions"] if r["region"] == "본문")
+    assert "➡" not in service.preview_source(row)
+    rows = [{"group": g["group"], "name": "" if g["not_icon"] else "lily_3", "meaning": "",
+             "not_icon": g["not_icon"], "text": "", "scale": 1.1} for g in service.icon_review(info.dir)["groups"]]
+    r = service.confirm_icons(info.dir, rows)
+    assert r.state == "confirmed", r.blocking
+    assert _source(fd, 1).replace(" ", "") == "AB[[lily_3]]CD"

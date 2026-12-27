@@ -65,11 +65,12 @@ def split(items: list, parts: int) -> list[list]:
 
 _TICKS = None  # 작업 프로세스 안: 시작할 때 받은 진행 알림 큐
 _CANCEL = None  # 작업 프로세스 안: 취소 Event
+_WORKING = None  # 작업 프로세스 안: 일을 시작했다는 공유 표시 (큐와 달리 바로 적혀, 곧바로 죽어도 남는다)
 
 
-def _init_worker(ticks, cancel_ev) -> None:
-    global _TICKS, _CANCEL
-    _TICKS, _CANCEL = ticks, cancel_ev
+def _init_worker(ticks, cancel_ev, working=None) -> None:
+    global _TICKS, _CANCEL, _WORKING
+    _TICKS, _CANCEL, _WORKING = ticks, cancel_ev, working
     try:
         ticks.cancel_join_thread()  # 끝날 때 알림을 다 보내지 못해도 프로세스가 끝날 수 있게 (진행 표시만 덜 됨)
     except Exception:  # noqa: BLE001
@@ -79,6 +80,8 @@ def _init_worker(ticks, cancel_ev) -> None:
 def tick_progress():
     """작업 프로세스 안에서 쓰는 progress 콜백: 단계(stage)마다 한 번씩 진행 알림 큐에 넣는다."""
     def progress(ev):
+        if _WORKING is not None:
+            _WORKING.value = 1
         if _TICKS is not None:
             try:
                 _TICKS.put_nowait(getattr(ev, "stage", ""))
@@ -138,6 +141,7 @@ def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: 
     low_ram: int | None = None  # 도는 동안 가장 적었던 빈 메모리 (작업 프로세스는 끝나면 사라져 나중에 잴 수 없다)
     ticks = ctx.Queue()
     cancel_ev = ctx.Event()
+    working = ctx.RawValue("b", 0)  # 알림은 큐의 스레드가 보내, 그 전에 프로세스가 죽으면 오지 않는다
 
     def drain():
         changed = False
@@ -154,7 +158,7 @@ def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: 
             on_tick(dict(counts))
 
     ex = ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init_worker,
-                             initargs=(ticks, cancel_ev))
+                             initargs=(ticks, cancel_ev, working))
     futs = {ex.submit(_call_part, fn, part, k, *part_args[k]): k for k, part in enumerate(parts)}
     pending = set(futs)
     try:
@@ -169,7 +173,7 @@ def run_parts(fn: Callable, parts: list[list], part_args: list[tuple], workers: 
             for f in finished:
                 results[futs[f]] = f.result()
     except BrokenProcessPool as e:
-        if not results and not counts:
+        if not results and not counts and not working.value:
             raise WorkersFailed(f"작업 프로세스를 띄우지 못했습니다: {e}") from e
         raise WorkerCrashed(f"작업 프로세스가 일하던 중에 끝났습니다 (메모리 부족이나 PDF 오류일 수 있습니다): {e}") from e
     finally:

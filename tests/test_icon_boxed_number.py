@@ -146,3 +146,61 @@ def test_number_in_box_on_dark_card():
     dark = (255 - _card()).astype(np.uint8)  # 어두운 바탕에 밝은 숫자·아이콘
     assert icons.number_in_box(dark, (90, 45, 305, 165), "before", 1)
     assert not icons.number_in_box(dark, (185, 45, 305, 165), "before", 1)
+
+
+# ---------------------------------------------------------------- 상자 하나로 합친 아이콘 사이의 기호·숫자
+def _m(index, inside="all", host=(False, 0)):
+    return {"host": host, "index": index, "inside": inside}
+
+
+def _apply(text, n, merged):
+    return icons.apply_icons(text, {0: "set", **{i: "" for i in range(1, n)}}, merged=merged)[0]
+
+
+def test_symbols_between_merged_icons_leave_the_source():
+    all4 = [_m(i) for i in (1, 2, 3, 4)]
+    assert _apply("[[?]] [[?]] [[?]]\n[[?]] ➡ [[?]]\n本文", 5, all4).split() == ["[[set]]", "本文"]
+    assert _apply("[[?]] [[?]] [[?]]\n1 [[?]] ➤ [[?]]\n1枚", 5, all4).split() == ["[[set]]", "1枚"]
+    assert "\n\n" not in _apply("[[?]]\n[[?]] ➡\n本文", 2, [_m(1)])
+
+
+def test_digit_outside_the_box_and_words_stay():
+    mid = [_m(i, "mid") for i in (1, 2)]
+    assert _apply("[[?]]\n1 [[?]] ➤ [[?]]\n本文", 3, mid).split() == ["[[set]]", "1", "本文"]
+    assert _apply("3 [[?]] → [[?]] 5 本文", 2, [_m(1)]).split() == ["3", "[[set]]", "5", "本文"]
+    assert "または" in _apply("[[?]] または [[?]]", 2, [_m(1)])
+    assert "→" in _apply("[[?]] → [[?]]", 2, [])  # ‘아이콘 아님’으로만 뺀 자리
+
+
+def test_named_host_and_format_tags():
+    out = icons.apply_icons("[[set]] <b>→</b> [[?]] 本文", {0: ""}, merged=[_m(0, host=(True, 0))])[0]
+    assert out.split() == ["[[set]]", "本文"]
+
+
+def test_box_reach_sees_a_digit_left_out(monkeypatch):
+    from types import SimpleNamespace
+
+    from app import icons_place
+
+    monkeypatch.setattr(icons_place, "_occ_picture", lambda _i, _o: (_card(), b""))
+    reach = lambda box, manual=True: icons_place._box_reach(None, SimpleNamespace(manual=manual, box=box))  # noqa: E731
+    assert reach([85, 45, 305, 165]) == "all"
+    assert reach([185, 45, 305, 165]) == "mid"
+    assert reach([85, 45, 305, 165], manual=False) == ""
+    for y0, y1 in ((45, 130), (45, 120), (90, 165)):  # 상자 위나 아래 끝에 걸친 숫자도 상자 밖이다
+        assert reach([185, y0, 305, y1]) == "mid"
+    light = np.full((200, 400, 3), (190, 170, 140), np.uint8)  # 밝은 바탕의 흰 숫자
+    cv2.putText(light, "2", (95, 140), cv2.FONT_HERSHEY_SIMPLEX, 3.0, (255, 255, 255), 9)
+    cv2.rectangle(light, (190, 50), (300, 160), (70, 40, 20), -1)
+    monkeypatch.setattr(icons_place, "_occ_picture", lambda _i, _o: (light, b""))
+    assert reach([185, 45, 305, 165]) == "mid"
+
+
+def test_reading_drops_symbols_inside_a_merged_icon():
+    from app.qt.step_common import fill_icon_names
+
+    for row in ("[[?]] ➡ [[?]]", "1 [[?]] ➤ [[?]]"):
+        got = fill_icon_names(f"[[?]] [[?]] [[?]]\n{row}\n+を×", "[[set]]\n+を×", removed=True)
+        assert got.split() == ["[[set]]", "+を×"] and got.count("\n") == 1
+    kept = fill_icon_names("[[?]] [[?]]\n[[?]] ➡ [[?]]\n本文", "[[set]]\n➡\n本文", removed=True)
+    assert "➡" in kept  # 원문에 남아 있는 글자는 읽은 결과에서도 그대로

@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pymupdf
 
-from app.erase_text import is_icon_line
+from app.erase_text import _CJK, is_icon_line
 from app.typeset_even import settle_bold
 from app.typeset_layout import (STATUS_OVERFLOW, STATUS_TAG_MISMATCH, check_tags, close_tags_per_line, join_lines_at,
                                  min_size_rule, parse_markup, strip_tags, two_line_sentences)
@@ -990,13 +990,15 @@ def _flow_down(ctx: _LayoutCtx, secs: list[dict], slots: list[dict], order: list
     return notes
 
 
-def _center_left_block(ctx: _LayoutCtx, slots: list[dict], paras: list[dict], has_keep: bool) -> None:
+def _center_left_block(ctx: _LayoutCtx, slots: list[dict], paras: list[dict], has_keep: bool, source: str | None) -> None:
     """2차: 왼쪽 정렬 줄이 원문보다 짧으면 글 덩어리(영역의 왼쪽 정렬 줄 전부)를 원문 글 칸 가운데 쪽으로 같은 만큼 옮긴다.
     원문(일본어 등)은 글자가 넓어 줄이 칸을 꽉 채우는데 한글은 짧아져, 원문 줄 시작점에 맞추면 글이 왼쪽으로 쏠려 보인다.
     옮기지 않는 경우: 줄 앞에 지우지 않은 그림이 붙은 줄이 있을 때(그림과 글 사이가 벌어진다), 줄 수가 달라 묶음 안에서
     줄바꿈한 왼쪽 정렬 묶음이 있을 때(그 묶음과 시작점이 어긋난다), 넘친 줄이 있을 때.
     paras: 묶음 전체를 한 칸으로 넣을 것들 ({"st": 서식, ...}). 가운데 정렬 문단은 맞출 시작점이 없어 옮김을 막지 않는다
     (SEV_07 1쪽: 가운데 정렬 문단 사이 굵은 머리 줄 하나만 원문 왼쪽 끝에 붙어 2쪽과 달리 왼쪽으로 쏠렸다)."""
+    if source and not _CJK.search(strip_tags(source)):
+        return  # 영문은 글자가 넓어 칸을 채운 것이 아니다: 옮기면 원문의 왼쪽 줄과 어긋난다
     group = [s for s in slots if s["st"].align == "left"]
     para_left = any(p_["st"].align == "left" for p_ in paras)
     framed = any(s.get("mode") == "frame" for s in slots)  # 테두리에 맞춘 줄은 옮길 수 없어 그 줄만 어긋난다
@@ -1168,7 +1170,7 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
                 marks |= {id(ln) for j, ln in enumerate(sec["lines"]) if at + j in flow_starts}
             at += len(kos)
         seg_note += _flow_down(ctx, secs, slots, order, marks, layout.get("others_pt") or [])
-    _center_left_block(ctx, slots, paras, has_keep)
+    _center_left_block(ctx, slots, paras, has_keep, source_text)
     for it in order:
         if it.get("mode") in ("paragraph", "joined"):
             results.append((typeset_region(page, it["r"], it["ko"], it["st"], top_anchor=it["top"], draw=draw),

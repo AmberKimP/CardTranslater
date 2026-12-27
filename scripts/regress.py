@@ -175,6 +175,7 @@ def run_pipeline(case: Case, out_dir: Path, pages: str | None = None) -> dict:
     import pymupdf
 
     from app import service, workspace
+    from app.project import load_project
 
     fd = case.path
     page_list = workspace.included_pages(fd)
@@ -191,6 +192,10 @@ def run_pipeline(case: Case, out_dir: Path, pages: str | None = None) -> dict:
                 for i, page in enumerate(doc):
                     no = page_list[i] if i < len(page_list) and len(doc) == len(page_list) else i + 1
                     page.get_pixmap(dpi=RENDER_DPI).save(out_dir / f"{kind}-p{no:03d}.png")
+        # 기준이 없을 때 결과와 나란히 볼 원본. 이름이 *-p*.png가 아니라 기준과 비교하지는 않는다
+        with pymupdf.open(load_project(fd).source_pdf) as doc:
+            for no in page_list:
+                doc[no - 1].get_pixmap(dpi=RENDER_DPI).save(out_dir / f"source_p{no:03d}.png")
         status = {k: list(v) if isinstance(v, (list, tuple)) else v for k, v in (r.status_summary or {}).items()}
     changed = [str(p) for p in diff_snapshot(before, snapshot(fd))]
     if changed:  # 시험 실행은 프로젝트를 바꾸면 안 된다 (앱에서 같은 때 고쳤을 수도 있다)
@@ -272,7 +277,7 @@ def compare_boxes(a: list, b: list) -> int:
 
 def compare_case(case: Case, base: Path, now: Path) -> Outcome:
     if not (base / "summary.json").exists():
-        return Outcome(case, "new", [{"item": "기준 없음", "state": "new"}])
+        return Outcome(case, "new", _new_details(case, now))
     sb, sn = _read_json(base / "summary.json"), _read_json(now / "summary.json")
     details = []
     if case.kind == "sheet":
@@ -321,6 +326,18 @@ def compare_case(case: Case, base: Path, now: Path) -> Outcome:
     return Outcome(case, state, details)
 
 
+def _new_details(case: Case, now: Path) -> list[dict]:
+    """기준이 없는 대상: 견줄 것이 없으므로 원본과 지금 결과를 나란히 보여 줄 목록."""
+    if case.kind == "sheet":  # boxes.png는 원본 시트 위에 카드 상자를 그린 것
+        return [{"item": "기준 없음: 원본 시트에 찾은 카드 상자", "state": "new", "now": now / "boxes.png"}]
+    out = []
+    for src in sorted(now.glob("source_p*.png")):
+        no = src.stem.removeprefix("source_")
+        out.append({"item": f"기준 없음: {no}", "state": "new", "source": src,
+                    **{k: p for k in ("erased", "composed") if (p := now / f"{k}-{no}.png").exists()}})
+    return out
+
+
 def _counts(summary: dict) -> dict:
     return {k: (len(v) if isinstance(v, list) else v) for k, v in summary.items() if v}
 
@@ -337,7 +354,7 @@ def write_report(outcomes: list[Outcome], run_dir: Path) -> Path:
     for o in outcomes:
         rows.append(f"<tr class='{o.state}'><td>{html.escape(o.case.name)}</td><td>{_LABEL[o.state]}</td>"
                     f"<td>{html.escape(o.error)}</td></tr>")
-        if o.state not in ("changed", "input", "failed"):
+        if o.state == "same":
             continue
         body.append(f"<h2 class='{o.state}'>{html.escape(o.case.name)} — {_LABEL[o.state]}</h2>")
         if o.error:
@@ -347,7 +364,8 @@ def write_report(outcomes: list[Outcome], run_dir: Path) -> Path:
                 continue
             ratio = f" · 바뀐 화소 {d['ratio'] * 100:.2f}%" if "ratio" in d else ""
             body.append(f"<h3>{html.escape(d['item'])}{ratio}</h3><div class='row'>")
-            for title, key in (("기준", "base"), ("지금", "now"), ("차이", "diff")):
+            for title, key in (("원본", "source"), ("지운 것", "erased"), ("한글 넣은 것", "composed"),
+                               ("기준", "base"), ("지금", "now"), ("차이", "diff")):
                 if d.get(key):
                     body.append(f"<figure><figcaption>{title}</figcaption><img src='{rel(d[key])}'></figure>")
             body.append("</div>")

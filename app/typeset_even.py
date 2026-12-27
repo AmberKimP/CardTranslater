@@ -81,7 +81,8 @@ def _even_bold(regs: dict[int, dict]) -> dict[int, dict[int, bool]]:
             kind = "band" if ln.get("stroke_color") else ("head" if head else "body")
             head = head and kind == "band"
             groups.setdefault(kind, []).append(
-                {"page": p, "i": i, "band": kind == "band", "bold": bool(ln.get("bold")), "gh": float(ln["glyph_h_pt"]),
+                {"page": p, "i": i, "band": kind == "band", "bold": bool(ln.get("bold")),
+                 "src": bool(ln.get("bold_src")), "gh": float(ln["glyph_h_pt"]),
                  "cy": float(ln.get("cy_pt") or 0), "t": float(ln["weight"]) * float(ln["glyph_h_pt"])})
     out: dict[int, dict[int, bool]] = {}
     for kind, rows in groups.items():
@@ -89,10 +90,12 @@ def _even_bold(regs: dict[int, dict]) -> dict[int, dict[int, bool]]:
         n_bold = sum(r["bold"] for r in rows)
         if len({r["page"] for r in rows}) < EVEN_MIN_PAGES or n_bold in (0, len(rows)):
             continue
-        to = n_bold > share * len(rows)
+        # 띠 글자는 딱 1/3이어도 굵은 쪽 (세 장 중 한 장만 굵게 재진 이름표를 보통으로 바꾸지 않게)
+        to = n_bold > share * len(rows) or (kind == "band" and n_bold == share * len(rows))
         ref = [r for r in rows if r["bold"] == to]
         for r in rows:
-            if r["bold"] != to and (_same_as_bold(r, rows, share) if to else _same_as_regular(r, ref, rows, share)):
+            # 원문의 <b> 표시로 정한 줄은 다른 카드를 따라 뒤집지 않는다
+            if r["bold"] != to and not r["src"] and (_same_as_bold(r, rows, share) if to else _same_as_regular(r, ref, rows, share)):
                 out.setdefault(r["page"], {})[r["i"]] = to
     return out
 

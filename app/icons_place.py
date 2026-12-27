@@ -710,10 +710,65 @@ def absorb_into(info, work: Path, host_id: str, occ_ids: list[str]) -> list[str]
         r = set_not_icon(info, work, oid)
         groups.append(r["group"])
     res = _ic.load_scan(work)
+    host = next((o for o in res.occurrences if o.id == host_id), None)
+    inside = _box_reach(info, host) if host is not None else ""
+    by_group = {o.group: o for o in res.occurrences}
     for g in groups:
         res.groups[g]["absorbed"] = host_id
+        x = by_group.get(g)
+        # 따로 찾은 자리는 상자가 실제로 덮었을 때만, 못 찾은 자리는 사람이 합쳤으므로 상자 안으로 본다
+        covered = x is not None and (not x.box or (host is not None and host.box
+                                                   and _overlap_ratio(host.box, x.box) >= OVERLAP_MIN))
+        res.groups[g].pop("inside", None)
+        if inside and covered:
+            res.groups[g]["inside"] = inside
     _ic.save_scan(work, res)
     return groups
+
+
+def _box_reach(info, host: "Occurrence") -> str:
+    """손으로 잡은 상자가 그 줄들을 어디까지 감쌌나: "all" = 상자 높이 안에서 좌우 바깥에 글자가 없음, "mid" = 바깥에도
+    글자가 있음 (줄 앞뒤 숫자는 상자 밖일 수 있다), "" = 손으로 잡은 상자가 아님."""
+    import cv2
+
+    if not (host.manual and host.box and len(host.box) == 4):
+        return ""
+    try:
+        img = _occ_picture(info, host)[0]
+    except Exception:  # noqa: BLE001 - 그림을 못 읽으면 줄 앞뒤 것은 원문에 남긴다
+        return "mid"
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = (int(v) for v in host.box)
+    y0, y1 = max(0, y0), min(H, y1)
+    if y1 - y0 < 4:
+        return "mid"
+    least = max(8, 0.06 * (y1 - y0))  # 종이 무늬 얼룩은 이보다 작고(상자의 3%쯤), 숫자는 훨씬 크다(다섯 줄이어도 10%)
+    for pic in (img, 255 - img):  # 어두운 숫자와 밝은 숫자
+        ink = _ic._ink(pic, max(8, (y1 - y0) / 4)).astype(np.uint8)
+        n, _lab, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
+        for i in range(1, n):
+            x, y, w, h, _a = (int(v) for v in st[i])
+            if x < x1 and x + w > x0:
+                continue
+            if x <= 1 or x + w >= W - 1 or h >= 1.5 * (y1 - y0):  # 카드 테두리, 상자보다 훨씬 긴 세로줄
+                continue
+            if h >= least and min(y + h, y1) - max(y, y0) >= min(least, 0.3 * h):  # 상자 끝에 걸친 숫자도 센다
+                return "mid"
+    return "all"
+
+
+def merged_members(res: "ScanResult", cell: tuple) -> list[dict]:
+    """칸 (파일, 쪽, 영역)에서 사람이 상자 하나로 합친 자리들 (icons.merged_spans의 merged)."""
+    by_id = {o.id: o for o in res.occurrences}
+    out = []
+    for o in res.occurrences:
+        gi = res.groups.get(o.group, {})
+        host = by_id.get(gi.get("absorbed") or "")
+        if (o.file, o.page, o.region) != cell or host is None or gi.get("auto") or not gi.get("inside") or o.named:
+            continue
+        out.append({"host": (bool(host.named), host.ti if host.named else host.index), "index": o.index,
+                    "inside": gi["inside"]})
+    return out
 
 
 OVERLAP_MIN = 0.4  # 겹친 넓이가 작은 쪽 상자의 이만큼이면 ‘겹친 아이콘’ (흡수 후보)

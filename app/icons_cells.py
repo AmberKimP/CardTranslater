@@ -383,7 +383,7 @@ def cut_out(img: np.ndarray, box: tuple[int, int, int, int], pad: int = 4) -> np
     bgc = np.median(border, axis=0)
     dist = np.abs(crop.astype(np.float32) - bgc).max(axis=2)
     bg_px = int(max(31, em * 2.2)) | 1
-    ink = ((dist > 120) | dark_ink(img, 50.0, bg_px)[y0:y1, x0:x1]).astype(np.uint8)
+    ink = ((dist > 120) | dark_ink(img, 50.0, bg_px, (x0, y0, x1, y1))).astype(np.uint8)
     inside = np.zeros_like(ink)
     inside[box[1] - y0:box[3] - y0, box[0] - x0:box[2] - x0] = 1
     ink &= inside

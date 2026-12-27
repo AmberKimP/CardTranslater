@@ -37,11 +37,18 @@ def test_one_line_measured_bold_follows_the_other_cards():
     assert lines[0]["bold"] is False
 
 
+def test_line_marked_bold_in_source_is_not_flipped():
+    metas = _metas([_ln(0.135, bold=False, bold_src=True)], [_ln(0.14)], [_ln(0.141)], [_ln(0.14)], [_ln(0.139)])
+    assert _bolds(even_across_cards(metas))[1] == [False]
+
+
 def test_band_labels_share_one_weight():
     band = {"stroke_color": "#b3555e"}
     light = even_across_cards(_metas([_ln(0.136, 5.3, **band)], [_ln(0.101, 5.6, **band)], [_ln(0.102, 5.6, **band)],
                                      [_ln(0.1, 5.6, **band)]))
     assert _bolds(light) == {1: [False], 2: [False], 3: [False], 4: [False]}
+    third = even_across_cards(_metas([_ln(0.103, 5.5, **band)], [_ln(0.13, 5.4, **band)], [_ln(0.097, 5.5, **band)]))
+    assert _bolds(third)[2] == [True]  # 세 장 중 한 장: 굵게 잰 이름표를 보통으로 바꾸지 않는다
     # 밝은 글씨는 가늘게 재진다: 절반이 안 되어도 여러 쪽에서 굵으면 굵은 라벨
     some = even_across_cards(_metas(*[[_ln(w, 5.5, **band)] for w in (0.136, 0.101, 0.133, 0.102, 0.135, 0.1, 0.103)]))
     assert all(b == [True] for b in _bolds(some).values())

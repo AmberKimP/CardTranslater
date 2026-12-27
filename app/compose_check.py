@@ -33,7 +33,7 @@ def issues(reg: dict, rec: dict) -> list[str]:
         out.append(STATUS_STROKE_LEFT)
     if mask.get("misplaced"):
         out.append(STATUS_MISPLACED)
-    if mask.get("few_text") and rec.get("drawn"):  # 한글을 넣지 않은 칸은 원래 글자가 남아도 겹치지 않는다
+    if (mask.get("few_text") or mask.get("missing_lines")) and rec.get("drawn"):  # 한글을 넣지 않은 칸은 원래 글자가 남아도 겹치지 않는다
         out.append(STATUS_NOT_ERASED)
     if not layout or not rec.get("drawn"):
         return out

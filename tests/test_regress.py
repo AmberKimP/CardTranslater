@@ -113,7 +113,8 @@ def test_check_without_baseline_is_new_and_failure_is_reported(tmp_path):
     res, run_dir = regress.check([ok, bad], tmp_path / "out", log=lambda *_: None)
     assert [o.state for o in res] == ["new", "failed"]
     assert res[1].error
-    assert "실패" in (run_dir / "report.html").read_text(encoding="utf-8")
+    report = (run_dir / "report.html").read_text(encoding="utf-8")
+    assert "실패" in report and f"<img src='{ok.folder}/boxes.png'>" in report  # 기준이 없어도 그림을 보여 준다
     # 실패한 저장은 기준을 남기지 않는다
     assert [o.state for o in regress.save([bad], tmp_path / "out", log=lambda *_: None)] == ["failed"]
     assert not (tmp_path / "out" / "baseline" / bad.folder).exists()
@@ -157,7 +158,13 @@ def test_pipeline_case_compares_pages_and_flags_input_changes(tmp_path):
     assert [o.state for o in regress.save(pipe, out, log=lambda *_: None)] == ["same"]
     base = out / "baseline" / pipe[0].folder
     names = sorted(p.name for p in base.glob("*.png"))
-    assert names == ["composed-p001.png", "composed-p002.png", "erased-p001.png", "erased-p002.png"]
+    assert names == ["composed-p001.png", "composed-p002.png", "erased-p001.png", "erased-p002.png",
+                     "source_p001.png", "source_p002.png"]
+    # 기준이 없는 대상: 쪽마다 원본·지운 것·한글 넣은 것을 나란히
+    new = regress.compare_case(pipe[0], tmp_path / "없음", base)
+    assert new.state == "new" and [d["item"] for d in new.details] == ["기준 없음: p001", "기준 없음: p002"]
+    report = regress.write_report([new], tmp_path).read_text(encoding="utf-8")
+    assert all(f"/{n}'>" in report for n in names)
     summary = json.loads((base / "summary.json").read_text("utf-8"))
     assert summary["pages"] == [1, 2] and "file/extract/pages/page-001.json" in summary["inputs"]
     assert not any(k.startswith("file/cleared/") for k in summary["inputs"])

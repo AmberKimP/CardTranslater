@@ -498,7 +498,9 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
 
             v = (_le(_ic.occ_dir(info, f)).get(page, {}).get(region) or {}).get("source")
             old_src[(f, page, region)] = v if isinstance(v, str) else ""
-        new = _ic.apply_region(_ic.occ_dir(info, f), page, region, mapping, strips.get((f, page, region)))
+        merged = [m for m in _ic.merged_members(res, (f, page, region)) if mapping.get(m["index"]) == ""]
+        new = _ic.apply_region(_ic.occ_dir(info, f), page, region, mapping, strips.get((f, page, region)),
+                               merged=merged)
         if partial and new is not None:
             new_src[(f, page, region)] = new
         out.removed += sum(1 for v in mapping.values() if v == "")

@@ -30,7 +30,7 @@ GROUPS: dict[str, list[str]] = {
                 "ai_models",
                 "source_check*", "big_icon_lines", "icon_art_lines", "safe_results", "icon_reread_*", "claude_setup"],
     "icons": ["icon*", "source_check*", "big_icon_lines", "card_*", "fill_icon_names_rows", "keep_paragraphs",
-              "compose_*icon*", "reread_settle", "erase_speed"],
+              "compose_*icon*", "reread_settle", "erase_speed", "erase_neighbours"],
     "translate": ["translate", "glossary", "josa", "excel_io", "term_changes", "project_steps", "game_scope", "review_dialog_qt",
                   "llm_local", "llm_gemini", "api_cost", "api_errors"],
     "erase": ["erase_*", "visible_defects", "compose_*", "layout_compose", "upscale", "parallel", "service", "project_steps",

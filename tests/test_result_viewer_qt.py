@@ -548,6 +548,47 @@ def test_result_viewer_compare_layout_defaults_and_toggle(qapp, tmp_path):
     v.close()
 
 
+def test_region_layout_follows_its_shape_until_the_user_picks(qapp, tmp_path, monkeypatch):
+    """세로로 긴 영역은 좌우로, 가로로 긴 영역은 위아래로 보인다. 단추로 바꾸면 다음 영역도 고른 대로."""
+    from PySide6.QtCore import QSize
+    from PySide6.QtGui import QPixmap
+
+    from app import report
+    from app.qt.results import ResultViewer, stack_fits
+
+    def pair(w, h):
+        import numpy as np
+
+        side = np.full((h, w, 3), 200, np.uint8)
+        path = report.save(report.side_by_side(side, side), tmp_path / f"{w}x{h}.png")
+        return QPixmap(str(path))
+
+    _info, fd, _cards = _r9a_project(tmp_path, monkeypatch)
+    v = ResultViewer([("카드/cards", fd / "translated")])
+    v.resize(1400, 900)
+    v.show()
+    v.regions.setCurrentRow(1)
+    v._set_pixmap(pair(400, 640))
+    assert v.layout_btn.text() == "위아래로 보기" and v.image.pixmap().width() > v.image.pixmap().height()
+    v._set_pixmap(pair(900, 120))
+    assert v.layout_btn.text() == "좌우로 보기"
+    v._set_pixmap(pair(400, 640))
+    v.layout_btn.click()  # 사람이 위아래로 고름: 다음 영역도 그대로
+    assert v.layout_btn.text() == "좌우로 보기"
+    v._set_pixmap(pair(400, 700))
+    assert v.layout_btn.text() == "좌우로 보기"
+    v._refit()  # 창 크기를 바꿔도 저장 전 미리 보기가 사라지지 않는다
+    assert not v.image.pixmap().isNull() and v.layout_btn.isEnabled()
+    v.regions.setCurrentRow(0)  # 영역에서 고른 배치는 카드 전체에 옮지 않는다
+    assert v.layout_btn.text() == "위아래로 보기"
+    v._edit = None
+    v.close()
+    sep = report.SEP
+    assert not stack_fits(QSize(2 * 400 + sep, 640), QSize(0, 0))  # 창이 뜨기 전에도 세로로 길면 좌우
+    assert not stack_fits(QSize(2 * 400 + sep, 640), QSize(300, 2000))
+    assert stack_fits(QSize(2 * 900 + sep, 120), QSize(900, 700))
+
+
 def test_other_card_goes_back_to_side_by_side_after_viewing_a_region(qapp, tmp_path, monkeypatch):
     """영역(위아래)을 보다가 다른 카드를 고르면 ‘카드 전체’가 좌우로 보인다."""
     from app.qt.results import ResultViewer

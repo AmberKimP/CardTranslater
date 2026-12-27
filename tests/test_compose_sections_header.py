@@ -81,8 +81,8 @@ def test_compose_keeps_header_above_divider_and_drops_kept_icon_line():
     # 가운데 정렬 문단: 줄 가운데가 원문 글 칸 가운데 둘레
     for b in body:
         assert abs((b[0] + b[2]) / 2 - 58.4) < 3.0
-    # 머리 줄도 2쪽처럼 원문 글 칸 가운데 쪽으로 옮긴다 (가운데 정렬 문단은 옮김을 막지 않는다)
-    assert head[0] > 13.44 + 2.0
+    # 영문 원문의 왼쪽 정렬 줄은 원문 왼쪽 끝에 그대로 둔다 (가운데 쪽으로 옮기는 것은 일본어·한글 원문만)
+    assert abs(head[0] - 13.44) < 0.5
 
 
 def test_equal_line_count_reassigns_header_to_its_section():

@@ -50,10 +50,13 @@ WEAK = 30.0  # 글자에 붙은 테두리·그림자로 넓힐 때의 기준
 GAP_MIN = 1.2  # 원문과 맞춘 줄 안에서 잉크가 이만큼(글자 높이 배) 넘게 비면 놓친 글자일 수 있다 (연한 회색 글자)
 GAP_DIFF = 20.0  # 그 빈 곳에서 배경과 이만큼 다르면 글자로 본다 (줄 안이라 STRONG보다 낮게)
 GAP_COLOR_TOL = 45.0  # 그리고 그 줄 글자색과 이만큼 안이어야 한다
+MIN_PIECE = 6  # 이보다 작은(px) 덩어리는 글자로 세지 않는다
+GROW_REACH = 9  # 글자에 붙은 테두리·그림자로 넓힐 수 있는 거리 (px)
 EDGE_NEAR = 8  # 상자 위·아래 끝에서 이만큼(px) 안의 바깥 조각은 가장자리에 걸친 글자의 획일 수 있다
 TRIM_KEEP = 0.8  # 끝 조각을 빼면 줄 폭이 원문 길이(글자 수 × 글자 높이)의 이만큼보다 짧아지면 빼지 않는다
 COLOR_TOL = 45.0  # 같은 색으로 묶는 거리
 BOLD_WEIGHT = 0.13  # 획 두께 / 글자 높이가 이 이상이면 굵은 글자 (줄 하나만 있을 때)
+BOLD_BAND = 0.12  # 양 끝에 ◆가 있는 색 띠 이름표: ◆를 빼고 재면 예전보다 가늘게 재지고, 띠 색도 글자로 번진다
 BOLD_UNIFORM = 0.15  # 굵기가 고른 여러 줄: 가운데 값이 이 이상이어야 모두 굵은 글자 (기울인 작은 보통 글씨가 0.12~0.14)
 BOLD_SPREAD = 0.2  # 줄 굵기의 (최대-최소)/가운데 값이 이보다 작으면 같은 굵기의 줄들로 본다
 BOLD_STROKE_GAP = 1.25  # 굵기가 고르지 않을 때: 획 두께가 이 배 이상 벌어진 틈이 있으면 그 위 무리만 굵은 글자
@@ -176,6 +179,7 @@ class TextMask:
     glyph_px: float = 0.0  # 글자 크기 추정 (px)
     notes: list[str] = field(default_factory=list)
     dividers: list[tuple[int, int, int, int]] = field(default_factory=list)  # 남긴 가로 구분선 (x0,y0,x1,y1)
+    ornaments: list[tuple[int, int, int, int]] = field(default_factory=list)  # 남긴 이름표 띠 양 끝 장식 상자
     sure: bool = False  # 찾은 줄이 원문과 꼭 맞음: 배경이 그림이어도 다른 방식으로 바꾸지 않는다 (erase_picture)
 
 
@@ -276,9 +280,9 @@ def text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndarr
         keep = _keep_paper_glyphs(I, cands, glyph, near, lum, lmed, texture, sel, strong_all, inbox, box)
     else:
         keep = _keep_picture_glyphs(I, cands, inbox, box, notes)
-    _fill_band_glyphs(keep, bands, I, inbox)
-    grown = _grow_text_mask(keep, D, inbox, busy, bw, bh, protect)
-    return TextMask(grown, keep, busy, texture, glyph, notes, dividers)
+    ornaments = _fill_band_glyphs(keep, bands, I, inbox)
+    grown = _grow_text_mask(keep, D, inbox, busy, bw, bh, protect, glyph)
+    return TextMask(grown, keep, busy, texture, glyph, notes, dividers, ornaments)
 
 
 def _band_backgrounds(I: np.ndarray, med: np.ndarray, D: np.ndarray, bw: int, bh: int) -> list:
@@ -333,6 +337,18 @@ def _band_backgrounds(I: np.ndarray, med: np.ndarray, D: np.ndarray, bw: int, bh
     return bands
 
 
+def _mirrored(comp: np.ndarray, rows: np.ndarray) -> bool:
+    """장식 줄(rows 행)에 붙은 무늬가 좌우 대칭인가. 줄에 닿은 글자(y·p·g)는 대칭이 아니다."""
+    rest = comp.copy()
+    rest[max(0, rows[0] - 1):rows[-1] + 2] = False
+    cols = rest.sum(axis=0).astype(np.float32)[None]
+    if cols.sum() < max(MIN_PIECE, 0.15 * comp.sum()):
+        return True  # 무늬 없는 줄 (스캔이 기울어 조금 어긋난 픽셀뿐)
+    k = int(max(3, 0.02 * cols.shape[1])) | 1  # 스캔이 조금 어긋난 것은 봐준다
+    cols = cv2.blur(cols, (k, 1))
+    return float(np.minimum(cols, cols[:, ::-1]).sum()) >= 0.6 * float(cols.sum())
+
+
 def _glyph_candidates(I: np.ndarray, lum: np.ndarray, lmed: np.ndarray, strong_all: np.ndarray, inbox: np.ndarray,
                       busy: bool, box: tuple[int, int, int, int], bw: int, bh: int):
     """배경과 크게 다른 덩어리 중 글자 후보 (cands, lines).
@@ -343,17 +359,23 @@ def _glyph_candidates(I: np.ndarray, lum: np.ndarray, lmed: np.ndarray, strong_a
     edge_boxes: list = []  # 위·아래 가장자리에 걸쳐 글자로 받아들인 덩어리들의 상자와 가장자리 (t|b)
     outside_near: list = []  # 상자 바로 밖의 작은 조각 (가장자리 글자 옆이면 글자 획)
     lines = []  # 가로 구분선의 (세로 중심, 두께): 선 사이의 장식(◆)도 남긴다
+    ornate: list = []  # 무늬가 달린 긴 장식 줄 상자
     for pol in (1, -1):
         strong = (strong_all & (np.sign(lum - lmed) == pol)).astype(np.uint8)
         n, lab, st, _ = cv2.connectedComponentsWithStats(strong, connectivity=8)
         for i in range(1, n):
             x, y, w, h, a = (int(v) for v in st[i])
-            if a < 6:
+            if a < MIN_PIECE:
                 continue
             if not busy and w > 0.25 * bw and w > 4 * h and h < 0.15 * bh and a >= 0.45 * w * h:  # 종이 위 가로 구분선 (그림 위의 긴 'ー'는 글자)
                 lines.append((y + h / 2, h, (x, y, x + w, y + h)))
                 continue
             if w > 0.6 * bw or h > 0.8 * bh:  # 테두리·큰 그림
+                if not busy and w > 8 * h and h < 0.15 * bh:
+                    # 가운데에 무늬가 달린 가는 장식 줄(‘◇──▽──◇’): 줄이 몰린 행은 얇다 (글을 감싼 상자는 위·아래로 떨어져 있다)
+                    full = np.nonzero((lab[y:y + h, x:x + w] == i).mean(axis=1) >= 0.5)[0]
+                    if len(full) and full[-1] - full[0] < max(4, 0.4 * h) and _mirrored(lab[y:y + h, x:x + w] == i, full):
+                        ornate.append((x, y, x + w, y + h))
                 continue
             win = np.s_[y:y + h, x:x + w]
             comp = lab[win] == i
@@ -383,6 +405,19 @@ def _glyph_candidates(I: np.ndarray, lum: np.ndarray, lmed: np.ndarray, strong_a
             continue
         inbox[max(0, cy0 - 2):min(H, cy1 + 2), max(0, cx0 - 2):min(W, cx1 + 2)] = True
         cands.append(piece._replace(edge=True))
+    # 장식 줄 높이 안에 든 작은 조각(양 끝 ◇, 가운데 무늬의 안쪽)은 그 장식이다
+    # 글자 크기인 것은 장식 줄에 바짝 붙은 제목이다
+    big = 0.6 * float(np.percentile([c.h for c in cands], 75)) if cands else 0.0
+    def ornament(c, b) -> bool:
+        near = max(4, 0.6 * c.h)
+        if c.y > b[3] + near or c.y1 < b[1] - near or c.x1 < b[0] - 2 * c.w or c.x > b[2] + 2 * c.w:
+            return False
+        if c.y >= b[1] - 4 and c.y1 <= b[3] + 4:
+            return True
+        mid = (c.x + c.x1) / 2  # 줄 위아래로 나온 무늬는 가운데나 양 끝에 있다
+        return abs(mid - (b[0] + b[2]) / 2) <= 0.03 * (b[2] - b[0]) or min(abs(mid - b[0]), abs(mid - b[2])) <= 2 * c.w
+
+    cands = [c for c in cands if c.h >= big or not any(ornament(c, b) for b in ornate)]
     return cands, lines
 
 
@@ -407,7 +442,11 @@ def _drop_divider_parts(cands: list, lines: list, box: tuple[int, int, int, int]
     sizes = [c.size for c in cands if c.area >= 30]
     glyph = float(np.percentile(sizes, 75)) if sizes else 0.0
     if glyph:
-        cands = [c for c in cands if c.size <= 3.0 * glyph]  # 테두리 곡선·큰 그림
+        # 테두리 곡선·큰 그림. 해상도가 낮은 카드에서 한 덩어리로 붙은 굵은 낱말(글자 높이의 긴 덩어리)은 글자다
+        ink = np.median([c.color for c in cands if c.size <= 3.0 * glyph], axis=0)
+        cands = [c for c in cands if c.size <= 3.0 * glyph or (
+            c.h <= 1.3 * glyph and c.w <= 8 * glyph and 0.25 <= c.area / (c.w * c.h) <= 0.7
+            and np.abs(c.color - ink).max() < STRONG)]
     return cands, glyph, dividers
 
 
@@ -673,11 +712,14 @@ def leftover_strokes(before: np.ndarray, after: np.ndarray, core: np.ndarray, li
     return False
 
 
-def _fill_band_glyphs(keep: np.ndarray, bands: list, I: np.ndarray, inbox: np.ndarray) -> None:
+def _fill_band_glyphs(keep: np.ndarray, bands: list, I: np.ndarray, inbox: np.ndarray) -> list:
     """띠 위 글자: 글자로 고른 덩어리들의 가로 범위(조금 넉넉히) 안에서 띠 색이 아닌 픽셀은 모두 글자다 (keep에 더한다).
-    획이 조각나 몇 조각이 빠지면 ‘常’의 윗 획처럼 잔상이 남았다 (4·5·7쪽). 범위 밖의 ◆ 장식은 그대로."""
+    획이 조각나 몇 조각이 빠지면 ‘常’의 윗 획처럼 잔상이 남았다 (4·5·7쪽). 범위 밖의 ◆ 장식은 그대로.
+    돌려줌: 글자에서 뺀 장식 상자들."""
+    ornaments: list = []
     for (bx0, by0, bx1, by1), fill in bands:
         _drop_band_rim(keep, (bx0, by0, bx1, by1))
+        ornaments += _drop_band_ornaments(keep, (bx0, by0, bx1, by1))
         inb = keep[by0:by1, bx0:bx1]
         if not inb.any():
             continue
@@ -687,14 +729,126 @@ def _fill_band_glyphs(keep: np.ndarray, bands: list, I: np.ndarray, inbox: np.nd
         ay0, ay1 = max(by0, by0 + int(ys.min()) - int(0.15 * gh_)), min(by1, by0 + int(ys.max()) + 1 + int(0.15 * gh_))
         off = np.abs(I[ay0:ay1, ax0:ax1] - fill).max(axis=2) > STRONG
         keep[ay0:ay1, ax0:ax1] |= off & inbox[ay0:ay1, ax0:ax1]
+    return ornaments
+
+
+def _edge_lines(keep: np.ndarray, inbox: np.ndarray, glyph: float) -> np.ndarray:
+    """영역 위·아래 끝에 걸린 얇고 긴 줄 (영역이 그림 테두리를 1~2px 물었을 때): 큰 제목이 바로 곁이면 글자로 묶였다."""
+    out = np.zeros_like(keep)
+    ys = np.nonzero(inbox.any(axis=1))[0]
+    thin = max(2, int(0.05 * glyph))
+    if len(ys) <= 4 * thin:
+        return out
+    for part in (np.s_[ys[0]:ys[0] + thin + 1], np.s_[ys[-1] - thin:ys[-1] + 1]):
+        n, lab, st, _ = cv2.connectedComponentsWithStats(keep[part].astype(np.uint8), connectivity=8)
+        for i in range(1, n):
+            if st[i, 3] <= thin and st[i, 2] >= 3 * glyph:
+                out[part] |= lab == i
+    return out
+
+
+def _others_ink(D: np.ndarray, keep: np.ndarray) -> np.ndarray:
+    """글자 곁을 지나는 그림 테두리·구분선의 픽셀. 번짐(WEAK)을 넓힐 때 이쪽으로 번지면 제목 바로 위 그림의 아래
+    테두리나 제목 밑 장식 줄이 함께 지워졌다. 글자의 테두리·그림자는 대부분 글자에서 넓힐 수 있는 거리 안에 있고,
+    그림·선은 대부분 그 밖에 있다."""
+    near = cv2.dilate(keep.astype(np.uint8), _disk(2)).astype(bool)
+    reach = cv2.dilate(keep.astype(np.uint8), _disk(GROW_REACH)).astype(bool)
+    n, lab = cv2.connectedComponents(((D > WEAK) & ~near).astype(np.uint8), connectivity=8)
+    total = np.maximum(np.bincount(lab.ravel(), minlength=n), 1)
+    out = np.bincount(lab[~reach], minlength=n) > 0.5 * total
+    out[0] = False
+    return out[lab]
+
+
+def _specks(D: np.ndarray, keep: np.ndarray, glyph: float) -> np.ndarray:
+    """글자 바로 곁의 아주 작은 획 (해상도가 낮은 카드의 i 점처럼 덩어리로 세기에는 작은 것)."""
+    n, lab, st, _ = cv2.connectedComponentsWithStats((D > STRONG).astype(np.uint8), connectivity=8)
+    near = cv2.dilate(keep.astype(np.uint8), _disk(max(2, int(0.3 * glyph)))).astype(bool)
+    small = st[:, cv2.CC_STAT_AREA] < MIN_PIECE
+    small &= np.bincount(lab[near], minlength=n) > 0
+    small[0] = False
+    return small[lab]
+
+
+def bridge_rules(img: np.ndarray, filled: np.ndarray, mask: np.ndarray, glyph: float) -> np.ndarray:
+    """글자에 닿아 끊긴 가로 장식 줄을 잇는다: 지운 틈의 양옆이 같은 색으로 곧게 이어지고 종이색과 다르면 그 사이는 줄이다."""
+    side = int(max(12, 1.5 * glyph))
+    out = filled
+    H, W = mask.shape
+    f = img.astype(np.float32)
+    paper = np.median(f[~mask], axis=0) if (~mask).any() else None
+    if paper is None:
+        return out
+    off = (np.abs(f - paper).max(axis=2) > WEAK / 2) & ~mask
+    # 양옆이 모두 줄이어야 하므로 줄 픽셀이 충분한 행만 본다
+    for y in np.nonzero(off.sum(axis=1) >= 2 * side)[0]:
+        edge = np.diff(np.concatenate([[0], mask[y].astype(np.int8), [0]]))
+        for u, v in zip(np.nonzero(edge == 1)[0], np.nonzero(edge == -1)[0]):
+            if u < side or v + side > W or v - u > max(12, 2 * glyph):
+                continue
+            a, b = f[y, u - side:u], f[y, v:v + side]
+            if not (off[y, u - side:u].all() and off[y, v:v + side].all()):
+                continue
+            ca, cb = np.median(a, axis=0), np.median(b, axis=0)
+            if np.abs(ca - cb).max() > 25 or np.abs(a - ca).max() > 40 or np.abs(b - cb).max() > 40:
+                continue
+            t = ((np.arange(v - u) + 0.5) / (v - u))[:, None]
+            if out is filled:
+                out = filled.copy()
+            out[y, u:v] = np.clip(np.rint(ca * (1 - t) + cb * t), 0, 255).astype(np.uint8)
+    return out
+
+
+def _drop_band_ornaments(keep: np.ndarray, band: tuple[int, int, int, int]) -> list[tuple[int, int, int, int]]:
+    """이름표 띠 양 끝에 마주 놓인 작은 장식(◆ … ◆)은 글자가 아니다: 고른 덩어리에서 뺀다. 양 끝의 덩어리가 글자보다
+    작고 크기가 서로 같고, 띠 가운데에서 같은 거리에 있고, 글자와 떨어져 있을 때만. 돌려줌: 뺀 덩어리의 상자들."""
+    bx0, by0, bx1, by1 = band
+    part = keep[by0:by1, bx0:bx1]
+    n, lab, st, _ = cv2.connectedComponentsWithStats(part.astype(np.uint8), connectivity=8)
+    order = sorted((i for i in range(1, n) if st[i, 4] >= 20), key=lambda i: st[i, 0])  # 티끌은 빼고 본다
+    if len(order) < 3:
+        return []
+    a, b = order[0], order[-1]
+    (ax, ay, aw, ah, _a), (cx, cy, cw, ch, _c) = st[a], st[b]
+    mid = order[1:-1]
+    left, right = min(st[i, 0] for i in mid), max(st[i, 0] + st[i, 2] for i in mid)
+    gh = max(st[i, 1] + st[i, 3] for i in mid) - min(st[i, 1] for i in mid)
+    tol = max(2, 0.12 * gh)
+    if (max(aw, ah, cw, ch) <= 0.7 * gh and max(aw, cw) <= 2 * min(ah, ch)  # 납작한 것은 줄표(- 글 -)다
+            and abs(int(aw) - int(cw)) <= tol and abs(int(ah) - int(ch)) <= tol
+            and abs(int(ay) - int(cy)) <= 2 * tol and abs(int(ax) - (bx1 - bx0 - int(cx) - int(cw))) <= 3 * tol
+            and min(left - (ax + aw), cx - right) >= 0.4 * gh):
+        part[(lab == a) | (lab == b)] = False
+        return [(int(bx0 + x), int(by0 + y), int(bx0 + x + w), int(by0 + y + h))
+                for x, y, w, h in ((ax, ay, aw, ah), (cx, cy, cw, ch))]
+    return []
+
+
+def keep_band_ornaments(img: np.ndarray, tm: TextMask, lines: list[dict]) -> bool:
+    """text_mask가 띠로 보지 못한 이름표(글자 줄을 재고서야 띠를 안다)의 양 끝 장식도 남긴다. 뺀 것이 있으면 True."""
+    found = False
+    for ln in lines:
+        band = band_around(img, ln)
+        for box in _drop_band_ornaments(tm.core, tuple(band)) if band else []:
+            x0, y0, x1, y1 = box
+            near = np.s_[max(0, y0 - 6):y1 + 6, max(0, x0 - 6):x1 + 6]
+            tm.mask[near] &= tm.core[near]  # 장식에 바짝 붙은 글자는 그대로 지운다
+            tm.ornaments.append(box)
+            found = True
+    return found
 
 
 def _grow_text_mask(keep: np.ndarray, D: np.ndarray, inbox: np.ndarray, busy: bool, bw: int, bh: int,
-                    protect: np.ndarray | None) -> np.ndarray:
+                    protect: np.ndarray | None, glyph: float) -> np.ndarray:
     """글자 픽셀에 붙은 테두리·그림자를 넓혀 넣고 닫힌 빈칸을 채운 지울 픽셀."""
     H, W = keep.shape
+    if not busy:
+        keep = keep & ~_edge_lines(keep, inbox, glyph)
     grown = keep.copy()
     weak = D > WEAK
+    if not busy:
+        grown |= _specks(D, keep, glyph) & inbox
+        weak &= ~_others_ink(D, keep)
     for _ in range(4):  # 글자에 붙은 테두리·그림자
         grown |= cv2.dilate(grown.astype(np.uint8), _disk(2)).astype(bool) & weak & inbox
     inv = (~grown).astype(np.uint8)  # 닫힌 빈칸 채우기 (글자 속, 코인 속)
@@ -709,6 +863,9 @@ def _grow_text_mask(keep: np.ndarray, D: np.ndarray, inbox: np.ndarray, busy: bo
             grown[win] |= lab[win] == i
     # 번짐: 종이 1px, 그림 배경은 흰 채움·테두리 잔상이 남지 않게 3px
     grown = cv2.dilate(grown.astype(np.uint8), _disk(3 if busy else 1)).astype(bool) & inbox
+    if not busy:  # 스캔·압축이 글자 둘레에 남긴 옅은 테: 채울 색으로 쓰면 글자 모양 얼룩이 남는다. 그림·선은 그대로 둔다
+        halo = cv2.dilate(grown.astype(np.uint8), _disk(int(min(5, max(2, 0.07 * glyph))))).astype(bool)
+        grown |= halo & (D <= WEAK) & inbox
     if protect is not None:
         grown &= ~protect
     return grown
@@ -759,6 +916,64 @@ def _rects(mask: np.ndarray, glyph: float) -> list[tuple[int, int, int, int]]:
     return [(int(st[i, 0]), int(st[i, 1]), int(st[i, 0] + st[i, 2]), int(st[i, 1] + st[i, 3])) for i in range(1, n)]
 
 
+def _paper_near(img: np.ndarray, m: np.ndarray, glyph: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(지울 자리 둘레의 종이색, 종이가 아닌 픽셀, 살펴본 둘레). 지울 자리 곁의 그림 테두리·장식 줄·글자 가장자리의 색으로 채우면
+    번져서 점·얼룩이 된다. 종이색은 둘레의 가운뎃값에서 시작해 종이인 픽셀만으로 다시 잰다."""
+    f = img.astype(np.float32)
+    known = ~cv2.dilate(m.astype(np.uint8), _disk(1)).astype(bool)
+    s = max(8.0, float(glyph))
+    # 줄마다 따로 잰다: 본문 종이와 색 띠 이름표가 한 영역에 있으면 가운뎃값 하나로는 띠가 종이가 아닌 것이 된다
+    n, lab, st, _ = cv2.connectedComponentsWithStats(cv2.dilate(m.astype(np.uint8), _disk(max(3, int(0.4 * s)))))
+    paper = f.copy()
+    for i in range(1, n):
+        x, y, w, h = (int(v) for v in st[i, :4])
+        part = np.s_[y:y + h, x:x + w]
+        own = lab[part] == i
+        ring = own & known[part]
+        if not ring.any():
+            continue
+        g = f[part]
+        here = np.broadcast_to(np.median(g[ring], axis=0), g.shape)
+        small = (max(1, int(w / max(1, s // 5))), max(1, int(h / max(1, s // 5))))  # 종이색은 천천히 바뀐다: 줄여서 흐린다
+        for limit in (2 * WEAK, WEAK):  # 종이색이 서서히 바뀌는 카드는 처음에 넉넉히 받고 자리마다 다시 잰다
+            good = (ring & (np.abs(g - here).max(axis=2) <= limit)).astype(np.float32)
+            wt, local = (cv2.resize(cv2.GaussianBlur(cv2.resize(v, small, interpolation=cv2.INTER_AREA), (0, 0),
+                                                     s * small[0] / w, sigmaY=s * small[1] / h),
+                                    (w, h), interpolation=cv2.INTER_LINEAR) for v in (good, g * good[..., None]))
+            here = np.where(wt[..., None] > 0.02, local / np.maximum(wt[..., None], 1e-3), here)
+        # 둘레가 거의 종이일 때만 (그림 위 제목은 하나로 잴 종이색이 없다)
+        far = np.abs(g - here).max(axis=2) > WEAK
+        rows = np.nonzero((own & m[part]).any(axis=1))[0]
+        beside = np.zeros_like(ring)  # 글자 높이 안의 둘레: 큰 제목 바로 위아래에 그림이 붙어도 여기는 종이다
+        if len(rows):
+            beside[rows[0]:rows[-1] + 1] = ring[rows[0]:rows[-1] + 1]
+        others = float(far[ring].mean())
+        if others <= 0.3 or (others <= 0.6 and beside.any() and far[beside].mean() <= 0.3):
+            # 글자를 감싸는 다른 바탕(줄 끝이 걸친 색 칸)은 그 색으로 채운다: 줄 높이만큼 넓게 이어진 곳.
+            # 글자 위·아래 옆에만 닿은 그림 테두리는 둘레가 좁아 여기에 들지 않는다
+            z = max(1.0, s / 12)  # 큰 글자는 줄여서 본다 (넓이만 보면 된다)
+            r, e = max(2, int(0.5 * s / z)), max(3, int(0.9 * s / z))
+            size = (max(1, int(w / z)), max(1, int(h / z)))
+            seen, same, area = (cv2.resize(v.astype(np.float32), size, interpolation=cv2.INTER_AREA) > 0.4
+                                for v in (far & ring, ring & ~far, own))
+            c = max(3, int(np.ceil(s / z)))  # 둘레만 본 고리의 가운데(지울 자리: 글자 높이의 1.4배쯤)를 메운다
+            wide = cv2.copyMakeBorder(seen.astype(np.uint8), c, c, c, c, cv2.BORDER_CONSTANT)
+            wide = cv2.morphologyEx(wide, cv2.MORPH_CLOSE, _disk(c))[c:-c, c:-c] & (area & ~same).astype(np.uint8)
+            core = cv2.morphologyEx(wide, cv2.MORPH_OPEN, np.ones((e, e), np.uint8))
+            # 메운 자리의 바로 둘레가 다른 색보다 종이인 곳은 종이 위의 글자다 (위아래로 띠 밖이 살짝 보이는 이름표)
+            # 글자가 거의 없는 곳은 글자를 감싼 바탕이 아니라 곁에 붙은 그림이다 (큰 제목 바로 위 그림)
+            k, comp = cv2.connectedComponents(core, connectivity=8)
+            text = cv2.resize((own & m[part]).astype(np.float32), size, interpolation=cv2.INTER_AREA) > 0.4
+            for j in range(1, k):
+                near = cv2.dilate((comp == j).astype(np.uint8), _disk(2)).astype(bool)
+                if (near & seen).sum() < (near & same).sum() or (text & (comp == j)).sum() < 0.25 * (comp == j).sum():
+                    core[comp == j] = 0
+            wide = (cv2.dilate(core, _disk(r)) & cv2.dilate(wide, _disk(max(1, r // 2)))) if core.any() else core
+            own = own & ~cv2.resize(wide, (w, h), interpolation=cv2.INTER_NEAREST).astype(bool)
+            paper[part][own] = here[own]
+    return paper, ~m & (lab > 0) & (np.abs(f - paper).max(axis=2) > WEAK), lab > 0
+
+
 def fill_text(img: np.ndarray, tm: TextMask, mode: str = "auto",
               box: tuple[int, int, int, int] | None = None) -> tuple[np.ndarray, str, np.ndarray]:
     """(채운 그림, 실제로 쓴 방식, 바뀐 픽셀). 바뀌는 픽셀은 글자 자리(rect_avg면 줄 사각형)뿐이다."""
@@ -786,6 +1001,9 @@ def fill_text(img: np.ndarray, tm: TextMask, mode: str = "auto",
         return out, used, changed
     if used == "solid":
         known = ~cv2.dilate(m.astype(np.uint8), _disk(1)).astype(bool)
+        if not tm.busy:
+            _paper, other, around = _paper_near(img, m, tm.glyph_px)
+            known &= around & ~other  # 둘레 밖(색 띠 밖의 종이)의 색도 섞지 않는다
         f = img.astype(np.float32)
         w = cv2.GaussianBlur(known.astype(np.float32), (0, 0), 6)
         bgs = cv2.GaussianBlur(f * known[..., None], (0, 0), 6) / np.maximum(w, 1e-4)[..., None]
@@ -800,7 +1018,12 @@ def fill_text(img: np.ndarray, tm: TextMask, mode: str = "auto",
         out[m] = np.clip(np.rint(bgs[m]), 0, 255).astype(np.uint8)
         return out, used, m
     radius = 3 if used == "pattern" else 5
-    bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+    src = img
+    if used == "pattern" and not tm.busy:
+        paper, other, _around = _paper_near(img, m, tm.glyph_px)
+        src = img.copy()  # 채울 때만 종이색으로 바꿔 보고, 아래에서 원본으로 되돌린다
+        src[other] = np.clip(np.rint(paper[other]), 0, 255).astype(np.uint8)
+    bgr = cv2.cvtColor(src, cv2.COLOR_RGB2BGR)
     bgr = cv2.inpaint(bgr, m.astype(np.uint8) * 255, radius, cv2.INPAINT_TELEA)
     out = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     out[~m] = img[~m]
@@ -971,7 +1194,7 @@ def text_layout(img: np.ndarray, tm: TextMask, box: tuple[int, int, int, int]) -
             "stroke_px": round(stroke_px, 2),
             "weight": round(weight, 3),
             "slant": slant_of(sub[a:b + 1, lx0:lx1], gh),
-            "bold": weight >= BOLD_WEIGHT,
+            "bold": weight >= (BOLD_BAND if any(o[1] <= b and o[3] > a for o in tm.ornaments) else BOLD_WEIGHT),
             # 줄의 세로 가운데: 잉크가 몰린 곳(행 10~90%) 기준. 「 」·ー 같은 튀어나온 획에 끌리지 않게
             "cy": round(float(np.mean(np.percentile(ys, [10, 90]))) + 0.5, 2),
         })
@@ -1035,7 +1258,8 @@ def _even_bold(lines: list[dict], gh_key: str = "glyph_h", uniform: bool = True)
     gh_key: 줄의 글자 높이 키 (지울 때 px ‘glyph_h’, 메타에 쓴 pt ‘glyph_h_pt’). 몇 번 불러도 결과가 같다.
     uniform=False: 고른 줄은 건드리지 않고 획 두께로 가르기만 (한글 넣기가 이미 지운 카드의 메타 줄에 쓸 때).
     테두리 글자(이름표 띠)는 따로 둔다."""
-    body = [ln for ln in lines if not ln.get("stroke_color") and ln.get("weight") is not None]
+    # bold_src: 원문의 <b> 표시로 정한 줄 (erase._bold_from_source)은 다시 재지 않는다
+    body = [ln for ln in lines if not ln.get("stroke_color") and ln.get("weight") is not None and not ln.get("bold_src")]
     if len(body) < 2:
         return
     ws = sorted(float(ln["weight"]) for ln in body)
@@ -1355,7 +1579,7 @@ def _line_tails(core: np.ndarray, lines: list[dict], allowed: np.ndarray) -> np.
     """지울 줄의 글자 가운데 줄 둘레(allowed) 밖으로 나간 획과 그 흐린 가장자리. 줄 상자는 잉크가 적은 행을 빼고 재므로
     소문자가 대부분인 줄에서는 하나뿐인 y·p의 꼬리가 상자에서 빠져, 꼬리 끝이 점으로 남았다."""
     out = np.zeros_like(allowed)
-    if not (core & ~allowed).any():
+    if not lines or not (core & ~allowed).any():
         return out
     H, W = core.shape
     boxes = np.zeros_like(allowed)
@@ -1365,8 +1589,11 @@ def _line_tails(core: np.ndarray, lines: list[dict], allowed: np.ndarray) -> np.
             boxes[max(0, y0):min(H, y1), max(0, x0):min(W, x1)] = True
     n, lab = cv2.connectedComponents(core.astype(np.uint8), connectivity=8)
     total = np.bincount(lab.ravel(), minlength=n)
-    tails = ((np.bincount(lab[boxes], minlength=n) >= 0.5 * total)
-             & (np.bincount(lab[~allowed], minlength=n) > 0))  # 절반 넘게 줄 안에 있는 조각만 그 줄의 글자다
+    # 절반 넘게 줄 안에 있는 조각만 그 줄의 글자다. 줄 상자 위에 따로 떨어진 i의 점은 줄 둘레에 절반 넘게 들어 있으면
+    dot = total <= (0.3 * max(ln["glyph_h"] for ln in lines)) ** 2
+    tails = (((np.bincount(lab[boxes], minlength=n) >= 0.5 * total)
+              | (dot & (np.bincount(lab[allowed], minlength=n) >= 0.5 * total)))
+             & (np.bincount(lab[~allowed], minlength=n) > 0))
     tails[0] = False
     if tails.any():
         r = max(4, int(0.2 * max(ln["glyph_h"] for ln in lines)))

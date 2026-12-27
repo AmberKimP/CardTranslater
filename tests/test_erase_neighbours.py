@@ -1,0 +1,246 @@
+"""글자 곁의 그림 테두리·장식 줄·이름표 장식은 남기고 글자만 지우는지 (합성 그림)."""
+
+from __future__ import annotations
+
+import cv2
+import numpy as np
+
+from app import erase, erase_text
+from app.typeset_slots import _center_left_block
+
+PAPER, INK = (250, 238, 205), (60, 45, 20)
+
+
+def _glyphs(img, y, xs, h=24, color=INK):
+    for x in xs:  # 획 두 개와 가로획으로 된 글자
+        img[y:y + h, x:x + 4] = color
+        img[y:y + h, x + 12:x + 16] = color
+        img[y + h // 2:y + h // 2 + 4, x:x + 16] = color
+
+
+def _paper(h=160, w=400):
+    return np.full((h, w, 3), PAPER, np.uint8)
+
+
+def test_picture_edge_right_above_title_is_not_erased():
+    img = _paper()
+    img[:44] = (90, 60, 40)
+    img[44:50] = (225, 165, 50)  # 그림 아래 금색 테두리, 글자와 4px
+    _glyphs(img, 54, range(100, 300, 24))
+    tm = erase_text.text_mask(img, (10, 48, 390, 150))
+    out, _used, _m = erase_text.fill_text(img, tm)
+    assert tm.core.any() and np.array_equal(out[:50], img[:50])
+    assert np.abs(out[54:80, 90:310].astype(int) - PAPER).max() < 20
+
+
+def test_title_touching_ornate_rule_is_still_text():
+    img = _paper(160, 600)
+    xs = list(range(60, 540, 24))
+    _glyphs(img, 60, xs, h=20)
+    img[90:92, 40:560] = INK  # 제목 바로 밑 가는 줄
+    plain = erase_text.text_mask(img, (5, 5, 595, 155)).core[58:82].sum()
+    for x in (xs[2], xs[3], xs[9]):  # y·p·g의 꼬리가 줄에 닿는다
+        img[78:91, x:x + 4] = INK
+    tm = erase_text.text_mask(img, (5, 5, 595, 155))
+    assert tm.core[58:78].sum() > 0.7 * plain * 20 / 24
+    # 가운데 ▽와 양 끝 ◇가 있는 장식 줄은 남긴다
+    img = _paper(160, 600)
+    _glyphs(img, 40, xs, h=20)
+    img[90:92, 40:560] = INK
+    for i in range(10):
+        img[92 + i, 285 + i:289 + i] = img[92 + i, 311 - i:315 - i] = INK
+        img[86 + i, 24:34] = INK
+        img[86 + i, 566:576] = INK
+    assert not erase_text.text_mask(img, (5, 5, 595, 155)).core[80:].any()
+
+
+def test_rule_touched_by_letter_is_bridged():
+    img = _paper()
+    img[80:82] = (110, 110, 140)
+    mask = np.zeros(img.shape[:2], bool)
+    mask[70:95, 190:205] = True
+    filled = img.copy()
+    filled[mask] = PAPER
+    out = erase_text.bridge_rules(img, filled, mask, 20)
+    assert np.array_equal(out, img)
+    img[80:82, 200:] = PAPER  # 한쪽에만 있는 선은 잇지 않는다
+    filled = img.copy()
+    filled[mask] = PAPER
+    assert np.array_equal(erase_text.bridge_rules(img, filled, mask, 20), filled)
+
+
+def test_only_symmetric_band_ends_are_ornaments():
+    keep = np.zeros((60, 300), bool)
+    for x in (100, 130, 160, 180):
+        keep[15:45, x:x + 20] = True
+    keep[25:35, 20:30] = keep[25:35, 270:280] = True
+    one = keep.copy()
+    assert len(erase_text._drop_band_ornaments(keep, (0, 0, 300, 60))) == 2
+    assert not keep[:, :90].any() and not keep[:, 210:].any() and keep[:, 100:200].any()
+    one[:, 270:280] = False  # 한쪽에만 있으면 글자(문장 부호)일 수 있다
+    before = one.copy()
+    assert erase_text._drop_band_ornaments(one, (0, 0, 300, 60)) == [] and np.array_equal(one, before)
+
+
+def test_partly_bold_source_makes_the_rest_regular():
+    lines = [{"bold": True, "weight": 0.16, "glyph_h": 13.0}, {"bold": True, "weight": 0.19, "glyph_h": 13.0}]
+    erase._bold_from_source("plain text\n<b>Phase:</b> more", lines)
+    erase_text._even_bold(lines)
+    assert [ln["bold"] for ln in lines] == [False, False]
+    lines = [{"bold": True}, {"bold": False}]
+    erase._bold_from_source("Title\n<b>sub</b>", lines)  # 줄 전체 표시만 있으면 표시 없는 줄은 잰 굵기 그대로
+    assert [ln["bold"] for ln in lines] == [True, True] and "bold_src" not in lines[0]
+    lines = [{"keep": True}, {"bold": False}, {"bold": True}]  # 아이콘만 있는 줄은 빼고 맞춘다
+    erase._bold_from_source("[[coin]]\n<b>Head</b>\n<b>Phase:</b> more", lines)
+    assert [ln.get("bold") for ln in lines] == [None, True, False]
+    same = [{"bold": True}]
+    erase._bold_from_source("plain", same)  # 표시가 없으면 잰 굵기 그대로
+    assert same == [{"bold": True}]
+
+
+def test_latin_source_block_is_not_moved():
+    # 영문이면 배치 값을 보지 않고 바로 돌아온다 (ctx=None이면 옮기려 할 때 오류)
+    _center_left_block(None, [{"st": type("S", (), {"align": "left"})()}], [], False, "Draw 1 card.\n[[coin]] gain")
+
+
+def test_lines_outside_region_are_reported():
+    from app import compose_check
+
+    src = "[[coin]]\nあいうえお\nかきくけこ\nさしすせそ\n2"
+    assert erase._missing_lines(src, [{}, {}, {"protected": True}, {"keep": True}]) == 1
+    assert erase._missing_lines(src, [{}, {}, {}]) == 0 and erase._missing_lines(src, [{}, {}], kept=1) == 0
+    assert erase._missing_lines(None, []) == 0
+    assert erase._missing_lines("あいう\nA-065", [{}, {"protected": True}]) == 0  # 카드 번호까지 읽은 원문
+    assert erase._missing_lines("あいう\nかきく", [{}, {"keep": True, "keep_para": True}]) == 0  # 일부러 남긴 문단
+    reg = {"erase": {"text_mask": {"missing_lines": 1}}}
+    assert compose_check.STATUS_NOT_ERASED in compose_check.issues(reg, {"drawn": True})
+    assert compose_check.issues(reg, {"drawn": False}) == []
+
+
+def test_band_label_keeps_its_own_colour_when_filled():
+    img = _paper(200, 400)
+    img[20:60, 60:340] = (185, 75, 90)  # 색 띠 이름표와 종이 위 본문이 한 영역에
+    _glyphs(img, 28, range(120, 280, 24), color=(255, 255, 255))
+    _glyphs(img, 110, range(60, 340, 24))
+    mask = np.zeros(img.shape[:2], bool)
+    mask[27:53, 119:281] = mask[109:135, 59:341] = True
+    tm = erase_text.TextMask(mask, mask, False, 0.0, 24.0)
+    for mode in ("solid", "pattern"):
+        out, _u, _m = erase_text.fill_text(img, tm, mode)
+        assert np.abs(out[30:50, 120:280].astype(int) - (185, 75, 90)).max() < 12
+        assert np.abs(out[112:132, 62:338].astype(int) - PAPER).max() < 12
+
+
+def test_line_ending_on_another_ground_keeps_that_ground():
+    img = _paper(120, 420)
+    img[:, 340:] = (120, 180, 230)  # 줄 끝이 걸친 다른 색 칸 (둘레의 30% 이하)
+    clean = img.copy()
+    _glyphs(img, 50, range(30, 400, 24))
+    mask = np.zeros(img.shape[:2], bool)
+    for x in range(30, 400, 24):
+        mask[49:75, x - 1:x + 17] = True
+    tm = erase_text.TextMask(mask, mask, False, 0.0, 24.0)
+    for mode in ("solid", "pattern"):
+        out, _u, _m = erase_text.fill_text(img, tm, mode)
+        off = np.abs(out.astype(int) - clean).max(axis=2) > 40
+        assert off[:, 360:].sum() < 40, mode
+
+
+def test_line_ending_in_small_colour_box_keeps_the_box():
+    for height in (36, 44, 60):  # 글자를 조금 넘는 색 칸에 줄 끝이 걸친다 (글자 찾기부터 이어서)
+        img = _paper(200, 480)
+        top = 52 - height // 2
+        img[top:top + height, 330:440] = (120, 180, 230)
+        clean = img.copy()
+        for y in (40, 90, 130):
+            _glyphs(img, y, range(30, 430 if y == 40 else 320, 24))
+        tm = erase_text.text_mask(img, (5, 5, 475, 195))
+        out, _u, _m = erase_text.fill_text(img, tm)
+        off = (np.abs(out.astype(int) - clean).max(axis=2) > 40) & tm.mask  # 채운 자리만 본다 (글자 찾기는 다른 일)
+        assert tm.mask[40:64, 345:430].any() and off[:, 345:430].sum() < 60, height
+
+
+def test_keeping_band_ornaments_does_not_bring_back_other_pixels(monkeypatch):
+    img = _paper(60, 300)
+    core = np.zeros((60, 300), bool)
+    for x in (100, 130, 160, 180):
+        core[15:45, x:x + 20] = True
+    core[25:35, 20:30] = core[25:35, 270:280] = True
+    core[2:8, 280:298] = True  # 보호해서 지울 자리에서 뺀 카드 번호
+    mask = core.copy()
+    mask[2:8, 280:298] = False
+    tm = erase_text.TextMask(mask, core, False, 0.0, 30.0)
+    monkeypatch.setattr(erase_text, "band_around", lambda _img, _ln: [0, 10, 300, 60])
+    assert erase_text.keep_band_ornaments(img, tm, [{}]) and len(tm.ornaments) == 2
+    assert not tm.mask[:10].any() and not tm.mask[:, :90].any() and tm.mask[20:40, 100:120].all()
+
+
+def test_line_tails_without_lines_is_empty():
+    core = np.ones((20, 20), bool)
+    assert not erase_text._line_tails(core, [], np.zeros((20, 20), bool)).any()
+
+
+def test_dashes_around_band_text_and_close_letters_are_erased():
+    keep = np.zeros((60, 300), bool)
+    for x in (100, 130, 160, 180):
+        keep[15:45, x:x + 20] = True
+    keep[28:32, 20:40] = keep[28:32, 260:280] = True  # ‘- 글 -’
+    assert erase_text._drop_band_ornaments(keep, (0, 0, 300, 60)) == []
+
+
+def test_bold_marks_across_lines_and_outer_punctuation():
+    lines = [{"bold": True}, {"bold": True}, {"bold": True}]
+    erase._bold_from_source("<b>first line\nsecond line</b>。\nplain <b>word</b>", lines)
+    assert [ln["bold"] for ln in lines] == [True, True, False]
+
+
+def test_merged_bold_word_is_text_but_big_picture_is_not():
+    def piece(x, w, h, color=INK, fill=0.5):
+        mask = np.zeros((h, w), bool)
+        mask[:, :max(1, int(w * fill))] = True
+        return erase_text._Piece(mask, x, 50, np.array(color, np.float32), int(mask.sum()))
+
+    letters = [piece(x, 12, 14) for x in range(4, 116, 8)]
+    word = piece(120, 60, 14)  # 저해상도에서 한 덩어리로 붙은 굵은 낱말
+    other = [piece(200, 60, 40), piece(200, 60, 14, color=(200, 60, 60)), piece(200, 60, 14, fill=1.0)]
+    kept, _glyph, _lines = erase_text._drop_divider_parts(letters + [word] + other, [], (0, 0, 400, 120))
+    assert len(kept) == len(letters) + 1 and any(c is word for c in kept)
+
+
+def test_big_title_close_under_a_picture_is_filled_with_paper():
+    """큰 제목이 그림 테두리에 4px로 붙으면 둘레의 35%가 그림이라 테두리 색이 제목 자리로 번졌다."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    for size, thick in ((60, 8), (90, 8)):
+        font = ImageFont.load_default(size)
+        w, h, y = size * 12, size * 4, int(1.2 * size)
+        im = Image.new("RGB", (w, h), PAPER)
+        d = ImageDraw.Draw(im)
+        d.rectangle((0, 0, w, y - thick - 1), fill=(90, 60, 40))
+        d.rectangle((0, y - thick, w, y - 1), fill=(225, 165, 50))
+        clean = np.array(im).astype(int)
+        bold = size // 20  # 테두리 굵기만큼 내려 간격을 4px로 맞춘다
+        x = size  # 테두리를 두른 글자끼리 붙지 않게 한 글자씩
+        for ch in "HEAVY TITLE":
+            d.text((x, y + 4 + bold), ch, font=font, fill=INK, anchor="lt", stroke_width=bold)
+            x += int(font.getlength(ch)) + 3 * bold
+        img = np.array(im)
+        core = np.abs(img.astype(int) - clean).max(axis=2) > 30
+        mask = cv2.dilate(core.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+        mask[:y] = False
+        tm = erase_text.TextMask(mask, core, False, 0.0, 0.75 * size)
+        out = erase_text.fill_text(img, tm)[0].astype(int)
+        assert int(((np.abs(out - clean).max(axis=2) > 40) & mask).sum()) <= 40
+
+
+def test_thin_line_on_the_region_edge_is_not_text():
+    keep = np.zeros((120, 600), bool)
+    keep[10:12, 20:580] = True  # 영역 위 끝이 그림 테두리를 2px 물었다
+    keep[14:60, 100:112] = keep[10:12, 300:320] = True
+    inbox = np.zeros_like(keep)
+    inbox[10:110, 10:590] = True
+    line = erase_text._edge_lines(keep, inbox, 60.0)
+    assert line[10:12, 20:580].all() and not line[12:].any()
+    keep[10:12] = False
+    keep[10:12, 300:360] = True  # 글자 윗변만큼 짧은 줄은 글자다
+    assert not erase_text._edge_lines(keep, inbox, 60.0).any()
