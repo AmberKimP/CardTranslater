@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+import numpy as np
 import pytest
 from PySide6.QtCore import QPointF, QSize, Qt
 from PySide6.QtGui import QPixmap
@@ -1479,6 +1480,7 @@ def test_dictionary_shapes_are_measured_again_only_when_the_picture_changes(qapp
 
     from app import icons
 
+    monkeypatch.setattr(service, "warm_regions", lambda *_a, **_k: 0)  # 뒤에서 미리 셈하는 것과 섞어 세지 않게
     info, _fd, _files, _v = _viewer(qapp, tmp_path, pages=1, name="shape")
     png = icons.icons_dir(info) / "dot.png"
     png.parent.mkdir(parents=True, exist_ok=True)
@@ -1587,3 +1589,100 @@ def test_rest_of_the_icons_stay_when_answered_no(qapp, tmp_path, monkeypatch):
 def test_box_around_the_only_icon_asks_nothing(qapp, tmp_path, monkeypatch):
     asked, left = _store(qapp, tmp_path, monkeypatch, "[[?]]", 0)
     assert asked == [] and left == [0]
+
+
+# ---------------------------------------------------------------- 다음 카드의 자리를 미리 계산
+def _until(cond, ms=5000):
+    for _ in range(ms // 20):
+        if cond():
+            return True
+        QTest.qWait(20)
+    return cond()
+
+
+def test_next_problem_region_is_measured_in_the_background(qapp, tmp_path, monkeypatch):
+    import threading
+
+    calls, me = [], threading.get_ident()
+    monkeypatch.setattr(service, "warm_regions", lambda _p, places, rows, stale: calls.append(
+        (threading.get_ident() != me, [r["page"] for r in places], [r["page"] for r in rows])))
+    _info, _fd, _files, v = _viewer(qapp, tmp_path, pages=3)
+    assert _until(lambda: calls and v._warm_job is None)
+    assert calls[0] == (True, [2], [1, 2])
+    v._select(v._target("next"))
+    assert _until(lambda: len(calls) == 2 and v._warm_job is None)
+    assert calls[1][1] == [3]
+    v.close()
+
+
+def test_moving_on_stops_the_old_measuring_and_starts_again(qapp, tmp_path, monkeypatch):
+    import threading
+
+    go, calls, stopped = threading.Event(), [], []
+
+    def warm(_p, places, _rows, stale):
+        calls.append([r["page"] for r in places])
+        if len(calls) == 1:
+            go.wait(5)
+            stopped.append(stale())
+    monkeypatch.setattr(service, "warm_regions", warm)
+    _info, _fd, _files, v = _viewer(qapp, tmp_path, pages=3)
+    assert _until(lambda: len(calls) == 1)
+    v._select(v._target("next"))
+    v._select(v._target("next"))  # 여러 번 옮겨도 마지막 자리에서 한 번만 더
+    go.set()
+    assert _until(lambda: len(calls) == 2 and v._warm_job is None)
+    assert stopped == [True] and calls[1] == [1]
+    v.reject()
+    v._warm_soon()
+    assert v._warm_job is None  # 닫은 뒤에는 시작하지 않는다
+
+
+def test_warm_regions_fills_the_caches_and_survives_errors(tmp_path):
+    from app import icons, icons_place
+
+    info, fd = _project(tmp_path, "warm", pages=1)
+    service.find_icons(info.dir, suggest=False)
+    occ = icons.load_scan(info.game_dir / "work" / "icons").occurrences[0].id
+    good = {"file_dir": fd, "page": 1, "region": "본문", "occ": occ}
+    icons._source_region.cache_clear()
+    assert service.warm_regions(info.dir, [good], []) == 1
+    assert icons._source_region.cache_info().currsize == 1  # 화면이 열 때 쓸 영역 그림
+    icons_place._ROWS_CACHE.clear()
+    assert service.warm_regions(info.dir, [good, {**good, "occ": "없음"}], [good, {**good, "region": "없음"}]) == 2
+    assert len(icons_place._ROWS_CACHE) == 1
+    assert service.warm_regions(info.dir, [good], [good], stale=lambda: True) == 0
+
+
+def test_warm_regions_measures_the_dictionary_pictures(tmp_path, monkeypatch):
+    """프로그램을 켜고 처음 상자를 저장할 때 사전 전체를 셈하느라 멈추지 않게. 옮기면 그림 한 장 사이에서 그만둔다."""
+    from app import icons
+
+    info, fd = _project(tmp_path, "warm", pages=1)
+    folder = icons.icons_dir(info)
+    folder.mkdir(parents=True, exist_ok=True)
+    rgba = np.zeros((20, 20, 4), np.uint8)
+    rgba[4:16, 4:16] = 255
+    for n in ("a", "b"):
+        icons.save_png(rgba, folder / f"{n}.png")
+    icons.save_dictionary(info, {"game": info.game, "icons": {n: {"file": f"{n}.png"} for n in ("a", "b", "gone")}})
+    monkeypatch.setattr(icons, "_shape_cache", {})
+    r = {"file_dir": fd, "page": 1, "region": "본문", "occ": None}
+    service.warm_regions(info.dir, [], [r], stale=lambda: bool(icons._shape_cache))
+    assert len(icons._shape_cache) == 1
+    service.warm_regions(info.dir, [], [])  # 아이콘이 있는 영역이 없어도
+    assert len(icons._shape_cache) == 2
+
+
+def test_closing_while_measuring_does_not_start_again(qapp, tmp_path, monkeypatch):
+    import threading
+
+    go, calls = threading.Event(), []
+    monkeypatch.setattr(service, "warm_regions", lambda _p, _places, _rows, stale: (calls.append(1), go.wait(5)))
+    _info, _fd, _files, v = _viewer(qapp, tmp_path, pages=3)
+    assert _until(lambda: calls)
+    v.reject()
+    go.set()
+    assert _until(lambda: v._warm_job is None)
+    QTest.qWait(100)
+    assert calls == [1]

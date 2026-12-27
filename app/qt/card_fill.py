@@ -16,7 +16,7 @@ from app import service
 from app.qt import card_icons
 from app.qt.card_nav import nk as _nk
 from app.qt.dialogs import file_label, set_hint
-from app.qt import source_text, ui_codes
+from app.qt import source_text, ui_codes, worker
 from app.qt.step_common import (ICON_TOKEN_RE, KEEP_LABEL, KEEP_UNDO_LABEL, as_text, diff_html, fill_icon_names,
                                 precise_index, reader_name, source_font)
 
@@ -219,6 +219,36 @@ class CardFillMixin:
         self._fill_view(reg)
         self._fill_source(reg, prefill)
         self._update_buttons()
+        self._warm_soon()
+
+    def _warm_soon(self) -> None:
+        """이 카드를 보는 동안 다음 문제 영역의 아이콘 자리와, 이 영역의 글 줄을 작업 스레드에서 미리 계산한다: 확정하고 넘어갈 때
+        0.4~2.8초씩, 상자를 저장할 때 1초쯤 화면이 멈췄다. 한 번에 하나만 돌고, 그 사이 옮겼으면 마지막 자리에서 다시 한다."""
+        self._warm_gen = self._warm_gen + 1
+        if self._warm_off or self._warm_job is not None:
+            return  # 도는 작업이 그만두고 끝나면 _warm_done이 지금 영역으로 다시 부른다
+        here = self._region()
+        after = self.nav.region(self._neighbor(self.key, +1, True, wrap=True))
+
+        def spec(r: dict) -> dict:
+            icons = r.get("icons") or []
+            return {"file_dir": r["file_dir"], "page": r["page"], "region": r["region"],
+                    "occ": icons[0]["occ"] if icons else None}
+
+        places = [spec(after)] if after is not None and after is not here else []
+        rows = [spec(r) for r in (here, after) if r is not None and r.get("icons")]
+        gen = self._warm_gen  # 둘 다 비어도 부른다: 아이콘이 없는 영역에 새로 더할 때도 사전 그림과 견준다
+        job = worker.Job(service.warm_regions, self.project_dir, places, rows, stale=lambda: self._warm_gen != gen,
+                         with_progress=False, chime=False, quiet=True)
+        self._warm_job = job
+        job.signals.done.connect(lambda _n, g=gen: self._warm_done(g))
+        job.signals.failed.connect(lambda _m, g=gen: self._warm_done(g))
+        worker.start(job)
+
+    def _warm_done(self, gen: int) -> None:
+        self._warm_job = None
+        if gen != self._warm_gen and not self._warm_off:
+            self._warm_soon()
 
     def _known_names(self, fd) -> list[str]:
         try:

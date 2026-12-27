@@ -79,6 +79,7 @@ class CardViewer(CardFillMixin, QDialog):
         self._refresh_pending = False  # 뒤에서 다시 읽기가 이 카드를 바꿨는데 사람이 조작 중이라 아직 다시 그리지 않음
         self._rereading = False
         self._loading = False
+        self._warm_gen, self._warm_job, self._warm_off = 0, None, False  # 자리 미리 계산 (_warm_soon)
         self._card_cache: dict[tuple, dict] = {}
         self._known: list[str] = []
         self.nav = CardNav()  # 카드·영역 목록과 이동 (Qt 없음)
@@ -1590,6 +1591,8 @@ class CardViewer(CardFillMixin, QDialog):
             return
         if self._leave_ok():
             super().done(r)
+            self._warm_off = True  # 닫았다: 도는 미리 계산은 다음 단계에서 그만둔다
+            self._warm_gen += 1
             if service.icon_review_due(self.project_dir):  # 고친 아이콘을 검증 엑셀에: 뒤에서 한 번 (조작마다 하면 멈춘다)
                 worker.start(worker.Job(service.flush_icon_review, self.project_dir, with_progress=False, chime=False))
 

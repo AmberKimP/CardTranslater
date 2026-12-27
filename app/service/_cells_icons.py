@@ -1181,6 +1181,53 @@ def icon_place(project_dir: Path | str, occ_id: str) -> dict:
     return {**p, "size": (img.shape[1], img.shape[0])}
 
 
+def warm_regions(project_dir: Path | str, places: list[dict], rows: list[dict], stale=lambda: False) -> int:
+    """카드 보기가 곧 할 자리 계산을 작업 스레드에서 미리 한다 (결과는 그림 내용·파일로 찾는 캐시에 남는다. 아무것도 고치지 않는다).
+    영역: {"file_dir", "page", "region", "occ"(그 영역의 아이콘 자리 하나 | None)}. places: 화면에 열 영역(icon_place),
+    rows: 상자를 저장하거나 다시 읽을 영역(글 줄·잉크, 지금 보는 영역이 먼저). 상자를 저장할 때 견주는 사전 그림의 모양도 셈한다
+    (프로그램을 켜고 처음 저장할 때 몇 초씩 멈췄다). stale()이면 그만둔다 (다른 카드로 옮겼다). 마친 영역 수."""
+    from app import icons, icons_place
+
+    def region_image(r: dict):
+        proj = load_project(Path(r["file_dir"]))
+        reg = next(x for x in proj.template.regions_for(int(r["page"])) if x.name == r["region"])
+        return icons.source_region(proj.source_pdf, int(r["page"]), reg)[0]
+
+    def place(r: dict) -> None:
+        if r.get("occ"):
+            icon_place(project_dir, r["occ"])
+        else:
+            region_image(r)
+
+    def row(r: dict) -> None:
+        img = region_image(r)
+        icons_place._found_rows(img)
+        for pic in (img, 255 - img):  # _nothing_between과 같은 크기 (큰 상자의 _alone_in_row도)
+            icons._ink(pic, min(img.shape[:2]) / 15)
+
+    def shapes() -> None:
+        info = workspace.load_project_info(project_dir)
+        for name, e in icons.load_dictionary(info)["icons"].items():
+            if stale():
+                return
+            p = icons.icons_dir(info) / e.get("file", f"{name}.png")
+            if p.exists():
+                icons._picture_shape(p)
+
+    steps = [(1, row, r) for r in rows[:1]] + [(1, place, r) for r in places]
+    steps += [(0, shapes, None)] + [(1, row, r) for r in rows[1:]]
+    done = 0
+    for n, fn, r in steps:
+        if stale():
+            break
+        try:
+            fn(r) if r is not None else fn()
+            done += n
+        except Exception as ex:  # noqa: BLE001 - 미리 하는 일이다: 못 하면 화면이 쓸 때 계산한다
+            log.debug("미리 계산하지 못함: %s (%s)", fn.__name__, type(ex).__name__)
+    return done
+
+
 CARD_OVERVIEW_DPI = 60
 
 
@@ -1872,6 +1919,7 @@ __all__ = [
     "icon_review",
     "icons_pending",
     "icon_place",
+    "warm_regions",
     "card_regions",
     "add_icon_box_region",
     "region_icon_image",
