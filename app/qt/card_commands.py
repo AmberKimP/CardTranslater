@@ -23,10 +23,12 @@ class CardCommands:
     def __init__(self, project_dir: Path | str, svc=None):
         self.project_dir = project_dir
         self.svc = svc or service
+        self.before_change = lambda: None  # 아이콘·이름을 바꾸기 직전에 부른다 (카드 보기가 ‘초기화’할 상태를 보관)
 
     # ------------------------------------------------------------ 확정된 아이콘 열기
     def open_entries(self, entries: list[dict], all_entries: list[dict]) -> dict[str, str]:
         """확정된 아이콘은 [[?]] 자리로 연 뒤 자리 id를 돌려준다 (그 영역 토큰 수는 그대로). all_entries: 그 영역의 아이콘."""
+        self.before_change()
         anchor = all_entries[0]["occ"] if all_entries else None
         out = {}
         for e in entries:
@@ -48,14 +50,17 @@ class CardCommands:
         self.svc.absorb_icon_run(self.project_dir, ids[host], [ids[o] for o in others])
 
     def restore(self, selected: list[dict]) -> None:
+        self.before_change()
         for e in selected:
             self.svc.restore_icon(self.project_dir, e["occ"])
 
     def absorb(self, host: str, occs: list[str]) -> None:
+        self.before_change()
         self.svc.absorb_icon_run(self.project_dir, host, list(occs))
 
     def set_box(self, occ: str, box) -> dict:
         """아이콘 자리 저장. 돌려줌 service.set_icon_box 결과 (run_unfound·order_conflict·boxed_number 등)."""
+        self.before_change()
         return self.svc.set_icon_box(self.project_dir, occ, box)
 
     def box_problem(self, occ: str, box) -> str:
@@ -67,16 +72,19 @@ class CardCommands:
             return ""
 
     def swap(self, occ: str, other: str) -> None:
+        self.before_change()
         self.svc.swap_icon_boxes(self.project_dir, occ, other)
 
     def add_box(self, reg: dict, all_entries: list[dict], cur_occ: str | None, box) -> dict:
         """원문에 없던 아이콘 넣기. 돌려줌 {"occ", "line", ...}."""
+        self.before_change()
         if all_entries:
             return self.svc.add_icon_box(self.project_dir, cur_occ or all_entries[0]["occ"], box)
         return self.svc.add_icon_box_region(self.project_dir, reg["file_dir"], reg["page"], reg["region"], box)
 
     def toggle_sentence(self, anchor: str, tis: list[int]) -> bool:
         """그 문장들을 원본 그대로 두기 ↔ 다시 한글화. 돌려줌: 이제 원본 그대로이면 True."""
+        self.before_change()
         keep = not self.svc.sentence_kept(self.project_dir, anchor, tis)
         self.svc.keep_sentence_original(self.project_dir, anchor, tis, keep)
         return keep
@@ -115,6 +123,7 @@ class CardCommands:
                 for x in targets]
 
     def stage_names(self, rows: list[dict]) -> None:
+        self.before_change()
         self.svc.stage_icon_names(self.project_dir, rows)
 
     # ------------------------------------------------------------ 확정

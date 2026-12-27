@@ -25,7 +25,7 @@ from app.jsonio import write_json
 from app import report
 from app.icons import drop_doubled_numbers
 from app.icons import style_for_compose as icon_style_for
-from app.project import ensure_not_source, load_project, parse_page_spec, sha256_file
+from app.project import ensure_not_source, load_project, open_upright, parse_page_spec, sha256_file
 from app.typeset_layout import wrap_sentence_fonts
 from app.font_files import resolve as resolve_font
 from app.typeset import ROOT, TextStyle, _bold_variant, finalize, typeset_region, typeset_tags
@@ -155,12 +155,16 @@ def _region_style(name: str, reg: dict, base_dir: Path, styles: dict | None, fon
     return style_d, chosen, missing
 
 
+def _has_text(ko) -> bool:
+    """넣을 번역이 있나 (태그 칸은 라벨마다 한 줄 목록)."""
+    return any(str(t).strip() for t in ko) if isinstance(ko, list) else bool(str(ko or "").strip())
+
+
 def _tag_as_text(reg: dict, entry: dict | None = None) -> bool:
     """지우기가 단색 라벨을 못 찾아 글자 영역처럼 지운 태그 영역인가 (erase: tag_plain, 줄 모양 기록이 있음).
     넣을 번역이 없으면(태그가 없는 카드) 예전처럼 태그 방식(‘라벨 없음’): 글자 방식이면 ‘번역 없음’으로 알린다."""
     if entry is not None:
-        ko = entry.get("ko")
-        if not (any(str(t).strip() for t in ko) if isinstance(ko, list) else str(ko or "").strip()):
+        if not _has_text(entry.get("ko")):
             return False
     return bool(reg.get("tag_plain")) and not reg.get("tag_labels") and bool(reg.get("text_layout"))
 
@@ -285,10 +289,14 @@ def _compose_by_layout(page: pymupdf.Page, src_page: pymupdf.Page, rect: pymupdf
     return False, rect
 
 
+BLANK_SIZE_PT = 7.0  # 원문이 없는 칸에 적은 번역의 크기 (다른 카드에서도 잰 글자가 없을 때)
+
+
 def _compose_region_box(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict, name: str, rect: pymupdf.Rect,
                         work: pymupdf.Rect | None, text, style_d: dict, tl: dict, entry: dict, base_dir: Path,
-                        region_erase: dict | None, rec: dict) -> None:
-    """영역 전체를 한 칸으로: 원본에서 잰 원문 잉크 높이·위치로 넣는다. 기록은 rec에."""
+                        region_erase: dict | None, rec: dict, source_blank: bool = False) -> None:
+    """영역 전체를 한 칸으로: 원본에서 잰 원문 잉크 높이·위치로 넣는다. 기록은 rec에.
+    source_blank: 원문이 없는 칸에 사람이 적은 번역. 잴 글자가 없어 다른 카드의 글자 높이(없으면 BLANK_SIZE_PT)로 넣는다."""
     rot = int(style_d.get("rotate", 0)) % 360
     mrect = _clip_x1(rect | work if work else rect, work) & src_page.rect
     keep_pt = (region_erase or {}).get(name, {}).get("keep_ink_taller_than_pt")
@@ -299,13 +307,17 @@ def _compose_region_box(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict, 
         # 돌린 틀 좌표: 잴 때 쓴 사각형(mrect)의 중심 둘레로 180도. 그릴 사각형도 틀로 옮긴다.
         pivot = ((mrect.x0 + mrect.x1) / 2, (mrect.y0 + mrect.y1) / 2)
         draw_rect = _rot_rect(draw_rect, pivot)
-    if ink.bbox and style_d.get("align", "left") == "left":
+    if ink.bbox and not source_blank and style_d.get("align", "left") == "left":
         draw_rect.x0 = max(draw_rect.x0, ink.bbox[0])
-    top = ink.lines[0][0] if ink.lines else None
+    top = ink.lines[0][0] if ink.lines and not source_blank else None
     if top is not None and top < draw_rect.y0:
         draw_rect.y0 = top
     ink_h, pitch_ = ink.glyph_height, ink.line_pitch
     typ = (meta.get(TYPICAL_KEY) or {}).get(name)
+    if source_blank:
+        ink_h, pitch_ = typ, None
+        if not (typ or tl.get("size_pt")):
+            tl = {**tl, "size_pt": BLANK_SIZE_PT}
     if typ and ink_h and ink_h > TYPICAL_MAX * typ and not tl.get("size_pt"):
         # 잰 ‘글자 높이’가 같은 영역 다른 카드들의 글자 높이보다 훨씬 크다: 글자 대신 큰 그림(아이콘·건물 그림)을 쟀다.
         # 그 크기로 넣으면 글이 그림만큼 커진다 (1쪽): 다른 카드의 원문 글자 높이로 넣는다
@@ -429,7 +441,8 @@ def _compose_text_region(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict,
         rec.update(status=[STATUS_NO_TRANSLATION], lines=[], line_boxes_pt=[], overflow_text="", errors=[],
                    drawn=False, draw_rect_pt=[round(v, 3) for v in rect])
         return
-    _compose_region_box(page, src_page, meta, name, rect, work, text, style_d, tl, entry, base_dir, region_erase, rec)
+    _compose_region_box(page, src_page, meta, name, rect, work, text, style_d, tl, entry, base_dir, region_erase, rec,
+                        source_blank=bool(reg.get("source_blank")))
 
 
 def compose_page(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict, card: dict | None,
@@ -470,9 +483,12 @@ def compose_page(page: pymupdf.Page, src_page: pymupdf.Page, meta: dict, card: d
             rec["font_missing"] = missing
         if off and (reg.get("text_layout") or {}).get("frames_pt"):  # 테두리는 옮겨지지 않는다: 그 낱말은 제자리에
             reg = {**reg, "text_layout": {**reg["text_layout"], "frame_shift": off}}
-        if reg.get("kind") == "tag_pills" and not _tag_as_text(reg, entry):
+        if reg.get("source_blank") and not _has_text(entry.get("ko")):  # 원문이 없는 칸은 번역도 없는 것이 정상이다
+            rec.update(status=[], lines=[], line_boxes_pt=[], overflow_text="", errors=[], drawn=False,
+                       draw_rect_pt=[round(v, 3) for v in rect])
+        elif reg.get("kind") == "tag_pills" and not reg.get("source_blank") and not _tag_as_text(reg, entry):
             _compose_tag_region(page, src_page, reg, entry, style_d, tl, base_dir, rec)
-        elif reg.get("kind") == "tag_pills":  # 단색 라벨이 없어 글자처럼 지운 태그 영역: 글자 영역처럼 줄 자리에
+        elif reg.get("kind") == "tag_pills":  # 단색 라벨이 없는 태그 영역(글자처럼 지웠거나 원문이 빈 칸): 글자 영역처럼 줄 자리에
             rec["tag_as_text"] = True
             _compose_text_region(page, src_page, meta, reg, name, _tag_entry_as_text(entry, reg), style_d, rect,
                                  work, tl, base_dir, region_erase, sentence_fonts, rec)
@@ -756,8 +772,8 @@ def run_compose(project_dir: Path, erase_run: Path, pages_spec: str | None, run_
     t_start = time.monotonic()
 
     def serial():
-        src_doc = pymupdf.open(stream=src_path.read_bytes(), filetype="pdf")
-        er_doc = pymupdf.open(stream=erased_path.read_bytes(), filetype="pdf")
+        src_doc = open_upright(src_path)
+        er_doc = open_upright(erased_path)
         try:
             return _compose_chunk(project_dir, project, src_doc, er_doc, todo, metas, cards, run_dir, new_pdf,
                                   _p, cancel, up_cfg)
@@ -1102,8 +1118,8 @@ def _compose_part(pages: list[int], k: int, project_dir: str, erase_run: str, me
 
     project = load_project(Path(project_dir))
     tick = tick_progress()
-    src_doc = pymupdf.open(stream=project.source_pdf.read_bytes(), filetype="pdf")
-    er_doc = pymupdf.open(stream=erased_pdf_path(Path(erase_run)).read_bytes(), filetype="pdf")
+    src_doc = open_upright(project.source_pdf)
+    er_doc = open_upright(erased_pdf_path(Path(erase_run)))
     try:
         out = _compose_chunk(project_dir, project, src_doc, er_doc, pages, metas, cards, Path(run_dir),
                              Path(run_dir) / f".part-{k:03d}.pdf",

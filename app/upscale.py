@@ -294,7 +294,7 @@ def upscale_page(page, meta: dict, cfg: dict, session=None, cancel=None) -> dict
     if any(doc.xref_get_key(bg.xref, k)[0] != "null" for k in ("SMask", "Mask")):
         return {"skipped": "투명 마스크가 있는 배경 그림"}  # 바꿔 넣으면 마스크가 사라진다
     try:
-        base = load_image_rgb(doc, bg.xref)
+        base = load_image_rgb(doc, bg.xref, bg.turns)
     except NotImplementedError as e:  # CMYK 등: 색을 바꾸지 않으려고 그대로 둔다
         return {"skipped": str(e)}
     if (base.shape[1], base.shape[0]) != tuple(bg.size):
@@ -341,7 +341,7 @@ def upscale_page(page, meta: dict, cfg: dict, session=None, cancel=None) -> dict
     sx, sy = size[0] / bg.size[0], size[1] / bg.size[1]
     filt = doc.xref_get_key(bg.xref, "Filter")[1]
     # 같은 xref에 바꿔 넣는다: 쪽의 그리기 명령(cm)은 그대로라 같은 자리·크기에 더 촘촘한 그림이 그려진다
-    _put_image(page, bg.xref, big, jpeg="DCT" in filt or "JPX" in filt)
+    _put_image(page, bg.xref, np.rot90(big, bg.turns), jpeg="DCT" in filt or "JPX" in filt)
     for xref, box in patches:  # 패치도 같은 자리에 키운 배경의 그 부분으로 (그리는 순서 그대로, 무손실)
         pw, ph = max(1, int(round((box[2] - box[0]) * sx))), max(1, int(round((box[3] - box[1]) * sy)))
         _put_image(page, xref, _patch_pixels(big, box, (sx, sy), (pw, ph)), jpeg=False)

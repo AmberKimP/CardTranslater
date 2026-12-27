@@ -95,6 +95,9 @@ class BackgroundImage:
     # 이미지 단위 사각형 -> 페이지 좌표(pt, 위가 0) 행렬 (a, b, c, d, e, f).
     # 단위 (s, t)의 t는 위에서부터. 없으면 bbox에 축 정렬로 놓인 것으로 본다.
     transform: tuple | None = None
+    # 그림이 쪽에 시계 방향 90도씩 몇 번 돌아 놓였나 (스캐너가 붙인 /Rotate를 바로 세운 쪽). size·transform과 모든 픽셀
+    # 좌표는 바로 세운 그림 기준이고, 저장된 그림을 읽고 쓸 때만 돌린다 (load_image_rgb, upscale).
+    turns: int = 0
 
     @property
     def rotated(self) -> bool:
@@ -177,18 +180,24 @@ def find_background_image(page, infos: list | None = None) -> BackgroundImage:
         cover = area(intersect(bbox, prect)) / area(prect)
         if cover < 0.9:
             continue
-        a, b, c, d, _, _ = info["transform"]
+        m, size = tuple(info["transform"]), (info["width"], info["height"])
+        turns = round(math.degrees(math.atan2(m[1], m[0])) / 90) % 4
+        for _ in range(turns):  # 바로 세운 그림의 단위 좌표 (s', t') = (1 - t, s)로 바꾼 행렬
+            a, b, c, d, e, f = m
+            m, size = (-c, -d, a, b, e + c, f + d), (size[1], size[0])
+        a, b, c, d, _, _ = m
         # Acrobat이 기울어진 스캔을 바로 세우려고 이미지를 조금 돌려 놓은 경우(1~2도)는 지원한다.
         if a <= 0 or d <= 0 or a * d - b * c <= 0 or abs(math.degrees(math.atan2(b, a))) > MAX_BG_ROTATION_DEG:
             raise NotImplementedError(f"크게 회전·반전된 배경 이미지는 아직 지원하지 않습니다: {info['transform']}")
         if best is None or cover > best[0]:
-            best = (cover, BackgroundImage(xref, bbox, (info["width"], info["height"]), tuple(info["transform"])))
+            best = (cover, BackgroundImage(xref, bbox, size, m, turns))
     if best is None:
         raise RuntimeError(NO_BACKGROUND_MSG)
     return best[1]
 
 
-def load_image_rgb(doc, xref: int) -> np.ndarray:
+def load_image_rgb(doc, xref: int, turns: int = 0) -> np.ndarray:
+    """그림의 픽셀 (RGB). turns: BackgroundImage.turns — 쪽에 보이는 방향으로 바로 세워 돌려준다."""
     import pymupdf
 
     pix = pymupdf.Pixmap(doc, xref)
@@ -196,7 +205,7 @@ def load_image_rgb(doc, xref: int) -> np.ndarray:
         raise NotImplementedError(
             f"RGB가 아닌 배경 이미지(cs={pix.colorspace}, alpha={pix.alpha})는 아직 지원하지 않습니다 (CMYK 보존 규칙)"
         )
-    return np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n).copy()
+    return np.rot90(np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, pix.n), -turns).copy()
 
 
 def render_on_image_grid(page, bg: BackgroundImage, base: np.ndarray) -> tuple[np.ndarray, list[str]]:
@@ -423,7 +432,7 @@ def _tag_labels_in(rect_pt: Box, protect_pt: list, bg: BackgroundImage, before: 
 def detect_tag_labels(page, template: RegionTemplate, region: Region) -> list[dict]:
     """원본 쪽에서 태그 라벨의 색·위치를 잰다 (지우지 않음). [{"color": "#rrggbb", "bbox_pt": [...]}, ...]"""
     bg = find_background_image(page)
-    raw = load_image_rgb(page.parent, bg.xref)
+    raw = load_image_rgb(page.parent, bg.xref, bg.turns)
     before, _ = render_on_image_grid(page, bg, raw)
     prect: Box = tuple(page.rect)
     protect_pt = [ratio_to_pt(p.rect, prect) for p in template.protect]
@@ -669,7 +678,7 @@ def erase_page(page, template: RegionTemplate, sample: dict | None = None, seed:
 
         return erase_vector_page(page, template, sample, seed=seed, params=params, modes=modes, sources=sources,
                                  icon_templates=icon_templates, keep_lines=keep_lines)
-    raw = load_image_rgb(doc, bg.xref)
+    raw = load_image_rgb(doc, bg.xref, bg.turns)
     size = (raw.shape[1], raw.shape[0])
     before, w = render_on_image_grid(page, bg, raw)
     warnings += w

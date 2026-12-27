@@ -18,7 +18,7 @@ from app.jsonio import write_json
 from app import applog, eventlog, report
 from app.erase import erase_page, find_background_image, image_infos, load_image_rgb, render_on_image_grid
 from app.erase_fill import channel_max
-from app.project import ensure_not_source, load_project, parse_page_spec, sha256_file
+from app.project import ensure_not_source, load_project, open_upright, parse_page_spec, sha256_file
 from app.typeset_compose import safe_name
 from app.service import _base
 from app.service import _translate_erase
@@ -290,11 +290,10 @@ def _erase_chunk_pages(project, pages, run_dir, pdf_name, progress, cancel) -> t
     import pymupdf
 
     src_path = project.source_pdf
-    src_bytes = src_path.read_bytes()  # 원본은 메모리로만 읽는다
-    src_doc = pymupdf.open(stream=src_bytes, filetype="pdf")
+    src_doc = open_upright(src_path)  # 원본은 메모리로만 읽는다
     n = len(pages)
 
-    out_doc = pymupdf.open(stream=src_bytes, filetype="pdf")
+    out_doc = open_upright(src_path)
     cat_keep = _catalog_keys(out_doc)
     out_doc.select([p - 1 for p in pages])
     _restore_catalog_keys(out_doc, cat_keep)
@@ -342,10 +341,17 @@ def _erase_chunk_pages(project, pages, run_dir, pdf_name, progress, cancel) -> t
             srcs = {**srcs, **{k: v["source"] for k, v in keep_lines.items()}}  # 비게 된 남길 줄도 줄 수에 든다
         if skip:  # 아이콘(과 숫자·기호)만 있는 칸: 지우지도 한글을 넣지도 않고 원본 그대로 (메타에 없으면 한글 넣기도 건너뛴다)
             tpl.regions = [reg for reg in tpl.regions if reg.name not in skip]
+        # 원문이 빈 칸: 지울 글자가 없다. 지우면 배경 그림을 글자로 잘못 보고 갉아먹는다 (사람이 이 카드의 지우기 방식을 정한 칸은 지운다)
+        regs, blank = tpl.regions, set(_translate_erase.blank_regions(srcs)) - set(skip)
+        leave = blank - set(card_modes.get(str(pno)) or {})
+        tpl.regions = [reg for reg in regs if reg.name not in leave]
         with applog.context(프로젝트=project.root.name, 쪽=pno):
             r = erase_page(out_doc[i], tpl, project.samples.get(pno), seed=pno,
                            modes=card_modes.get(str(pno)), sources=srcs, icon_templates=templates,
                            keep_lines=keep_lines, icon_boxes=conf_boxes)
+        done = {m["name"]: m for m in r.meta["regions"]}  # 남긴 칸도 메타에는 넣는다 (결과 보기에서 번역을 직접 넣을 수 있게)
+        r.meta["regions"] = [{**(done.get(reg.name) or _untouched_region(reg, r.meta)),
+                              **({"source_blank": True} if reg.name in blank else {})} for reg in regs]
         if skip:
             r.meta["icon_only_regions"] = skip
         if whole:  # 결과 보기에서 알린다 (아이콘 문단만 남기려 했는데 칸 전체가 원본 그대로)
@@ -376,6 +382,20 @@ def _erase_chunk_pages(project, pages, run_dir, pdf_name, progress, cancel) -> t
         check.close()
         src_doc.close()
     return page_metas, box_checks
+
+
+def _untouched_region(reg, meta: dict) -> dict:
+    """지우지 않은 영역의 메타 (erase_page가 적는 것 중 자리·서식만). meta: 그 쪽의 지우기 메타."""
+    from app.regions import px_box_outer, ratio_to_pt
+
+    rect = [round(v, 3) for v in ratio_to_pt(reg.rect, tuple(meta["page_rect_pt"]))]
+    w, h = meta["background_image"]["size_px"]
+    px = px_box_outer(ratio_to_pt(reg.rect, (0.0, 0.0, float(w), float(h))), (w, h))
+    return {"name": reg.name, "kind": reg.kind, "rect_ratio": reg.rect.to_dict(), "rect_pt": rect, "work_rect_pt": rect,
+            "work_rect_px": list(px), "style_defaults": reg.style,
+            "text_layer": {"present": False, "spans": [], "size_pt": None, "color": None, "union_bbox_pt": None},
+            "tag_labels": [] if reg.kind == "tag_pills" else None, "inline_images_pt": [], "image_text_box_pt": None,
+            "warnings": []}
 
 
 def _erase_part(pages: list[int], k: int, project_root: str, run_dir: str) -> tuple[list, list]:
@@ -426,7 +446,7 @@ def _erase_parallel(project, pages, run_dir, pdf_name, workers, progress, cancel
             missed.append(i)
     parallel.merge_parts(run_dir, len(parts), out_pdf, on_page=remap)  # 합친 쪽이 묶음 쪽과 똑같이 그려지는지도 확인
     if missed:  # 옮기지 못한 쪽만 예전 방법으로 (원본과 합친 파일에서 다시 찾는다)
-        src_doc = pymupdf.open(project.source_pdf)
+        src_doc = open_upright(project.source_pdf)
         check = pymupdf.open(out_pdf)
         try:
             for i in missed:
@@ -556,10 +576,10 @@ def _verify_pages(pymupdf, pages, page_metas, results, src_doc, check, run_dir, 
                 after = cv2.resize(after, (before.shape[1], before.shape[0]))
         else:
             bg = find_background_image(sp, s_infos)
-            raw = load_image_rgb(src_doc, bg.xref)
+            raw = load_image_rgb(src_doc, bg.xref, bg.turns)
             before, _ = render_on_image_grid(sp, bg, raw)
             bg_o = find_background_image(op, o_infos)
-            raw_o = load_image_rgb(check, bg_o.xref)
+            raw_o = load_image_rgb(check, bg_o.xref, bg_o.turns)
             after, _ = render_on_image_grid(op, bg_o, raw_o)
             if raw_o.shape != raw.shape:
                 page_metas[i]["warnings"].append(f"이미지 크기가 바뀜 {raw.shape} -> {raw_o.shape}")

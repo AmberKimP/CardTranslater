@@ -12,7 +12,7 @@ from app import formats
 from app import workspace
 from app.extract import KEEP_PARAGRAPHS
 from app.excel_io import cards_from_translation, review_xlsx_for  # noqa: F401 (font_plan도 쓰므로 엔진에 있다)
-from app.project import load_project
+from app.project import load_project, page_rotation
 from app.settings import SETTINGS_MODEL_ENGINES
 from app.service import _base
 from app.service import _erase_compose
@@ -241,6 +241,13 @@ def erase_sig(project, page: int, sources: dict, modes: dict | None, kept=(), ke
     skip = icon_only_regions(sources, kept)
     if skip:  # 아이콘만 있는 칸을 건너뛰게 된 뒤로는 예전에 지운 쪽도 다시 지운다 (없는 쪽은 서명이 그대로)
         d["icon_only"] = skip
+    names = {r["name"] for r in regs}
+    blank = [n for n in blank_regions(sources) if n in names and n not in skip]
+    if blank:  # 원문이 빈 칸을 지우지 않게 된 뒤로는(1.72.7) 예전에 지운 쪽도 다시 지운다
+        d["blank"] = blank
+    turned = page_rotation(project.source_pdf, page)
+    if turned:  # 돌려 놓은 쪽을 엉뚱한 자리에 지우던 것을 고친 뒤로는(1.72.7) 예전에 지운 쪽도 다시 지운다
+        d["page_rotation"] = turned
     if keep_lines:  # 아이콘 문단만 원본 그대로 둘 칸 (없으면 서명이 예전 그대로: 이미 지운 쪽을 괜히 다시 지우지 않는다)
         d["keep_lines"] = keep_lines
     if icon_boxes:  # 사람이 확정한 아이콘 자리 (1.29.0부터 지우기에 쓴다: 있는 쪽은 다시 지운다). 정수 pt로
@@ -308,6 +315,13 @@ def icon_only_regions(sources: dict | None, kept=()) -> list[str]:
         if isinstance(src, str) and TOKEN_RE.search(src) and is_icon_line(src):
             out.add(name)
     return sorted(out)
+
+
+def blank_regions(sources: dict | None) -> list[str]:
+    """읽었는데 글자가 하나도 없던 칸 이름 (아직 읽지 않은 칸 None은 아니다). 지우지 않고 원본 그대로 둔다."""
+    return sorted(name for name, src in (sources or {}).items()
+                  if (isinstance(src, str) and not src.strip())
+                  or (isinstance(src, list) and not any(str(t).strip() for t in src)))
 
 
 def set_keep_original(file_dir: Path | str, page: int, region: str, keep: bool = True) -> None:
@@ -965,6 +979,7 @@ __all__ = [
     "erase_sig",
     "KEEP_ORIGINAL",
     "erase_sources",
+    "blank_regions",
     "icon_only_regions",
     "set_keep_original",
     "set_keep_paragraphs",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import numpy as np
@@ -206,7 +207,7 @@ def test_leaving_with_edits_asks_and_cancel_stays(qapp, tmp_path, monkeypatch):
 
     info, fd, files, v = _viewer(qapp, tmp_path)
     v.edit.setPlainText("고침")
-    answers = iter([2, 1])  # 취소 -> 버리기
+    answers = iter([2, 1])  # 취소 -> 초기화
     monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: next(answers))
     v.nav_btns["next"].click()
     assert v.key[1] == 1 and v.edit.toPlainText() == "고침"
@@ -1686,3 +1687,150 @@ def test_closing_while_measuring_does_not_start_again(qapp, tmp_path, monkeypatc
     assert _until(lambda: v._warm_job is None)
     QTest.qWait(100)
     assert calls == [1]
+
+
+# ---------------------------------------------------------------- 확정하지 않고 떠나기 (확정 / 초기화 / 취소)
+def _icon_state(info, fd):
+    from app import icons
+
+    res = icons.load_scan(info.game_dir / "work" / "icons")
+    pages = {f.name: json.loads(f.read_text(encoding="utf-8"))["regions"] for f in (fd / "extract" / "pages").glob("*.json")}
+    return [dict(o.__dict__) for o in res.occurrences], res.groups, pages
+
+
+@pytest.mark.parametrize("leave", ["prev", "next", "next_card", "list", "close"])
+def test_leaving_with_unconfirmed_icon_name_asks(qapp, tmp_path, monkeypatch, leave):
+    from app.qt import card_viewer
+
+    info, fd, _files, v = _viewer(qapp, tmp_path)
+    before = _icon_state(info, fd)
+    v.show()
+    _type_name(qapp, v, "lily")
+    assert _icon_state(info, fd) != before
+    asked, answers = [], iter([2, 1])  # 취소 -> 초기화
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: asked.append(a[3]) or next(answers))
+
+    def go():
+        if leave == "close":
+            v.close_btn.click()
+        elif leave == "list":
+            v._select((str(fd), 2, "본문"))
+        else:
+            v.nav_btns[leave].click()
+
+    named = _icon_state(info, fd)
+    go()
+    assert [t for t, _r in asked[0]] == ["확정", "초기화", "취소"]
+    assert v.key[1] == 1 and v.isVisible() and _icon_state(info, fd) == named  # 취소: 그대로 머문다
+    go()
+    assert len(asked) == 2 and _icon_state(info, fd) == before
+    assert (not v.isVisible()) if leave == "close" else v.key[1] == 2
+    if leave != "close":
+        v.nav_btns["prev"].click()  # 고친 것이 없는 영역에서는 묻지 않는다
+        assert len(asked) == 2 and v.key[1] == 1
+        v.close()
+
+
+def test_leaving_can_confirm_the_icon_name(qapp, tmp_path, monkeypatch):
+    from app.qt import card_viewer
+
+    info, fd, _files, v = _viewer(qapp, tmp_path)
+    _type_name(qapp, v, "lily")
+    asked = []
+    monkeypatch.setattr(v, "_reread", lambda **k: None)
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: asked.append(1) or 0)
+    v.nav_btns["next"].click()
+    assert asked == [1] and v.key[1] == 2 and _source(fd, 1) == "AB[[lily]]CD"
+    v.close()
+    assert asked == [1]
+
+
+def test_reset_brings_back_a_deleted_icon_and_keeps_other_cards(qapp, tmp_path, monkeypatch):
+    from app import icons
+    from app.qt import card_viewer
+
+    info, fd, _files, v = _viewer(qapp, tmp_path)
+    before = _icon_state(info, fd)
+    v.icon_list.item(0).setSelected(True)
+    v.cmd.set_not_icon(v._entries, v._entries)
+    work = info.game_dir / "work" / "icons"
+    res = icons.load_scan(work)  # 그 사이 뒤에서 다른 쪽의 자리가 바뀌었다
+    other = next(o for o in res.occurrences if o.page == 2)
+    other.reason = "뒤에서 바뀜"
+    icons.save_scan(work, res)
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: 1)
+    v.nav_btns["next"].click()
+    after = _icon_state(info, fd)
+    assert [o for o in after[0] if o["page"] == 1] == [o for o in before[0] if o["page"] == 1]
+    assert next(o for o in after[0] if o["page"] == 2)["reason"] == "뒤에서 바뀜"
+    assert after[1] == before[1] and after[2] == before[2] and v.key[1] == 2
+    v.close()
+
+
+def test_unsaved_box_asks_before_leaving(qapp, tmp_path, monkeypatch):
+    from app.qt import card_viewer
+
+    info, fd, _files, v = _viewer(qapp, tmp_path)
+    before = _icon_state(info, fd)
+    v.view.new = (5, 5, 30, 30)
+    asked = []
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: asked.append(1) or 1)
+    v.nav_btns["next"].click()
+    assert asked == [1] and v.key[1] == 2 and v.view.new is None and _icon_state(info, fd) == before
+    v.close()
+
+
+def test_reset_keeps_what_was_confirmed_in_another_card(qapp, tmp_path, monkeypatch):
+    from app import icons
+    from app.qt import card_viewer
+
+    info, fd, _files, v = _viewer(qapp, tmp_path)
+    _type_name(qapp, v, "lily")
+    assert service.confirm_regions(info.dir, [(str(fd), 2, "본문")])["state"] == "confirmed"  # 목록 창에서
+    assert _source(fd, 2) == "AB[[lily]]CD"
+
+    def second():
+        res = icons.load_scan(info.game_dir / "work" / "icons")
+        o = next(o for o in res.occurrences if o.page == 2)
+        return dict(o.__dict__), res.groups[o.group]
+
+    confirmed = second()
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: 1)
+    monkeypatch.setattr(card_viewer, "show_error", lambda *a, **k: None)
+    v.nav_btns["next"].click()
+    assert second() == confirmed and _source(fd, 2) == "AB[[lily]]CD"
+    v._undo = None
+    v.close()
+
+
+def test_region_confirmed_in_the_list_is_not_asked_again(qapp, tmp_path, monkeypatch):
+    from app.qt import card_viewer
+
+    _info, fd, _files, v = _viewer(qapp, tmp_path)
+    _type_name(qapp, v, "lily")
+    v.confirmed_elsewhere([(str(fd), 2, "본문")])
+    assert v._undo is not None
+    v.confirmed_elsewhere([(str(fd), 1, "본문")])
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: pytest.fail("묻지 않아야 한다"))
+    v.nav_btns["next"].click()
+    assert v.key[1] == 2
+    v.close()
+
+
+def test_keep_original_asks_and_a_failed_box_does_not(qapp, tmp_path, monkeypatch):
+    from app.qt import card_viewer
+
+    info, fd, _files, v = _viewer(qapp, tmp_path)
+    before = _icon_state(info, fd)
+    with pytest.raises(ValueError):
+        v.cmd.set_box(v._entries[0]["occ"], (5, 5, 6, 6))
+    asked = []
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: asked.append(1) or 1)
+    v.nav_btns["next"].click()
+    assert asked == [] and v.key[1] == 2  # 바뀐 것이 없으면 묻지 않는다
+    v.nav_btns["prev"].click()
+    v.keep_btn.click()
+    assert _icon_state(info, fd) != before
+    v.nav_btns["next"].click()
+    assert asked == [1] and v.key[1] == 2 and _icon_state(info, fd) == before
+    v.close()

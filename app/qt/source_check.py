@@ -1175,6 +1175,9 @@ class SourceCheckDialog(QDialog):
                          items=[str(m) for m in r["blocking"]])
             return
         self.saved = True
+        if self._viewer is not None:
+            still = {tuple(k) for k in r["still"]}
+            self._viewer.confirmed_elsewhere([k for k in keys if tuple(k) not in still])
         n_reread = len(r["reread"])
         self.enqueue_reread(r["reread"])
         self.refresh()

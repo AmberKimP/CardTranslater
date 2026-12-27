@@ -72,6 +72,9 @@ class CardViewer(CardFillMixin, QDialog):
         # 원문 확인 창은 이때 문제가 없고 확정 전만 남았으면 그것을 먼저 모두 확정한다 (SourceCheckDialog.finish_rest)
         self.all_done_fn = all_done_fn
         self.cmd = CardCommands(project_dir)  # service를 부르는 저장 명령 (Qt 없음)
+        self._undo: dict | None = None  # 이 영역을 처음 바꾸기 직전의 아이콘·원문 (확정·초기화하면 비운다)
+        self._leaving = False  # 떠나도 되는지 묻는 중
+        self.cmd.before_change = self._remember
         self.engine = engine
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         fit_to_screen(self, 1400, 880, maximize_below=0)
@@ -1339,6 +1342,7 @@ class CardViewer(CardFillMixin, QDialog):
             self.keep_btn.setChecked(not keep)
             return
         try:
+            self._remember()
             service.set_cell_keep_original(reg["file_dir"], reg["page"], reg["region"], keep)
         except Exception as ex:  # noqa: BLE001
             log.debug("카드 보기: 넘어간 오류", exc_info=True)
@@ -1350,7 +1354,7 @@ class CardViewer(CardFillMixin, QDialog):
     def _reread(self, double: bool = False) -> None:
         """이 영역 다시 읽기. double: 아이콘을 모두 정한 뒤 자동으로 — 정밀 읽기 하나로 (새 아이콘 자리로, 그 결과를 원문으로 씀)."""
         reg = self._region()
-        if reg is None or self._rereading or not self._guard():
+        if reg is None or self._rereading or self._leaving or not self._guard():
             return
         if not double and self.reread_model.currentData() == "opus" and self._icons_ready():
             double = True  # 아이콘을 바꾸고 모두 정한 영역을 손으로 다시 읽음: 자동 정밀 읽기와 같게 (정밀 읽기 하나만 남긴다)
@@ -1459,6 +1463,7 @@ class CardViewer(CardFillMixin, QDialog):
             show_problem(self, "확정하지 못했습니다", "", "아이콘 이름을 적거나 ‘아이콘 아님’으로 정한 뒤 다시 확정하세요.",
                          items=[str(x) for x in r["blocking"]])
             return None
+        self._undo = None
         in_reread, in_still = r["in_reread"], r["in_still"]
         # 확정한 원문은 사람이 정한 글: 나중에 ‘이 영역 다시 읽기’를 눌러도 원문을 바꾸지 않고 읽은 결과만 더한다
         self._icons_touched.discard(_nk(reg["key"]))
@@ -1576,14 +1581,66 @@ class CardViewer(CardFillMixin, QDialog):
         self._pick_name(self.region_list.item(row).data(Qt.ItemDataRole.UserRole))
 
     def _leave_ok(self) -> bool:
-        if not self._dirty():
-            return True
+        """이 영역을 떠나도 되나. 확정하지 않은 것(고친 원문, 아이콘 자리·이름, 저장하지 않은 상자)이 있으면 묻는다."""
+        if self._leaving:  # 묻는 동안 온 신호
+            return False
+        self._leaving = True  # 묻는 동안 자동 다시 읽기를 시작하지 않는다 (_reread)
+        try:
+            return self._ask_leave()
+        finally:
+            self._leaving = False
+
+    def _ask_leave(self) -> bool:
+        field = self._typed_name()
+        if field is not None:  # 단축키로 옮기면 포커스가 남아 적던 이름이 아직 적용되지 않았다
+            field.editingFinished.emit()
+        if self._undo is not None and not service.icon_edits_changed(self.project_dir, self._undo):
+            self._undo = None  # 조작이 실패했거나 제자리로 돌아왔다
+        icons = self._undo is not None
         reg = self._region() or {}
-        r = ask_choice(self, "고친 원문이 있습니다", f"{reg.get('page', '')}쪽 {reg.get('region', '')}의 고친 원문을 확정할까요?",
-                       [("확정", "accept"), ("버리기", "destructive"), ("취소", "reject")], default=0)
+        where = f"{reg.get('page', '')}쪽 {reg.get('region', '')}"
+        if self.view.new is not None:  # 자리로 저장할지 새 아이콘으로 추가할지는 사람이 정한다: 대신 저장하지 않는다
+            r = ask_choice(self, "저장하지 않은 상자가 있습니다", f"{where}에 그린 상자를 아직 저장하지 않았습니다.",
+                           [("돌아가기", "reject"), ("초기화", "destructive")], default=0,
+                           informative="확정하려면 돌아가서 상자를 저장하거나 아이콘으로 추가한 뒤 확정하세요. "
+                                       "초기화하면 상자와 이 영역에서 고친 내용을 모두 고치기 전으로 되돌립니다.")
+            return r == 1 and self._reset_edits()
+        if not self._dirty() and not icons:
+            return True
+        r = ask_choice(self, "확정하지 않은 내용이 있습니다",
+                       f"{where}에서 고친 내용을 확정할까요?",
+                       [("확정", "accept"), ("초기화", "destructive"), ("취소", "reject")], default=0,
+                       informative="초기화하면 이 영역에서 고친 원문·아이콘 자리·이름을 고치기 전으로 되돌립니다." if icons
+                       else "초기화하면 고친 원문을 고치기 전으로 되돌립니다.")
         if r == 0:
             return self._confirm() is not None
-        return r == 1
+        return r == 1 and self._reset_edits()
+
+    def confirmed_elsewhere(self, keys: list[tuple]) -> None:
+        """목록 창에서 확정했다: 지금 영역이 들었으면 ‘초기화’할 것이 없다 (확정한 원문을 되돌리지 않게)."""
+        if self.key is not None and _nk(self.key) in {_nk(k) for k in keys}:
+            self._undo = None
+
+    def _remember(self) -> None:
+        """아이콘·이름을 바꾸기 직전: 이 영역을 처음 바꾸는 것이면 지금 상태를 보관한다 (‘초기화’용)."""
+        if self._undo is None and self.key is not None:
+            self._undo = service.icon_edit_snapshot(self.project_dir, self.key)
+
+    def _reset_edits(self) -> bool:
+        """이 영역에서 확정하지 않고 고친 것을 모두 되돌린다. 되돌리지 못하면 알리고 False (그 자리에 머문다)."""
+        if self._undo is not None:
+            try:
+                service.restore_icon_edits(self.project_dir, self._undo)
+            except Exception as ex:  # noqa: BLE001
+                log.debug("카드 보기: 넘어간 오류", exc_info=True)
+                show_error(self, "초기화하지 못했습니다", ex)
+                return False
+            self._undo = None
+            self._icons_touched.discard(_nk(self.key))
+            self._fresh_reread.discard(_nk(self.key))
+            self.changed.emit()
+        self._reload(discard=True)
+        return True
 
     def done(self, r):  # noqa: D102 - QDialog
         if self._rereading:  # 읽은 결과를 이 칸에 넣는 중: 닫으면 결과가 갈 곳이 없다 → 닫지 않고 알린다

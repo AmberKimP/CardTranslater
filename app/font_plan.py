@@ -1038,7 +1038,7 @@ def preview_render(file_dir: Path | str, page: int, region: str, font_file: str 
     para_breaks: 결과 보기에서 [====]로 정하는 중인 번역문 문단 나눔 (주면 그것으로 그린다)."""
     import pymupdf
 
-    from app.project import load_project
+    from app.project import load_project, stand_upright
     from app.typeset import finalize
     from app.typeset_compose import ROOT as T_ROOT, compare_clip, compose_page, icon_style_for
 
@@ -1093,6 +1093,7 @@ def preview_render(file_dir: Path | str, page: int, region: str, font_file: str 
             doc = pymupdf.open()
             idx = min(m.get("output_page_index", int(page) - 1), cdoc.page_count - 1)
             doc.insert_pdf(cdoc, from_page=idx, to_page=idx)
+            stand_upright(doc[0])
             recs = compose_page(doc[0], sdoc[int(page) - 1], {**m, "regions": [reg]}, {region: entry}, T_ROOT,
                                 {region: style}, {region: tmpl.erase if tmpl is not None else None}, fonts, sent,
                                 {region: float(scale or 1.0)}, al,

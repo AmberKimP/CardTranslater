@@ -1905,6 +1905,118 @@ def confirm_icons(project_dir: Path | str, rows: list[dict], partial: bool = Fal
 
 
 # app.service가 다시 내보내는 이름 (화면·명령줄이 쓰는 공개 창구). `_` 이름은 넣지 않는다.
+# ---------------------------------------------------------------- 카드 보기: 확정 전으로 초기화
+
+
+def _cell_occ_ids(info, res, file_dir: Path, page: int, region: str) -> set[str]:
+    from app import icons
+
+    files = {f for f in {o.file for o in res.occurrences} if Path(icons.occ_dir(info, f)).resolve() == file_dir.resolve()}
+    return {o.id for o in res.occurrences if o.file in files and o.page == page and o.region == region}
+
+
+@_locked
+def icon_edit_snapshot(project_dir: Path | str, key: tuple) -> dict:
+    """카드 보기에서 영역 (파일 폴더, 쪽, 영역)을 처음 고치기 직전의 상태: 아이콘 자리·이름(찾기 결과)과 그 칸의 원문 기록.
+    restore_icon_edits에 넘기면 이때로 되돌아간다. 파일은 바꾸지 않는다."""
+    from app import icons
+    from app.extract import page_file
+
+    info = workspace.load_project_info(project_dir)
+    work = info.game_dir / "work" / "icons"
+    fd, page, region = Path(key[0]), int(key[1]), key[2]
+    records = {}
+    for f in (page_file(fd / "extract", page), fd / "extract" / f"page-{page:03d}.json"):
+        if f.exists():
+            records[f] = copy.deepcopy((formats.read_page(f).get("regions") or {}).get(region))
+    scan = icons.load_scan(work) if (work / "scan.json").exists() else None
+    return {"key": (fd, page, region), "records": records, "scan": scan,
+            "ids": _cell_occ_ids(info, scan, fd, page, region) if scan else set()}
+
+
+def icon_edits_changed(project_dir: Path | str, snap: dict) -> bool:
+    """icon_edit_snapshot 뒤로 그 영역의 아이콘 자리·이름·원문이 달라졌나 (조작이 실패했거나 제자리로 돌아왔으면 False)."""
+    now = icon_edit_snapshot(project_dir, snap["key"])
+
+    def cells(s):
+        return [(o.__dict__, s["scan"].groups.get(o.group)) for o in s["scan"].occurrences if o.id in s["ids"]] \
+            if s["scan"] else []
+    return now["records"] != snap["records"] or cells(now) != cells(snap)
+
+
+@_locked
+def restore_icon_edits(project_dir: Path | str, snap: dict) -> None:
+    """그 영역의 아이콘 자리·확정 전 이름·원문을 icon_edit_snapshot 때로 되돌린다. 같은 모양에 함께 적은 이름도 되돌린다.
+    그 사이 뒤에서 다시 읽은 다른 영역의 자리와 원문은 그대로 둔다."""
+    from app import icons
+    from app.service._review import _clear_review_caches
+
+    info = workspace.load_project_info(project_dir)
+    work = info.game_dir / "work" / "icons"
+    fd, page, region = snap["key"]
+    old = snap["scan"]
+    if old is not None:
+        now = icons.load_scan(work)
+        mine = _cell_occ_ids(info, now, fd, page, region)
+        others = {o.id: o for o in now.occurrences if o.id not in mine}
+        if snap["ids"] & set(others):  # 그 사이 다른 영역이 같은 자리 번호를 새로 썼다: 섞지 않는다
+            raise RuntimeError("그 사이 아이콘 찾기 결과가 바뀌어 초기화할 수 없습니다")
+        occ = []  # 예전 순서대로. 그 뒤에 생긴 다른 영역의 자리는 끝에
+        for o in old.occurrences:
+            if o.id in snap["ids"]:
+                occ.append(copy.deepcopy(o))
+            elif o.id in others:
+                occ.append(others.pop(o.id))
+        occ += others.values()
+        members: dict[str, list] = {}
+        for o in occ:
+            members.setdefault(o.group, []).append(o)
+        # 이 영역의 자리가 든 묶음만 통째로 되돌린다. 다른 영역만의 묶음은 지금 것 그대로 (그 사이 목록에서 확정했을 수
+        # 있다), 같은 모양에 함께 적은 확정 전 이름만 되돌린다
+        touched = {o.group for o in old.occurrences if o.id in snap["ids"]} | \
+                  {o.group for o in now.occurrences if o.id in mine}
+        groups = {}
+        for g, gi in {**now.groups, **old.groups}.items():
+            was, cur = old.groups.get(g), now.groups.get(g)
+            if g not in touched:
+                if cur is None:
+                    continue
+                gi = copy.deepcopy(cur)
+                if was is not None and not (gi.get("named") and not was.get("named")):
+                    gi.pop("staged", None)
+                    if was.get("staged"):
+                        gi["staged"] = copy.deepcopy(was["staged"])
+                groups[g] = gi
+                continue
+            if g not in members and (was is None or was.get("count")):
+                continue  # 고치면서 생긴 묶음
+            if was and cur and cur.get("named") and not was.get("named"):
+                raise RuntimeError("그 사이 같은 모양의 아이콘이 다른 곳에서 확정되어 초기화할 수 없습니다")
+            gi = copy.deepcopy(gi)
+            ids = [o.id for o in members.get(g, [])]
+            before = [o.id for o in old.occurrences if o.group == g]
+            if sorted(ids) != sorted(before):
+                gi["count"] = len(ids)
+                if gi.get("rep") not in ids:
+                    gi["rep"] = next((o.id for o in members[g] if o.png), "") if ids else ""
+            groups[g] = gi
+        now.occurrences, now.groups = occ, groups
+        icons.save_scan(work, now)
+    for f, old_rec in snap["records"].items():
+        rec = formats.read_page(f)
+        regs = rec.setdefault("regions", {})
+        if regs.get(region) == old_rec:
+            continue
+        if old_rec is None:
+            regs.pop(region, None)
+        else:
+            regs[region] = copy.deepcopy(old_rec)
+        formats.write_page(f, rec)
+    _clear_review_caches()
+    log.info("확정 전으로 초기화: %s쪽 %s", page, region)
+    _review_due.add(Path(project_dir))
+
+
 __all__ = [
     "extracted_cells",
     "icon_reread_pending",
@@ -1924,6 +2036,8 @@ __all__ = [
     "add_icon_box_region",
     "region_icon_image",
     "set_icon_box",
+    "icon_edit_snapshot",
+    "icon_edits_changed",
     "icon_review_due",
     "flush_icon_review",
     "swap_icon_boxes",
@@ -1933,6 +2047,7 @@ __all__ = [
     "add_icon_box",
     "set_icon_not_icon",
     "restore_icon",
+    "restore_icon_edits",
     "reopen_icon",
     "icon_box_problem",
     "keep_cell_original",
