@@ -289,6 +289,24 @@ def test_import_edited_pdf_rejects_page_count_and_warns_on_shape(tmp_path):
     assert r.warnings and "비율" in r.warnings[0] and len(r.sheet_images) == 1
 
 
+def test_can_import_edited_does_not_open_sheets(tmp_path, monkeypatch):
+    """배치가 남지 않은 예전 파일도 시트를 다시 자르지 않고 답한다 (결과 보기를 열 때 화면이 몇 초 멈췄다)."""
+    fd = _composed_image_file(tmp_path)
+    meta = json.loads((fd / "file.json").read_text(encoding="utf-8"))
+    del meta["from_images"]["sheets"]
+    (fd / "file.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    def no(*a, **k):
+        raise AssertionError("시트 그림을 열었다")
+
+    monkeypatch.setattr(images, "load_images", no)
+    monkeypatch.setattr(images, "cut_sheet", no)
+    assert service.can_import_edited(fd)
+    for name in meta["from_images"]["files"]:
+        (fd / "source" / "images" / name).unlink()
+    assert not service.can_import_edited(fd)  # 원본 그림 사본이 없으면 배치를 구할 수 없다
+
+
 def test_can_import_edited_false_without_result_or_images(tmp_path):
     info, _ = workspace.create_project("p", "G", root=tmp_path)
     _grid(tmp_path / "in" / "s.png")

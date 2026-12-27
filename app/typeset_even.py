@@ -4,6 +4,7 @@
 - 글자 높이: 영역 위 끝에 잘린 첫 줄이 낮게, 상자 테두리가 붙은 라벨이 높게 재져 그 줄만 작거나 크게 들어갔다.
 - 정렬: 길이가 비슷한 가운데 맞춤 두 줄은 왼쪽 맞춤과 가를 수 없어 줄이 좌우로 어긋났다.
 - 굵기: 획 두께로 잰 값이 줄마다 0.10~0.14로 흔들려, 같은 글씨인데 몇 카드·몇 줄만 굵게 나왔다.
+- 칸의 왼쪽 끝: 한 카드에 세로로 나란한 칸들의 글이 같은 자리에서 시작하는데, 칸마다 따로 옮겨 어긋났다.
 - 기울임: 글자 읽기가 어떤 카드에는 <i>를 붙이고 어떤 카드에는 안 붙여, 같은 글씨가 카드마다 달랐다.
 카드마다 정말 다른 줄은 그대로 둔다: 획이 뚜렷이 다른 굵기, 원본에서 잰 기울기가 다른 글.
 """
@@ -47,7 +48,7 @@ def even_across_cards(metas: dict) -> dict:
     # 높이를 먼저 고친다: 굵기(획 두께 ÷ 글자 높이)를 고친 높이로 견준다
     for fix in (_cut_top_lines, _label_sizes, _centered_lines):
         metas = _with_lines(metas, fix)
-    return _even_bold_italic(metas)
+    return _even_bold_italic(_left_columns(metas))
 
 
 def _by_region(metas: dict) -> dict[str, dict[int, dict]]:
@@ -254,6 +255,65 @@ def _centered_lines(regs: dict[int, dict]) -> dict[tuple, dict]:
                 out[p, i] = {"align": "center", "center_sure": True,
                              "bbox_pt": [round(x - half, 3), b[1], round(x + half, 3), b[3]]}
     return {k: v for k, v in out.items() if any(regs[k[0]]["text_layout"]["lines"][k[1]].get(a) != u for a, u in v.items())}
+
+
+# ---------------------------------------------------------------- 세로로 나란한 칸의 왼쪽 끝
+COLUMN_MIN = 3  # 한 카드에 이만큼의 칸이 세로로 나란하고 글이 같은 자리에서 시작해야 한다 (제목과 본문 두 칸은 보지 않는다)
+COLUMN_SIZE = 0.2  # 칸끼리 글자 높이가 이만큼 안이어야 같은 종류의 칸
+
+
+def _left_columns(metas: dict) -> dict:
+    """세로로 나란한 칸들의 원문이 모두 같은 왼쪽 끝에서 시작하는 카드: 그 칸들에 "left_column"을 달고(한글 넣기가 짧은 글을 칸
+    가운데로 옮기지 않는다), 그 자리에서 시작하는데 가운데 맞춤으로 짐작한 줄을 왼쪽 맞춤으로 바꾼 사본. 칸마다 따로 보면 긴 글이
+    든 칸은 그대로, 짧은 글이 든 칸만 옮겨져 어긋났다. 카드 한 장만 보므로 쪽 수와 상관없다."""
+    out = {}
+    for p, m in metas.items():
+        new = _column_layouts(m.get("regions") or [])
+        out[p] = {**m, "regions": [{**r, "text_layout": new[k]} if k in new else r
+                                   for k, r in enumerate(m["regions"])]} if new else m
+    return out if any(out[p] is not m for p, m in metas.items()) else metas
+
+
+def _column_layouts(regions: list[dict]) -> dict[int, dict]:
+    """한 카드의 {영역 번호: 고친 text_layout} (나란한 칸이 아니면 {})."""
+    cells = []  # (영역 번호, 왼쪽 끝, 글자 높이, 위, 아래, 줄 가운데들)
+    for k, reg in enumerate(regions):
+        rows = [ln for _, ln in _lines(reg)]
+        if (reg.get("style_defaults") or {}).get("rotate"):
+            continue  # 거꾸로 인쇄된 칸: 왼쪽 끝이 글이 시작하는 자리가 아니다
+        if not rows or any(ln.get("center_sure") for ln in rows):
+            continue
+        gh = float(np.median([ln["glyph_h_pt"] for ln in rows]))
+        near = CENTER_NEAR * gh
+        lefts = [ln["bbox_pt"][0] for ln in rows]
+        mids = [(ln["bbox_pt"][0] + ln["bbox_pt"][2]) / 2 for ln in rows]
+        if max(lefts) - min(lefts) > near >= max(mids) - min(mids):
+            continue  # 가운데 맞춤인 칸
+        cells.append((k, min(lefts), gh, min(ln["bbox_pt"][1] for ln in rows), max(ln["bbox_pt"][3] for ln in rows), mids))
+    best: list[tuple] = []
+    for c in cells:
+        g = sorted((o for o in cells if abs(o[1] - c[1]) <= CENTER_NEAR * c[2] and abs(o[2] - c[2]) <= COLUMN_SIZE * c[2]),
+                   key=lambda o: o[3])
+        if len(g) > len(best) and all(a[4] <= b[3] for a, b in zip(g, g[1:])):
+            best = g
+    # 칸을 꽉 채운 가운데 맞춤 한 줄(긴 제목)은 본문과 우연히 같은 자리에서 시작할 수 있어 나란한 칸의 증거로 세지 않는다
+    rows_of = {k: [ln for _, ln in _lines(regions[k])] for k, *_ in best}
+    wide = CENTER_FULL * max((ln["bbox_pt"][2] - ln["bbox_pt"][0] for v in rows_of.values() for ln in v), default=0)
+    if sum(not (len(v) == 1 and v[0].get("align") == "center" and v[0]["bbox_pt"][2] - v[0]["bbox_pt"][0] >= wide)
+           for v in rows_of.values()) < COLUMN_MIN:
+        return {}
+    gh = float(np.median([c[2] for c in best]))
+    mids = [x for c in best for x in c[5]]
+    if max(mids) - min(mids) <= CENTER_VARY * gh:
+        return {}  # 줄 길이가 모두 비슷하면 왼쪽 맞춤인지 가운데 맞춤인지 알 수 없다
+    x = float(np.median([c[1] for c in best]))
+    out = {}
+    for k, *_ in best:
+        lay = regions[k]["text_layout"]
+        out[k] = {**lay, "left_column": True, "lines": [
+            {**ln, "align": "left"} if ln.get("align") == "center" and abs(ln["bbox_pt"][0] - x) <= CENTER_NEAR * gh else ln
+            for ln in lay["lines"]]}
+    return out
 
 
 def _even_bold_italic(metas: dict) -> dict:

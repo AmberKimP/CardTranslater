@@ -4,12 +4,14 @@ from types import SimpleNamespace as NS
 
 import cv2
 import numpy as np
+import pymupdf
 import pytest
 
 from app import erase
 from app import erase_text as et
 from app.typeset_compose import _region_style, evened_regions, with_typical
 from app.typeset_even import even_across_cards, italic_of, settle_bold
+from app.typeset_slots import compose_layout_region
 from app.jsonio import write_json
 
 
@@ -236,3 +238,57 @@ def test_one_bold_mark_does_not_make_upright_body_bold():
     rows = [body(5.0, bold=True, bold_src=True), body(5.0, bold=True), body(5.0, bold=True), *[body(6.6, bold=False)] * 9]
     out = _bolds(even_across_cards(_metas(*[[head, r] for r in rows])))
     assert not any(out[p][1] for p in range(4, 13))
+
+
+# ---------------------------------------------------------------- 세로로 나란한 칸의 왼쪽 끝
+def _cell(name, y, *spans, align="left", gh=6.5):
+    return {"name": name, "rect_pt": [54, y - 6, 157, y + 24], "text_layout": {"lines": [
+        {"bbox_pt": [a, y + 10 * i, b, y + 10 * i + gh], "glyph_h_pt": gh, "weight": 0.16, "align": align}
+        for i, (a, b) in enumerate(spans)]}}
+
+
+def _column(out, p=1):
+    return [(bool(r["text_layout"].get("left_column")), [ln["align"] for ln in r["text_layout"]["lines"]])
+            for r in out[p]["regions"]]
+
+
+def test_stacked_cells_keep_their_common_left_edge():
+    one = _cell("가", 90, (67.4, 115.7), align="center")  # 한 줄뿐이라 가운데 맞춤으로 짐작한 칸
+    quote = _cell("다", 167, (72.2, 146.2), (67.9, 118.3))
+    quote["text_layout"]["lines"][0]["align"] = "center"  # 여는 괄호로 들여 쓴 줄은 그대로 둔다
+    outlined = _cell("나", 126, (68.2, 145.7), (67.7, 133))
+    for ln in outlined["text_layout"]["lines"]:
+        ln["stroke_color"] = "#292628"  # 그림 위 글자라 외곽선이 잡힌 칸도 같은 칸이다
+    metas = {1: {"regions": [one, outlined, quote]}}
+    out = even_across_cards(metas)
+    assert _column(out) == [(True, ["left"]), (True, ["left", "left"]), (True, ["center", "left"])]
+    assert "left_column" not in one["text_layout"] and one["text_layout"]["lines"][0]["align"] == "center"  # 원본은 그대로
+
+
+@pytest.mark.parametrize("cells", [
+    [_cell("가", 90, (67, 115)), _cell("나", 126, (67, 145))],  # 두 칸뿐
+    # 칸을 꽉 채운 가운데 맞춤 제목 + 본문 둘
+    [_cell("가", 90, (67.5, 145), align="center"), _cell("나", 126, (67, 145), (67, 100)), _cell("다", 167, (67, 145), (67, 90))],
+    [_cell("가", 90, (67, 115)), _cell("나", 126, (75, 145)), _cell("다", 167, (90, 130))],  # 시작하는 자리가 다르다
+    [_cell(n, y, (67, 145), align="center") for n, y in (("가", 90), ("나", 126), ("다", 167))],  # 길이가 같아 알 수 없다
+    [_cell("가", 90, (67, 115)), _cell("나", 126, (67, 145)), _cell("다", 167, (67, 130), gh=10)],  # 글자 크기가 다르다
+    [{**_cell(n, y, (67, b)), "style_defaults": {"rotate": 180}} for n, y, b in (("가", 90, 115), ("나", 126, 145), ("다", 167, 130))],
+    [_cell("가", 90, (67, 115)), _cell("나", 90, (67, 145)), _cell("다", 167, (67, 130))],  # 겹친 칸
+    [_cell("가", 90, (67, 145), (80, 132)), _cell("나", 126, (67, 145)), _cell("다", 167, (67, 115))],  # 가운데 맞춤인 칸
+])
+def test_other_cells_are_left_alone(cells):
+    metas = {1: {"regions": cells}}
+    assert even_across_cards(metas) is metas
+
+
+@pytest.mark.parametrize("column", [False, True])
+def test_short_text_is_not_moved_in_a_left_column(column):
+    page = pymupdf.open().new_page(width=220, height=300)
+    cell = _cell("나", 126, (67.7, 145.7), (67.7, 133))
+    for ln in cell["text_layout"]["lines"]:
+        ln["color"] = "#222222"
+    lay = {**cell["text_layout"], **({"left_column": True} if column else {})}
+    rec = compose_layout_region(page, cell["rect_pt"], "카드를 뽑아\n넣는다", {}, lay, source_text="山札からカードを\n引き、加える")
+    x0 = [b[0] for b in rec["line_boxes_pt"]]
+    assert max(x0) - min(x0) < 0.5
+    assert (abs(x0[0] - 67.7) < 1) if column else x0[0] > 72

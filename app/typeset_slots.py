@@ -1075,7 +1075,7 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
     - 구분선(-◆-) 위아래는 따로: 번역 줄을 묶음별로 나눠 선을 넘지 않는다
     - 묶음 안 줄 수가 원문과 다르면 그 묶음 안에서 줄바꿈해 맞춘다
     - 왼쪽 정렬 글이 원문보다 짧으면 글 덩어리를 원문 글 칸 가운데 쪽으로 옮긴다 (block_center_shift,
-      영역 서식 "block_center": false면 안 옮김)
+      영역 서식 "block_center": false거나 세로로 나란한 칸(layout의 "left_column")이면 안 옮김)
     src_page: 원본 쪽. 주면 줄 앞 아이콘이 지워지지 않고 남았는지 지운 쪽과 견줘 본다 (남았으면 다시 그리지 않음).
     para_breaks: ②에서 정한 문단 나눔 (번역문의 빈 줄 뺀 줄 번호). 주면 줄 정렬 묶음(sentence_blocks)을 그 문단으로 나눈다.
     """
@@ -1088,6 +1088,8 @@ def compose_layout_region(page: pymupdf.Page, rect, text: str, style_d: dict, la
     if int(style_d.get("rotate", 0)) % 360 == 180:
         layout, pivot = _flip_layout(layout, rect)
     lines_all = layout["lines"]
+    if layout.get("left_column"):  # 세로로 나란한 다른 칸들과 왼쪽 끝을 맞춘다 (typeset_even._left_columns)
+        style_d = {**style_d, "block_center": False}
     # 원본 그대로 남긴 줄(아이콘·숫자만 있는 줄, 원본 그대로 둔 문단)이 있는 칸: 글 덩어리를 옆으로 옮기지 않는다
     # (남긴 줄은 제자리에 있어 옮긴 줄과 시작점이 어긋난다)
     has_keep = bool(layout.get("keep_paragraphs")) or any(ln.get("keep") or ln.get("keep_para") for ln in lines_all)

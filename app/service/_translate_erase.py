@@ -714,14 +714,19 @@ class EditedImportResult:
 
 
 def can_import_edited(file_dir: Path | str) -> bool:
-    """고친 PDF를 넣어 원래 배열 이미지로 합칠 수 있는 파일인가: 배열 이미지로 넣었고 한글 넣기 결과가 있다."""
+    """고친 PDF를 넣어 원래 배열 이미지로 합칠 수 있는 파일인가: 배열 이미지로 넣었고 한글 넣기 결과가 있다.
+    결과 보기가 화면을 그리면서 부르므로 시트 그림을 열지 않는다 (배치가 남지 않은 예전 파일을 다시 자르면 몇 초 멈춘다)."""
+    from app import workspace
+
     fd = Path(file_dir)
     t = fd / "translated"
     if not ((t / "translated.pdf").exists() and (t / "report.json").exists()):
         return False
     try:
         owner, _members = sheet_family(fd)
-        return bool(owner and image_sheet_layouts(owner))
+        fi = (workspace.file_settings(owner).get("from_images") or {}) if owner else {}
+        files = fi.get("files") or []
+        return bool(fi.get("sheets") or files and all((owner / "source" / "images" / n).is_file() for n in files))
     except Exception:  # noqa: BLE001
         return False
 
