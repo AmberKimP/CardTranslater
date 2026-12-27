@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 from pathlib import Path
@@ -622,16 +623,26 @@ def resolve_icon_name(project_dir: Path | str, group: str, name: str, exclude_gr
     return {**out, "name": f"{name}_{k}", "renamed": True}
 
 
-def stage_icon_names(project_dir: Path | str, entries: list[dict]) -> None:
+def stage_icon_names(project_dir: Path | str, entries: list[dict], undo: dict | None = None) -> None:
     """확정 전 값 적기: [{"group", "name"?, "meaning"?, "scale"?, "not_icon"?, "text"?}] 또는 {"group", "clear": True}.
-    원문은 바꾸지 않는다 (영역 확정 때)."""
+    원문은 바꾸지 않는다 (영역 확정 때).
+    undo: 카드 보기의 icon_edit_snapshot. 여기서 바꾼 줄마다 (바꾸기 전 값, 바꾼 값)을 "named"에 적어 두어
+    restore_icon_edits가 카드 보기에서 적은 이름만 되돌리게 한다."""
     from app import icons, icons_stage
 
     info, work, res = _scan(project_dir)
     if res is None:
         return
     for e in entries:
+        gi = res.groups.get(e["group"])
+        was = copy.deepcopy(gi.get("staged")) if gi else None
         icons_stage.stage(res, e["group"], None if e.get("clear") else e)
+        if undo is not None and gi is not None:
+            named = undo.setdefault("named", {})
+            first, last = named.get(e["group"], (was, was))
+            if last != was:  # 그 사이 다른 창에서 고쳤다: 그 값으로 되돌린다
+                first = was
+            named[e["group"]] = (first, copy.deepcopy(gi.get("staged")))
     icons.save_scan(work, res)
 
 

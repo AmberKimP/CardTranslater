@@ -23,7 +23,7 @@ class CardCommands:
     def __init__(self, project_dir: Path | str, svc=None):
         self.project_dir = project_dir
         self.svc = svc or service
-        self.before_change = lambda: None  # 아이콘·이름을 바꾸기 직전에 부른다 (카드 보기가 ‘초기화’할 상태를 보관)
+        self.before_change = lambda: None  # 아이콘·이름을 바꾸기 직전에 부른다 (카드 보기가 ‘초기화’할 상태를 보관해 돌려준다)
 
     # ------------------------------------------------------------ 확정된 아이콘 열기
     def open_entries(self, entries: list[dict], all_entries: list[dict]) -> dict[str, str]:
@@ -123,8 +123,8 @@ class CardCommands:
                 for x in targets]
 
     def stage_names(self, rows: list[dict]) -> None:
-        self.before_change()
-        self.svc.stage_icon_names(self.project_dir, rows)
+        undo = self.before_change()
+        self.svc.stage_icon_names(self.project_dir, rows, undo=undo)
 
     # ------------------------------------------------------------ 확정
     def confirm(self, key: tuple, edits: dict) -> dict:

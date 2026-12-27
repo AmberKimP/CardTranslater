@@ -97,6 +97,21 @@ def test_cards_keep_their_look_when_the_source_page_is_rotated(tmp_path, rotatio
             assert _px(d[0], x0 + (x1 - x0) * fx, y0 + (y1 - y0) * fy) == _px(s[0], s[0].rect.width * fx, s[0].rect.height * fy)
 
 
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_rotated_page_with_a_crop_box_keeps_its_look(tmp_path, rotation):
+    raw, src = _cards_pdf(tmp_path / "raw.pdf", [(63, 88)], rotation), tmp_path / "c.pdf"
+    with pymupdf.open(raw) as d:
+        d.xref_set_key(d[0].xref, "CropBox", "[10 60 150 240]")
+        d.save(src)
+    r = ps.make_pdf([(src, 0)], tmp_path / "o.pdf")
+    with pymupdf.open(src) as s, pymupdf.open(r.pdf) as d:
+        w, h = s[0].rect.width, s[0].rect.height
+        x0, y0, x1, y1 = ps.plan(w, h).box(0)
+        for fx in (.05, .35, .65, .95):
+            for fy in (.05, .35, .65, .95):
+                assert _px(d[0], x0 + (x1 - x0) * fx, y0 + (y1 - y0) * fy) == _px(s[0], w * fx, h * fy)
+
+
 def test_pages_are_a4_and_ask_for_actual_size(tmp_path):
     src = _cards_pdf(tmp_path / "c.pdf", [(63, 88)] * 10)
     r = ps.make_pdf([(src, i) for i in range(10)], tmp_path / "o.pdf")

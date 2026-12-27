@@ -1834,3 +1834,111 @@ def test_keep_original_asks_and_a_failed_box_does_not(qapp, tmp_path, monkeypatc
     v.nav_btns["next"].click()
     assert asked == [1] and v.key[1] == 2 and _icon_state(info, fd) == before
     v.close()
+
+
+# ---------------------------------------------------------------- ‘초기화’가 남겨야 하는 것
+def _staged(info, page):
+    from app import icons
+
+    res = icons.load_scan(info.game_dir / "work" / "icons")
+    g = next(o.group for o in res.occurrences if o.page == page)
+    return g, res.groups[g].get("staged")
+
+
+def test_reset_keeps_names_typed_in_the_list_window(qapp, tmp_path, monkeypatch):
+    from app.qt import card_viewer
+
+    info, _fd, _files, v = _viewer(qapp, tmp_path)
+    v.same_shape.setChecked(False)
+    _type_name(qapp, v, "lily")
+    service.stage_icon_names(info.dir, [{"group": _staged(info, 2)[0], "name": "rose"}])
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: 1)
+    v.nav_btns["next"].click()
+    assert _staged(info, 1)[1] is None and _staged(info, 2)[1] == {"name": "rose"}
+    v.close()
+
+
+@pytest.mark.parametrize("when", ["before", "between", "after"])
+def test_reset_of_a_shared_name_goes_back_to_the_list_windows_name(qapp, tmp_path, monkeypatch, when):
+    """같은 모양에 함께 적은 이름은 되돌리되, 목록 창에서 적은 이름은 언제 적었든 남는다."""
+    from app.qt import card_viewer
+
+    info, _fd, _files, v = _viewer(qapp, tmp_path)
+    g1, g2 = _staged(info, 1)[0], _staged(info, 2)[0]
+    assert g1 != g2
+
+    def in_list(now):
+        if when == now:
+            service.stage_icon_names(info.dir, [{"group": g2, "name": "rose"}])
+
+    in_list("before")
+    v.cmd.stage_names([{"group": g, "name": "lily"} for g in (g1, g2)])
+    in_list("between")
+    v.cmd.stage_names([{"group": g, "name": "lotus"} for g in (g1, g2)])
+    in_list("after")
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: 1)
+    v.nav_btns["next"].click()
+    assert _staged(info, 1)[1] is None and _staged(info, 2)[1] == {"name": "rose"}
+    v.close()
+
+
+@pytest.mark.parametrize("double", [False, True])
+def test_reset_keeps_the_paid_reread(qapp, tmp_path, monkeypatch, double):
+    from app.extract import page_file
+    from app.qt import card_viewer
+    from app.service import _cells_icons
+
+    _info, fd, _files, v = _viewer(qapp, tmp_path)
+    f = page_file(fd / "extract", 1)
+
+    def cell():
+        return json.loads(f.read_text(encoding="utf-8"))["regions"]["본문"]
+
+    old = {"model": "claude-sonnet-5-5", "source": "처음", "at": "2026-01-01 00:00:00"}
+    _cells_icons._update_cell(fd, 1, "본문", lambda c: c.update(rereads=[old]))
+    before = cell()
+    _type_name(qapp, v, "lily")
+    new = {"model": "claude-opus-5-5", "source": "AX[[?]]CD", "uncertain": False, "note": "", "at": "2026-01-02 00:00:00"}
+    _cells_icons._update_cell(fd, 1, "본문", (lambda c: _cells_icons._adopt_precise(c, new)) if double
+                              else (lambda c: c["rereads"].append(new)))
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: 1)
+    v.nav_btns["next"].click()
+    assert cell() == {**before, "rereads": [old, new]}  # 원문·상태는 되돌리고 읽은 결과만 남긴다 (겹치지 않게)
+    v.close()
+
+
+def _waiting_then_reread(fd, v):
+    """아이콘을 확정하고 다시 읽기를 기다리던 칸을 ‘이 영역 다시 읽기’로 읽었다 (reread_region의 add와 같은 변경)."""
+    from app.service import _cells_icons
+
+    _cells_icons._update_cell(fd, 1, "본문", lambda c: c.update(icon_reread=True, icon_changed=["자리"]))
+    assert len(service.icon_reread_pending([fd])) == 1
+    v._remember()
+
+    def add(c):
+        c.setdefault("rereads", []).append({"model": "claude-opus-5-5", "source": "x"})
+        c.pop("icon_reread", None)
+    _cells_icons._update_cell(fd, 1, "본문", add)
+
+
+def test_reread_alone_is_not_an_edit(qapp, tmp_path, monkeypatch):
+    from app.qt import card_viewer
+
+    _info, fd, _files, v = _viewer(qapp, tmp_path)
+    _waiting_then_reread(fd, v)
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: pytest.fail("묻지 않아야 한다"))
+    v.nav_btns["next"].click()
+    assert v.key[1] == 2
+    v.close()
+
+
+def test_reset_does_not_ask_to_pay_for_the_same_reread_again(qapp, tmp_path, monkeypatch):
+    from app.qt import card_viewer
+
+    _info, fd, _files, v = _viewer(qapp, tmp_path)
+    _waiting_then_reread(fd, v)
+    _type_name(qapp, v, "lily")
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda *a, **k: 1)
+    v.nav_btns["next"].click()
+    assert v.key[1] == 2 and service.icon_reread_pending([fd]) == []
+    v.close()

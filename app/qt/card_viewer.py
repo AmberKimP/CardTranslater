@@ -1621,10 +1621,11 @@ class CardViewer(CardFillMixin, QDialog):
         if self.key is not None and _nk(self.key) in {_nk(k) for k in keys}:
             self._undo = None
 
-    def _remember(self) -> None:
-        """아이콘·이름을 바꾸기 직전: 이 영역을 처음 바꾸는 것이면 지금 상태를 보관한다 (‘초기화’용)."""
+    def _remember(self) -> dict | None:
+        """아이콘·이름을 바꾸기 직전: 이 영역을 처음 바꾸는 것이면 지금 상태를 보관한다 (‘초기화’용). 보관한 상태를 돌려준다."""
         if self._undo is None and self.key is not None:
             self._undo = service.icon_edit_snapshot(self.project_dir, self.key)
+        return self._undo
 
     def _reset_edits(self) -> bool:
         """이 영역에서 확정하지 않고 고친 것을 모두 되돌린다. 되돌리지 못하면 알리고 False (그 자리에 머문다)."""

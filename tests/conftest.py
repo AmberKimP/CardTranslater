@@ -1,5 +1,6 @@
 """테스트가 실제 Claude Code·API를 부르지 않게 막는다 (비용·요금제 사용량 방지)."""
 
+import gc
 import hashlib
 import os
 import sys
@@ -110,15 +111,22 @@ def _no_modal_boxes(monkeypatch):
 def _delete_leftover_windows(monkeypatch):
     """이 테스트가 만들고 남긴 창을 지운다. 신호에 이은 람다가 창을 붙잡아 저절로 사라지지 않으므로, 전체 테스트에서 창이
     수백 개 쌓여 앱 테마를 입히는 테스트가 50초씩 걸렸다 (모든 창을 다시 칠한다). 닫기(close)는 저장을 물을 수 있어
-    부르지 않는다. monkeypatch를 받는 것은 가짜로 바꾼 것이 되돌려지기 전에 지우려고."""
+    부르지 않는다. monkeypatch를 받는 것은 가짜로 바꾼 것이 되돌려지기 전에 지우려고.
+    쓰레기 수집은 앱처럼 화면 스레드에서만 한다 (worker.collect_on_gui_thread): 작업 스레드의 자동 수집이 버려진 창을
+    지우다 전체 테스트가 0xC0000005로 죽었다. 남은 작업도 기다린다: 다음 테스트의 가짜 함수를 부르지 않게."""
     widgets = sys.modules.get("PySide6.QtWidgets")
     before = set(widgets.QApplication.topLevelWidgets()) if widgets and widgets.QApplication.instance() else set()
+    if widgets is not None and widgets.QApplication.instance() is not None:  # 없으면 끝에서 수집하지 않으므로 켜 둔다
+        gc.disable()
     yield
     widgets = sys.modules.get("PySide6.QtWidgets")
     if widgets is None or widgets.QApplication.instance() is None:
         return
-    from PySide6.QtCore import QCoreApplication, QEvent, QThread
+    from PySide6.QtCore import QCoreApplication, QEvent, QThread, QThreadPool
 
+    from app.qt import worker
+
+    finished = QThreadPool.globalInstance().waitForDone(10000)
     for w in widgets.QApplication.topLevelWidgets():
         if w in before or w.parent() is not None:  # 부모가 있는 메뉴·목록 창은 부모와 함께 사라진다
             continue
@@ -127,6 +135,8 @@ def _delete_leftover_windows(monkeypatch):
         w.hide()
         w.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    worker.collect_due()
+    assert finished, "이 테스트가 시작한 작업이 10초가 지나도 끝나지 않았습니다 (다음 테스트에 섞입니다)"
 
 
 @pytest.fixture(autouse=True)

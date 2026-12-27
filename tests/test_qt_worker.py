@@ -174,6 +174,41 @@ def test_start_keeps_job_until_finished_then_releases(qapp, times, monkeypatch):
     assert ok not in worker._running and bad not in worker._running
 
 
+def test_garbage_is_collected_only_on_the_gui_thread(qapp):
+    """작업 스레드의 자동 쓰레기 수집이 버려진 창을 지우면 프로그램이 통째로 죽는다 (0xC0000005)."""
+    import gc
+    import threading
+    import time
+
+    from PySide6.QtTest import QTest
+
+    where = []
+
+    class Loop:
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            where.append(threading.get_ident())
+
+    was = gc.isenabled()
+    gc.enable()
+    timer = worker.collect_on_gui_thread(qapp)
+    try:
+        worker.start(worker.Job(lambda: len([Loop() for _ in range(5000)]), with_progress=False))
+        QThreadPool.globalInstance().waitForDone(5000)
+        assert where == []
+        end = time.monotonic() + 10
+        while not where and time.monotonic() < end:
+            QTest.qWait(50)
+        assert set(where) == {threading.get_ident()}
+    finally:
+        timer.stop()
+        timer.deleteLater()
+        if was:
+            gc.enable()
+
+
 def test_start_registers_job_before_it_runs(qapp, monkeypatch):
     """스레드 풀에 넘기기 전에 _running에 넣는다 (가비지 컬렉션 방지)."""
     started = []

@@ -11,6 +11,7 @@ import logging
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QCompleter, QFrame, QGridLayout, QLabel, QLineEdit, QListWidgetItem, QPushButton, QWidget
+from shiboken6 import isValid
 
 from app import service
 from app.qt import card_icons
@@ -247,7 +248,7 @@ class CardFillMixin:
 
     def _warm_done(self, gen: int) -> None:
         self._warm_job = None
-        if gen != self._warm_gen and not self._warm_off:
+        if gen != self._warm_gen and not self._warm_off and isValid(self):  # 창이 지워진 뒤 온 신호면 다시 시작하지 않는다
             self._warm_soon()
 
     def _known_names(self, fd) -> list[str]:

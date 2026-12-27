@@ -1934,20 +1934,47 @@ def icon_edit_snapshot(project_dir: Path | str, key: tuple) -> dict:
             "ids": _cell_occ_ids(info, scan, fd, page, region) if scan else set()}
 
 
+def _paid_reads(cell: dict | None) -> list[dict]:
+    """칸에 남은 읽은 결과 모두 (두 번 읽기·다시 읽기, 아이콘을 고친 뒤 정밀 읽기가 밀어낸 기록까지), 읽은 차례대로."""
+    cell = cell or {}
+    out = []
+    for c in (*(cell.get("before_icon_reread") or []), cell):
+        out += [*(c.get("readings") or []), *(c.get("rereads") or [])]
+    return out
+
+
+def _restored_cell(old: dict, cur: dict | None) -> dict:
+    """old로 되돌린 칸. 그 뒤에 AI가 다시 읽은 결과는 rereads에 남기고, 다시 읽을 칸 표시(icon_reread)가 그때 풀렸으면
+    되살리지 않는다 (쓴 돈을 버리거나 같은 칸을 돈 내고 또 읽지 않게)."""
+    out = copy.deepcopy(old)
+    have = _paid_reads(old)
+    new = [copy.deepcopy(x) for x in _paid_reads(cur) if x not in have]
+    if new:
+        out["rereads"] = [*(out.get("rereads") or []), *new]
+        if not cur.get("icon_reread"):
+            out.pop("icon_reread", None)
+    return out
+
+
 def icon_edits_changed(project_dir: Path | str, snap: dict) -> bool:
-    """icon_edit_snapshot 뒤로 그 영역의 아이콘 자리·이름·원문이 달라졌나 (조작이 실패했거나 제자리로 돌아왔으면 False)."""
+    """icon_edit_snapshot 뒤로 그 영역의 아이콘 자리·이름·원문이 달라졌나 (조작이 실패했거나 제자리로 돌아왔으면 False).
+    ‘이 영역 다시 읽기’ 결과만 늘어난 것은 고친 것이 아니다 (되돌려도 남는다)."""
     now = icon_edit_snapshot(project_dir, snap["key"])
 
     def cells(s):
         return [(o.__dict__, s["scan"].groups.get(o.group)) for o in s["scan"].occurrences if o.id in s["ids"]] \
             if s["scan"] else []
-    return now["records"] != snap["records"] or cells(now) != cells(snap)
+
+    def text(s):
+        return {f: r and {k: v for k, v in r.items() if k not in ("rereads", "icon_reread")} for f, r in s["records"].items()}
+    return text(now) != text(snap) or cells(now) != cells(snap)
 
 
 @_locked
 def restore_icon_edits(project_dir: Path | str, snap: dict) -> None:
-    """그 영역의 아이콘 자리·확정 전 이름·원문을 icon_edit_snapshot 때로 되돌린다. 같은 모양에 함께 적은 이름도 되돌린다.
-    그 사이 뒤에서 다시 읽은 다른 영역의 자리와 원문은 그대로 둔다."""
+    """그 영역의 아이콘 자리·확정 전 이름·원문을 icon_edit_snapshot 때로 되돌린다. 같은 모양에 함께 적은 이름도 되돌린다
+    (stage_icon_names가 snap["named"]에 적어 둔 줄 가운데 그 뒤에 바뀌지 않은 것만: 다른 창에서 다른 영역의 아이콘에 적은 이름은 남긴다).
+    그 사이 뒤에서 다시 읽은 다른 영역의 자리와 원문, 이 영역을 다시 읽은 결과(rereads)는 그대로 둔다."""
     from app import icons
     from app.service._review import _clear_review_caches
 
@@ -1972,7 +1999,7 @@ def restore_icon_edits(project_dir: Path | str, snap: dict) -> None:
         for o in occ:
             members.setdefault(o.group, []).append(o)
         # 이 영역의 자리가 든 묶음만 통째로 되돌린다. 다른 영역만의 묶음은 지금 것 그대로 (그 사이 목록에서 확정했을 수
-        # 있다), 같은 모양에 함께 적은 확정 전 이름만 되돌린다
+        # 있다), 카드 보기에서 함께 적은 확정 전 이름만 되돌린다
         touched = {o.group for o in old.occurrences if o.id in snap["ids"]} | \
                   {o.group for o in now.occurrences if o.id in mine}
         groups = {}
@@ -1982,10 +2009,11 @@ def restore_icon_edits(project_dir: Path | str, snap: dict) -> None:
                 if cur is None:
                     continue
                 gi = copy.deepcopy(cur)
-                if was is not None and not (gi.get("named") and not was.get("named")):
+                first, last = snap.get("named", {}).get(g, (None, None))
+                if first != last and gi.get("staged") == last and not (gi.get("named") and not (was or {}).get("named")):
                     gi.pop("staged", None)
-                    if was.get("staged"):
-                        gi["staged"] = copy.deepcopy(was["staged"])
+                    if first:
+                        gi["staged"] = copy.deepcopy(first)
                 groups[g] = gi
                 continue
             if g not in members and (was is None or was.get("count")):
@@ -2010,7 +2038,7 @@ def restore_icon_edits(project_dir: Path | str, snap: dict) -> None:
         if old_rec is None:
             regs.pop(region, None)
         else:
-            regs[region] = copy.deepcopy(old_rec)
+            regs[region] = _restored_cell(old_rec, regs.get(region))
         formats.write_page(f, rec)
     _clear_review_caches()
     log.info("확정 전으로 초기화: %s쪽 %s", page, region)

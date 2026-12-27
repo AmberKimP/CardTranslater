@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 
+from app.project import stand_upright
 from app.progress import CancelToken, ProgressEvent, ProgressFn, noop
 
 MM = 72 / 25.4
@@ -119,8 +120,7 @@ def make_pdf(cards: list[tuple[Path, int]], out_pdf: Path | str, crosshair: bool
                 docs[path] = pymupdf.open(path)
                 docs[path].bake()  # 다른 프로그램에서 주석으로 고친 글도 쪽 내용으로 (show_pdf_page는 주석을 옮기지 않는다)
         for path, i in cards:
-            if docs[path][i].rotation:  # 돌린 쪽은 보이는 모양 그대로 바로 세운다 (연 문서에서만, 파일은 그대로):
-                docs[path][i].remove_rotation()  # show_pdf_page는 90도 돌리며 칸에 맞추면 가로·세로 비율이 틀린다
+            stand_upright(docs[path][i])  # show_pdf_page는 90도 돌리며 칸에 맞추면 가로·세로 비율이 틀린다
         sizes = [(docs[p][i].rect.width, docs[p][i].rect.height) for p, i in cards]
         groups, done = by_size(sizes), 0
         res = SheetResult(out_pdf, len(cards), 0, sizes=len(groups))

@@ -69,12 +69,14 @@ def test_일반_시작은_로그를_연다(qapp, monkeypatch):
     monkeypatch.setattr(qmain, "MainWindow", lambda *a, **k: type("W", (), {
         "show": lambda s: None})())
     monkeypatch.setattr(QApplication, "exec", lambda self: 0)
+    collecting = []  # 쓰레기 수집은 화면 스레드에서만 (작업 스레드가 창을 지우다 죽지 않게)
+    monkeypatch.setattr(qmain.worker, "collect_on_gui_thread", collecting.append)
     back = _keep_look(qapp)
     try:
         assert qmain.main(["x", "--no-login"]) == 0
     finally:
         back()
-    assert calls == [1]
+    assert calls == [1] and collecting == [qapp]
 
 
 def test_예외_본문_안의_키도_가리고_export도_가린다(logdir, tmp_path):

@@ -5,13 +5,14 @@ service 함수의 progress 콜백(ProgressEvent)과 CancelToken을 그대로 쓴
 
 from __future__ import annotations
 
+import gc
 import logging
 import time
 import traceback
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import QProgressDialog, QWidget
 
 from app import service
@@ -171,6 +172,27 @@ def _describe(args, kwargs) -> str:
     return "(" + ", ".join(parts) + ")"
 
 
+GC_EVERY_MS = 500
+
+
+def collect_due() -> None:
+    """쓰레기 수집을 할 때가 된 세대만 한다 (파이썬이 저절로 할 때와 같은 문턱값). 화면 스레드에서만 부른다."""
+    for gen, limit in reversed(list(enumerate(gc.get_threshold()))):
+        if limit and gc.get_count()[gen] > limit:
+            gc.collect(gen)
+            return
+
+
+def collect_on_gui_thread(app: QObject) -> QTimer:
+    """쓰레기 수집을 화면 스레드에서만 하게 한다. 파이썬의 자동 수집은 그때 돌던 스레드에서 일어나, 작업 스레드가
+    버려진 창(Qt 객체)을 지우다 프로그램이 통째로 죽을 수 있다 (0xC0000005: 검증 엑셀을 만들던 스레드에서 재현)."""
+    gc.disable()
+    timer = QTimer(app)
+    timer.timeout.connect(collect_due)
+    timer.start(GC_EVERY_MS)
+    return timer
+
+
 _running: set[Job] = set()  # 끝나기 전에 가비지 컬렉션되지 않게
 
 
@@ -240,7 +262,7 @@ def run_with_dialog(parent: QWidget | None, title: str, job: Job,
 
     # 오래 소식이 없으면 기다린 시간을 붙인다: AI가 답을 붙잡고 있는 몇 분 동안 창이 멈춘 것처럼 보였다
     # (Gemini 번역 한 묶음이 시간 초과 300초까지 아무 표시 없이 기다림, 2026-12-23)
-    from PySide6.QtCore import QElapsedTimer, QTimer
+    from PySide6.QtCore import QElapsedTimer
 
     label = {"text": title}
     since = QElapsedTimer()
