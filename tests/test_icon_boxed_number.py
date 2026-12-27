@@ -204,3 +204,63 @@ def test_reading_drops_symbols_inside_a_merged_icon():
         assert got.split() == ["[[set]]", "+を×"] and got.count("\n") == 1
     kept = fill_icon_names("[[?]] [[?]]\n[[?]] ➡ [[?]]\n本文", "[[set]]\n➡\n本文", removed=True)
     assert "➡" in kept  # 원문에 남아 있는 글자는 읽은 결과에서도 그대로
+
+
+def _reach(monkeypatch, img, box):
+    from types import SimpleNamespace
+
+    from app import icons_place
+
+    monkeypatch.setattr(icons_place, "_occ_picture", lambda _i, _o: (img, b""))
+    return icons_place._box_reach(None, SimpleNamespace(manual=True, box=box))
+
+
+def test_box_reach_sees_white_cut_and_small_digits(monkeypatch):
+    def card(paper=(190, 170, 140)):
+        img = np.full((420, 400, 3), paper, np.uint8)
+        cv2.rectangle(img, (150, 40), (330, 380), (70, 40, 20), -1)  # 세 줄짜리 진한 상자
+        return img
+
+    box = [145, 35, 335, 385]
+    white = card()
+    cv2.putText(white, "2", (100, 230), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (255, 255, 255), 7)  # 상자 바로 옆
+    cut = card()
+    cv2.putText(cut, "2", (-14, 230), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (40, 30, 20), 7)  # 영역 왼쪽 끝에서 잘림
+    small = card()
+    cv2.putText(small, "2", (110, 230), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (40, 30, 20), 2)
+    for img in (white, cut, small):
+        assert _reach(monkeypatch, img, box) == "mid"
+    plain = card()
+    plain[:, :3] = (60, 50, 40)  # 카드 테두리
+    plain[200:216, 60:76] = (178, 158, 128)  # 종이 얼룩
+    assert _reach(monkeypatch, plain, box) == "all"
+
+
+# ---------------------------------------------------------------- 어두운 바탕 카드의 아이콘 자리
+def test_locate_on_dark_card_finds_the_icon_not_a_gap():
+    img = np.full((90, 420, 3), 12, np.uint8)
+    for x in list(range(20, 180, 32)) + list(range(260, 400, 32)):
+        cv2.rectangle(img, (x, 30), (x + 22, 60), (235, 235, 225), 4)  # 속이 빈 글자 (받침 ‘ㅇ’처럼)
+    cv2.circle(img, (218, 45), 18, (190, 160, 100), -1)
+    box, why = icons.locate(img, "가나다라마[[ore]]바사아자차", 0)
+    assert box is not None, why
+    assert abs((box[0] + box[2]) / 2 - 218) < 8 and box[2] - box[0] > 28
+
+
+def test_locate_with_dark_art_above_bright_paper():
+    img = np.full((400, 420, 3), (250, 240, 215), np.uint8)
+    img[:240] = (30, 25, 35)  # 반이 넘는 어두운 그림. 글은 밝은 종이에 있다
+    assert not icons._light_on_dark(img)
+    for x in list(range(20, 180, 32)) + list(range(260, 400, 32)):
+        cv2.rectangle(img, (x, 290), (x + 22, 320), (40, 30, 20), 4)
+    cv2.circle(img, (218, 305), 18, (190, 40, 50), -1)
+    box, why = icons.locate(img, "가나다라마[[ore]]바사아자차", 0)
+    assert box is not None, why
+    assert box[1] > 240 and abs((box[0] + box[2]) / 2 - 218) < 8
+
+
+def test_box_reach_ignores_a_corner_ornament(monkeypatch):
+    img = np.full((420, 400, 3), (190, 170, 140), np.uint8)
+    cv2.rectangle(img, (150, 40), (330, 380), (70, 40, 20), -1)
+    cv2.fillPoly(img, [np.array([(0, 419), (0, 340), (60, 419)])], (60, 50, 40))
+    assert _reach(monkeypatch, img, [145, 35, 335, 385]) == "all"

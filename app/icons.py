@@ -557,12 +557,29 @@ LOCATE_ERROR = "자리를 찾다가 오류가 남 (손으로 잡아 주세요)" 
 _LOCATE_FAILED: set[tuple[str, int]] = set()  # 오류를 이미 로그에 남긴 (원문, 순번)
 
 
+def _light_on_dark(img: np.ndarray) -> bool:
+    """어두운 바탕에 밝은 글자인 영역인가. 어두운 그림이 넓어도 글이 밝은 종이에 있으면 아니다: 가로줄마다 바탕(중앙값)과
+    크게 다른 픽셀을 세어, 어두운 줄의 밝은 획이 밝은 줄의 어두운 획보다 많을 때만."""
+    if not img.size or float(np.median(img)) >= DARK_CARD_MEDIAN:
+        return False
+    lum = (img if img.ndim == 2 else img.mean(axis=2)).astype(np.float32)
+    ground = np.median(lum, axis=1, keepdims=True)
+    dark = ground[:, 0] < DARK_CARD_MEDIAN
+    bright_ink = int((lum[dark] - ground[dark] > 100).sum())
+    return bright_ink > int((ground[~dark] - lum[~dark] > 100).sum())
+
+
 def locate(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int, int, int] | None, str]:
     """text 안 index번째 아이콘 토큰([[..]])의 위치 (x0, y0, x1, y1, 이미지 px)와 실패 이유.
     원문 줄 수가 그림 줄 수와 다르고 아이콘만 있는 줄이 잇달아 있으면, 그 줄들을 한 줄로 합친 원문으로 먼저 찾는다
     (원래 원문으로는 줄 짝을 잘못 지어 엉뚱한 아이콘을 잡을 수 있다). 줄 수가 꼭 맞으면(아이콘이 정말 줄마다 하나)
     원문 그대로."""
     try:
+        # 어두운 바탕에 밝은 글자인 영역: 잉크를 ‘종이보다 어두운 곳’으로 찾으므로 획 사이의 바탕을 아이콘으로 잡아, 글자 조각이
+        # 사전 그림이 되었다. 밝기를 뒤집어 보통 카드처럼 먼저 찾는다
+        if _light_on_dark(img):
+            box, why = _locate(255 - img, text, index)
+            return (box, why) if box is not None else _locate(img, text, index)
         return _locate(img, text, index)
     except Exception:  # noqa: BLE001 - 한 자리의 예외로 찾기 전체(scan)가 멈추지 않게: 그 자리만 못 찾음으로 둔다
         # 같은 자리는 지우기·한글 넣기에서도 여러 번 찾는다: 처음 한 번만 전체 오류를 남긴다 (로그가 넘치지 않게)

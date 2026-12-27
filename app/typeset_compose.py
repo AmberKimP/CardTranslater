@@ -333,6 +333,7 @@ def _drop_kept_labels(text: str, entry: dict, para_breaks: list | None, labels: 
     """지우기가 그림의 일부로 보고 남긴 줄(‘FREE [[?]]’, layout의 kept_labels: 원문 줄 번호)을 번역문·원문·문단 나눔에서 뺀다.
     번역문에서는 글과 아이콘이 그 줄과 같은 줄(가장 가까운 번호)만 뺀다. 줄 수가 원문과 같으면 같은 번호의 줄이 글만 옮긴 것
     (아이콘이 같고 낱말이 더 많지 않음)일 때도 뺀다. 그런 줄이 없으면(본문과 한 줄로 이음 등) 번역문은 그대로 둔다."""
+    from app.erase import CARD_NO
     from app.erase_text import without_lines
     from app.icons import TOKEN_RE
 
@@ -349,7 +350,8 @@ def _drop_kept_labels(text: str, entry: dict, para_breaks: list | None, labels: 
         same = [j for j, t in enumerate(ko) if j not in drop and parts(t) == want]
         if same:
             drop.append(min(same, key=lambda j: abs(j - i)))
-        elif len(src) == len(ko) and i not in drop:
+        elif len(src) == len(ko) and i not in drop and (want[0] or not CARD_NO.match("".join(want[1]))):
+            # 카드 번호는 번역해도 그대로다: 같은 번호가 없으면 번역에서 이미 뺀 것이라, 같은 자리의 줄은 본문이다
             icons, words = parts(ko[i])
             # 아이콘 없는 영문 줄(‘START’)은 번역하면 한 낱말쯤 늘기도 한다(‘게임 시작’). 더 길면 본문과 이은 줄일 수 있다
             same_rows = not want[0] and all(parts(a)[0] == parts(b)[0] for a, b in zip(src, ko))

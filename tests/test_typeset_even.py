@@ -212,3 +212,27 @@ def test_several_spaces_are_kept_as_typed():
     assert _wrap("탐색   (을   해도)", 99) == ["탐색   (을   해도)"]
     assert _wrap("탐색     을 해도", 6) == ["탐색", "을 해도"]  # 그 자리에서 줄이 바뀌면 줄 앞뒤에 남기지 않는다
     assert _wrap("  탐색 을  ", 99) == ["탐색 을"]
+
+
+def test_subtitle_marked_bold_on_one_card_is_bold_on_all():
+    """굵은 기울임 부제목: 한 카드에만 <b>가 있고, 아래로 내려온 획(g)이 있는 카드는 굵기가 0.10으로 재진다."""
+    head = _ln(0.13, 8.4)
+    sub = [_ln(0.162, 5.5, cy_pt=20, slant=12, bold=True, bold_src=True), _ln(0.162, 5.5, cy_pt=20, slant=12),
+           _ln(0.18, 4.95, cy_pt=20, slant=None), *[_ln(0.1, 8.7, cy_pt=21, slant=18) for _ in range(5)]]
+    metas = _metas(*[[head, s] for s in sub])
+    assert all(b[1] for b in _bolds(even_across_cards(metas)).values())
+    # 보통 굵기라는 표시가 있거나, 굵게 잡힌 쪽이 모자라거나, 획이 더 가늘면 따라가지 않는다
+    plain = _ln(0.162, 5.5, cy_pt=20, slant=12, bold=False, bold_src=True)
+    assert not _bolds(even_across_cards(_metas(*[[head, s] for s in [*sub, plain]])))[5][1]
+    assert not _bolds(even_across_cards(_metas(*[[head, s] for s in [sub[0], *sub[3:]]])))[3][1]
+    thin = _ln(0.08, 8.7, cy_pt=21, slant=18)
+    assert not _bolds(even_across_cards(_metas(*[[head, s] for s in [*sub[:3], thin, thin, thin]])))[5][1]
+
+
+def test_one_bold_mark_does_not_make_upright_body_bold():
+    def body(gh, **kw):
+        return _ln(0.8 / gh, gh, cy_pt=20, slant=1, **kw)
+    head = _ln(0.13, 8.4)
+    rows = [body(5.0, bold=True, bold_src=True), body(5.0, bold=True), body(5.0, bold=True), *[body(6.6, bold=False)] * 9]
+    out = _bolds(even_across_cards(_metas(*[[head, r] for r in rows])))
+    assert not any(out[p][1] for p in range(4, 13))

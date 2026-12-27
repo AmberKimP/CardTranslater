@@ -742,15 +742,30 @@ def _box_reach(info, host: "Occurrence") -> str:
     y0, y1 = max(0, y0), min(H, y1)
     if y1 - y0 < 4:
         return "mid"
-    least = max(8, 0.06 * (y1 - y0))  # 종이 무늬 얼룩은 이보다 작고(상자의 3%쯤), 숫자는 훨씬 크다(다섯 줄이어도 10%)
+    least = max(8, 0.02 * (y1 - y0))  # 큰 아이콘 옆의 작은 숫자까지. 종이 얼룩은 크기가 비슷해 아래에서 진하기로 가른다
+    # 상자 안의 진한 아이콘이 바로 옆 바탕 밝기까지 바꿔 밝은 바탕의 흰 숫자가 묻힌다: 상자 안을 바탕색으로 덮고 잰다
+    out = np.ones((H, W), bool)
+    out[y0:y1, max(0, x0):max(0, x1)] = False
+    if not out[y0:y1].any():
+        return "all"  # 상자가 영역의 폭을 모두 덮는다
+    paper = np.median(img[y0:y1][out[y0:y1]], axis=0)
+    img = np.where(out[..., None], img, paper.astype(img.dtype))
     for pic in (img, 255 - img):  # 어두운 숫자와 밝은 숫자
         ink = _ic._ink(pic, max(8, (y1 - y0) / 4)).astype(np.uint8)
-        n, _lab, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
+        n, lab, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
         for i in range(1, n):
             x, y, w, h, _a = (int(v) for v in st[i])
-            if x < x1 and x + w > x0:
+            if (x < x1 and x + w > x0) or h < least:
                 continue
-            if x <= 1 or x + w >= W - 1 or h >= 1.5 * (y1 - y0):  # 카드 테두리, 상자보다 훨씬 긴 세로줄
+            here = np.s_[y:y + h, x:x + w]
+            off = np.abs(pic[here][lab[here] == i].astype(np.float32) - (paper if pic is img else 255 - paper))
+            if float(np.median(off.max(axis=-1))) < 40:  # 종이 얼룩은 바탕과 20 안으로만 다르다 (숫자는 65부터)
+                continue
+            if (x <= 1 or x + w >= W - 1) and (y <= 1 or y + h >= H - 1):  # 영역 귀퉁이의 테두리 곡선·장식
+                continue
+            if h >= 1.5 * (y1 - y0):  # 상자보다 훨씬 긴 세로줄
+                continue
+            if (x <= 1 or x + w >= W - 1) and w < max(5, 0.2 * h):  # 카드 테두리는 가늘다. 폭이 있으면 영역 끝에서 잘린 숫자다
                 continue
             if h >= least and min(y + h, y1) - max(y, y0) >= min(least, 0.3 * h):  # 상자 끝에 걸친 숫자도 센다
                 return "mid"

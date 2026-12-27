@@ -16,7 +16,8 @@ from app.erase_text import split_bold_lines
 
 EVEN_MIN_PAGES = 3  # 이만큼의 쪽에 있어야 견준다
 EVEN_STROKE = 1.35  # 획 두께(굵기 × 글자 높이)가 다수 줄과 이 배 안이면 같은 굵기 (같은 글씨의 흔들림 1.3까지, 정말 굵은 글씨 1.45부터)
-EVEN_MIN_SIZE = 0.6  # 다수 줄 글자 높이의 이 배보다 작은 줄은 다른 글씨로 본다 (높은 획이 없는 짧은 줄은 0.65까지 낮게 재진다)
+EVEN_MARKED = 1.1  # 원문에 굵다고 표시된 줄과 획 두께가 이 배 안이면 같은 굵기 (같은 부제목끼리 1.04까지)
+EVEN_MIN_SIZE = 0.6 # 다수 줄 글자 높이의 이 배보다 작은 줄은 다른 글씨로 본다 (높은 획이 없는 짧은 줄은 0.65까지 낮게 재진다)
 EVEN_NEAR_SIZE = 0.2  # 글자 높이가 이만큼 안이면 비슷한 크기
 EVEN_BAND_SIZE = 0.1  # 띠 위 라벨끼리는 이만큼 안이어야 같은 라벨
 EVEN_BAND_SHARE = 1 / 3  # 색 띠 위 밝은 글씨는 띠 색이 번져 실제보다 가늘게 재진다: 이만큼만 굵게 재져도 굵은 글씨
@@ -82,7 +83,7 @@ def _even_bold(regs: dict[int, dict]) -> dict[int, dict[int, bool]]:
             head = head and kind == "band"
             groups.setdefault(kind, []).append(
                 {"page": p, "i": i, "band": kind == "band", "bold": bool(ln.get("bold")),
-                 "src": bool(ln.get("bold_src")), "gh": float(ln["glyph_h_pt"]),
+                 "src": bool(ln.get("bold_src")), "slant": ln.get("slant"), "gh": float(ln["glyph_h_pt"]),
                  "cy": float(ln.get("cy_pt") or 0), "t": float(ln["weight"]) * float(ln["glyph_h_pt"])})
     out: dict[int, dict[int, bool]] = {}
     for kind, rows in groups.items():
@@ -97,7 +98,26 @@ def _even_bold(regs: dict[int, dict]) -> dict[int, dict[int, bool]]:
             # 원문의 <b> 표시로 정한 줄은 다른 카드를 따라 뒤집지 않는다
             if r["bold"] != to and not r["src"] and (_same_as_bold(r, rows, share) if to else _same_as_regular(r, ref, rows, share)):
                 out.setdefault(r["page"], {})[r["i"]] = to
-    return out
+    for rows in groups.values():
+        for r in rows:
+            if not r["src"] and _marked_bold(r, rows):
+                out.setdefault(r["page"], {}).pop(r["i"], None)
+                if not r["bold"]:
+                    out[r["page"]][r["i"]] = True
+    return {p: flips for p, flips in out.items() if flips}
+
+
+def _marked_bold(r: dict, rows: list[dict]) -> bool:
+    """원문 읽기가 굵다고 표시한 다른 카드의 같은 자리 줄과 획 두께가 같은가. 굵은 기울임 부제목은 카드마다 <b>가 빠지기도 하고,
+    아래로 내려온 획(g·p)이 있으면 글자 높이가 크게 재져 가늘게 나온다. 획 두께는 고르다.
+    표시 하나는 잘못 읽은 것일 수 있어, 그 자리에서 굵게 잡힌 쪽이 여럿이고 보통 굵기라는 표시가 없을 때만.
+    곧은 글씨에는 쓰지 않는다: 본문은 표시 하나와 잘못 잰 두 쪽만으로 모든 카드가 굵어질 수 있다."""
+    if not r["bold"] and (r["slant"] or 0) < ITALIC_MIN_SLANT:
+        return False
+    like = [o for o in rows if abs(o["cy"] - r["cy"]) <= 0.5 * r["gh"] and max(o["t"], r["t"]) <= EVEN_MARKED * min(o["t"], r["t"])
+            and (o["slant"] is None or r["slant"] is None or (o["slant"] >= ITALIC_MIN_SLANT) == (r["slant"] >= ITALIC_MIN_SLANT))]
+    return (any(o["src"] and o["bold"] and (o["slant"] or 0) >= ITALIC_MIN_SLANT for o in like) and not any(o["src"] and not o["bold"] for o in like)
+            and len({o["page"] for o in like if o["bold"]}) >= EVEN_MIN_PAGES)
 
 
 def _mostly_bold(rows: list[dict], share: float) -> bool:

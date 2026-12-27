@@ -1200,7 +1200,8 @@ def _mark_protected_lines(lines: list[dict], prot: np.ndarray | None) -> list[di
     """보호 영역(카드 번호 ‘A-065’ 같은 읽기 제외 자리) 안에 절반 넘게 든 줄에 "protected": True를 붙인다.
     찾은 줄이 원문보다 많아 줄을 빼야 할 때 이 줄부터 뺀다 (erase_text._extra_lines). 그렇지 않으면 크기 차이로
     진짜 줄(이름표)을 대신 빼, 이름표가 지워지지 않고 한글이 카드 번호를 기준으로 작게 들어갔다 (11 1쪽).
-    줄 수가 원문과 같으면 그대로 둔다: 원문에 카드 번호까지 읽어 둔 카드는 그 줄과 맞는다 (이세길 1쪽)."""
+    줄 수가 원문과 같으면 그대로 둔다: 원문에 카드 번호까지 읽어 둔 카드다 (이세길 1쪽). 그 번호 줄은
+    _kept_numbers가 짝에서 빼 한글 넣기가 다시 그리지 않는다."""
     if prot is None or not prot.any() or not lines:
         return lines
     H, W = prot.shape
@@ -1266,10 +1267,17 @@ def _text_region_match(tr: _TextRegion, regs_by_name: dict, sources: dict | None
             words = [t for t in texts if t not in digits]
             if digits and len(body) == len(words):
                 tr.lay["lines"] = body
+        numbers = _kept_numbers(src, tr.lay.get("lines") or []) if kl is None else []
+        if numbers:
+            tr.lay["lines"] = [ln for ln in tr.lay["lines"] if not ln.get("protected")]
         tr.lay = erase_text.match_source_lines(
-            tm, tr.lay, src, icon_rows=rows or None, img=None if tr.picture_strokes else tr.look, allowed_px=ok_px,
+            tm, tr.lay, erase_text.without_lines(src, numbers), icon_rows=rows or None,
+            img=None if tr.picture_strokes else tr.look, allowed_px=ok_px,
             keep_idx=kl["lines"] if kl is not None else None,
             keep_rows=[(b_[1] - tr.oy0, b_[3] - tr.oy0) for b_ in keep_px.get(name) or []])
+        if numbers:  # 카드에 남은 카드 번호 줄은 한글 넣기도 그리지 않는다
+            rest = [i for i in range(sum(1 for t in src.split("\n") if t.strip())) if i not in numbers]
+            tr.lay["kept_labels"] = sorted(numbers + [rest[i] for i in tr.lay.get("kept_labels") or []])
     if tr.pic is None and not tr.picture_strokes and not tr.lay.get("keep_failed"):
         allow = ~prot if prot is not None else np.ones(tm.mask.shape, bool)
         if lb != lb_region:  # 좁힌 상자: 상자 몸통 안으로만 (위 mask &= inside와 같은 이유)
@@ -1278,7 +1286,9 @@ def _text_region_match(tr: _TextRegion, regs_by_name: dict, sources: dict | None
             core_m[core[1]:core[3], core[0]:core[2]] = True
             allow &= core_m
         _fill_label_lines(tr.sub, tm, tr.lay, allow)
-    _bold_from_source(src, tr.lay.get("lines") or [])
+    # 남긴 줄(카드 번호·그림 속 라벨)은 lines에 없으므로 원문에서도 빼야 줄 수가 맞는다
+    kept = tr.lay.get("kept_labels")
+    _bold_from_source(erase_text.without_lines(src, kept) if kept else src, tr.lay.get("lines") or [])
     tr.src, tr.found = src, found
 
 
@@ -1312,7 +1322,7 @@ def _text_region_icons(ctx: _PageCtx, tr: _TextRegion, regs_by_name: dict, icon_
         found = _confirmed_icons(found, icon_boxes[name], src, ctx.to_px, (ox0, oy0))
         confirmed_px = {tuple(f_[1]) for f_ in found if len(f_) > 3}
         found = [f_[:3] for f_ in found]
-    if lay.get("kept_labels"):  # 원본 그대로 둔 그림 줄(‘FREE [[?]]’)의 아이콘: 지우는 글 줄 높이에 있는 것만 글 속 아이콘이다
+    if lay.get("kept_labels") and (lay.get("kept_boxes") or not lay.get("lines")):  # 원본 그대로 둔 그림 줄(‘FREE [[?]]’)의 아이콘: 지우는 글 줄 높이에 있는 것만 글 속 아이콘이다
         # (그림 줄이 본문에 바짝 붙었으면 그림 줄 쪽 아이콘이다: 지우면 다시 그리지 않아 사라진다)
         def in_body(box) -> bool:
             cy = (box[1] + box[3]) / 2
@@ -1410,6 +1420,16 @@ def _missing_lines(src, lines: list[dict], kept: int = 0) -> int:
     found = [ln for ln in lines if (not ln.get("keep") or ln.get("keep_para"))
              and (not ln.get("protected") or _has_card_no(src))]
     return max(0, len(texts) - len(found) - kept)
+
+
+def _kept_numbers(src: str, lines: list[dict]) -> list[int]:
+    """보호 영역 안에 남는 카드 번호의 원문 줄 번호 (빈 줄 뺀 기준). 보호한 줄과 카드 번호 줄의 수가 같을 때만.
+    번호는 지우지 않으므로 줄로 두면 한글 넣기가 같은 번호를 한 번 더 그린다. 숫자만 있는 줄은 본문의 수치일 수 있어 빼지 않는다."""
+    texts = [t for t in src.split("\n") if t.strip()]
+    plain = [re.sub(r"<[^>]*>|\s", "", t) for t in texts]
+    numbers = [i for i, t in enumerate(plain) if CARD_NO.match(t) and re.search(r"[A-Za-z]", t)]
+    kept = sum(1 for ln in lines if ln.get("protected"))
+    return numbers if numbers and len(numbers) == kept and len(numbers) < len(texts) else []
 
 
 def _has_card_no(src: str) -> bool:

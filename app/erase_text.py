@@ -230,6 +230,18 @@ def _around(c: _Piece, shape: tuple, outer: int, inner: int = 0) -> tuple[tuple[
     return win, ring
 
 
+def _ground_edge(I: np.ndarray, D: np.ndarray, c: _Piece, glyph: float) -> bool:
+    """글자보다 큰 덩어리가 더 넓은 같은 색 바탕의 끝자락인가. 색 띠가 배경 창보다 조금 높으면 띠 가운데는 배경이 띠 색이고
+    끝만 배경과 달라, 띠 끝이 초승달 모양 글자로 잡혔다. 글자 바로 곁에는 배경으로 본 글자색 픽셀이 없다."""
+    if not glyph or c.size <= 1.2 * glyph:
+        return False
+    win, ring = _around(c, I.shape, 3)
+    top, left = c.y - win[0].start, c.x - win[1].start
+    ring[top:top + c.h, left:left + c.w] &= ~c.mask
+    same = ring & (D[win] <= STRONG) & (np.abs(I[win] - c.color).max(axis=2) < COLOR_TOL)
+    return float(same.sum()) >= 0.25 * float(ring.sum())
+
+
 def _outlined(I: np.ndarray, c: _Piece) -> bool:
     """덩어리 둘레(2~4px 고리)가 고른 한 색이고 덩어리 색과 크게 다르면 테두리 두른 글자 획."""
     win, ring = _around(c, I.shape, 4, 1)
@@ -249,6 +261,35 @@ def _outlined(I: np.ndarray, c: _Piece) -> bool:
 
 def text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndarray | None = None,
               size_box: tuple[int, int, int, int] | None = None) -> TextMask:
+    """_text_mask로 글자를 찾는다. 거의 찾지 못하면(영역의 1% 미만) 영역 밖을 종이색으로 칠하고 한 번 더: 획이 아주 굵은 제목이 그림 바로
+    밑에 붙으면 배경을 재는 창이 획과 그림으로 가득 차 글자가 배경으로 보였다. 한 줄로 늘어선 같은 색 조각일 때만 받는다."""
+    tm = _text_mask(img, box, protect, size_box)
+    found = int(tm.core.sum())
+    if tm.busy or found >= 0.01 * max(1, (box[2] - box[0]) * (box[3] - box[1])):
+        return tm
+    plain = paint_outside(img, box)
+    if np.mean(np.abs(plain.astype(np.int16) - img).max(axis=2) > WEAK) < 0.02:  # 밖이 이미 종이색: 다시 찾아도 같다
+        return tm
+    again = _text_mask(plain, box, protect, size_box)
+    if again.busy or again.core.sum() <= 3 * found:
+        return tm
+    n, lab, st, _ = cv2.connectedComponentsWithStats(again.core.astype(np.uint8), connectivity=8)
+    f = img.astype(np.float32)
+    items = [_Piece(lab[y:y + h, x:x + w] == i, x, y, f[lab == i].mean(axis=0), a)
+             for i, (x, y, w, h, a) in enumerate(st.tolist()) if i and a >= 20]
+    ink = np.median(f[again.core], axis=0)
+    same = [c for c in items if np.abs(c.color - ink).max() < COLOR_TOL]
+    area = sum(c.area for c in same)
+    if not same or np.median([c.h for c in same]) < 30:  # 큰 제목만: 작은 점은 그림의 점무늬일 수 있다
+        return tm
+    if area < 0.9 * again.core.sum() or _text_row_group([{"items": same, "area": area}], box) is None:
+        return tm
+    again.notes.append("그림에 붙은 굵은 글자를 다시 찾음")
+    return again
+
+
+def _text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndarray | None = None,
+               size_box: tuple[int, int, int, int] | None = None) -> TextMask:
     """img(H×W×3 uint8, 상자 둘레에 여유가 있는 자른 그림) 안 box(x0,y0,x1,y1)의 글자 픽셀.
     size_box: 크기 기준(너무 큰 덩어리·배경 창 크기)에 쓸 상자. 영역을 글자 상자(label_panel)로 좁혀 찾을 때 원래 영역을
     넘긴다 (좁힌 상자 높이로 재면 그림에 붙은 큰 글자를 ‘큰 그림’으로 잘못 뺀다)."""
@@ -277,6 +318,9 @@ def text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndarr
 
     notes: list[str] = []
     if not busy:
+        paper = np.median(I[sel], axis=0) if sel.sum() > 50 else None
+        if paper is not None:  # 종이색 조각은 그림 사이로 보이는 종이일 수 있어 그대로 둔다 (빼면 아이콘 조각의 줄 짝이 바뀐다)
+            cands = [c for c in cands if np.abs(c.color - paper).max() <= STRONG or not _ground_edge(I, D, c, glyph)]
         keep = _keep_paper_glyphs(I, cands, glyph, near, lum, lmed, texture, sel, strong_all, inbox, box)
     else:
         keep = _keep_picture_glyphs(I, cands, inbox, box, notes)
@@ -371,7 +415,7 @@ def _glyph_candidates(I: np.ndarray, lum: np.ndarray, lmed: np.ndarray, strong_a
                 lines.append((y + h / 2, h, (x, y, x + w, y + h)))
                 continue
             if w > 0.6 * bw or h > 0.8 * bh:  # 테두리·큰 그림
-                if not busy and w > 8 * h and h < 0.15 * bh:
+                if not busy and w > 8 * h and (h < 0.15 * bh or w > 15 * h):  # 제목만 두른 낮은 영역에서는 무늬가 영역 높이의 15%를 넘는다
                     # 가운데에 무늬가 달린 가는 장식 줄(‘◇──▽──◇’): 줄이 몰린 행은 얇다 (글을 감싼 상자는 위·아래로 떨어져 있다)
                     full = np.nonzero((lab[y:y + h, x:x + w] == i).mean(axis=1) >= 0.5)[0]
                     if len(full) and full[-1] - full[0] < max(4, 0.4 * h) and _mirrored(lab[y:y + h, x:x + w] == i, full):
@@ -974,6 +1018,19 @@ def _paper_near(img: np.ndarray, m: np.ndarray, glyph: float) -> tuple[np.ndarra
     return paper, ~m & (lab > 0) & (np.abs(f - paper).max(axis=2) > WEAK), lab > 0
 
 
+def _calm_rim(src: np.ndarray, m: np.ndarray, paper: np.ndarray, img: np.ndarray) -> np.ndarray:
+    """지울 자리 바로 곁의 튀는 픽셀(스캔·압축 잡음)을 둘레의 가운뎃값으로 바꾼다. 복원은 곁의 픽셀 하나를 넓게 끌고 가서
+    잡음 한 점이 큰 파란 점·어두운 점이 되었다."""
+    known = src.copy()
+    known[m] = np.clip(np.rint(paper[m]), 0, 255).astype(np.uint8)
+    unsure = m & (paper == img).all(axis=2)  # 종이색을 재지 못한 곳은 아직 글자색이다: 그 둘레는 그대로 둔다
+    rim = cv2.dilate(m.astype(np.uint8), _disk(2)).astype(bool) & ~m
+    rim &= ~cv2.dilate(unsure.astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    out = src.copy()
+    out[rim] = cv2.medianBlur(known, 5)[rim]
+    return out
+
+
 def fill_text(img: np.ndarray, tm: TextMask, mode: str = "auto",
               box: tuple[int, int, int, int] | None = None) -> tuple[np.ndarray, str, np.ndarray]:
     """(채운 그림, 실제로 쓴 방식, 바뀐 픽셀). 바뀌는 픽셀은 글자 자리(rect_avg면 줄 사각형)뿐이다."""
@@ -1023,6 +1080,7 @@ def fill_text(img: np.ndarray, tm: TextMask, mode: str = "auto",
         paper, other, _around = _paper_near(img, m, tm.glyph_px)
         src = img.copy()  # 채울 때만 종이색으로 바꿔 보고, 아래에서 원본으로 되돌린다
         src[other] = np.clip(np.rint(paper[other]), 0, 255).astype(np.uint8)
+        src = _calm_rim(src, m, paper, img)
     bgr = cv2.cvtColor(src, cv2.COLOR_RGB2BGR)
     bgr = cv2.inpaint(bgr, m.astype(np.uint8) * 255, radius, cv2.INPAINT_TELEA)
     out = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)

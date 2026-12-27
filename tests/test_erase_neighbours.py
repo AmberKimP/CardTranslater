@@ -244,3 +244,109 @@ def test_thin_line_on_the_region_edge_is_not_text():
     keep[10:12] = False
     keep[10:12, 300:360] = True  # 글자 윗변만큼 짧은 줄은 글자다
     assert not erase_text._edge_lines(keep, inbox, 60.0).any()
+
+
+def test_ornate_rule_in_a_low_title_region_is_kept():
+    """제목만 두른 낮은 영역: 겹줄의 윗줄은 구분선, 아랫줄은 ▽·◇가 달려 영역 높이의 15%를 넘는다."""
+    img = _paper(150, 640)
+    _glyphs(img, 30, range(60, 560, 30), h=50)
+    img[104:106, 60:580] = img[110:112, 40:600] = INK
+    for i in range(14):  # 바깥 V는 아랫줄에 붙고, 안쪽 ▽는 떨어져 있다
+        img[111 + i, 290 + i:292 + i] = img[111 + i, 350 - i:352 - i] = INK
+    img[114, 306:336] = INK
+    for i in range(8):
+        img[114 + i, 306 + i:309 + i] = img[114 + i, 333 - i:336 - i] = INK
+    tm = erase_text.text_mask(img, (5, 5, 635, 135))
+    assert tm.core[30:80].any() and not tm.mask[100:].any()
+
+
+def test_end_of_a_tall_band_is_not_a_letter():
+    ground = np.zeros((200, 400, 3), np.float32) + PAPER
+    ground[60:140, 40:360] = (185, 75, 90)
+    med = np.zeros_like(ground) + PAPER
+    med[60:140, 70:360] = (185, 75, 90)  # 배경 창이 띠보다 낮아 가운데만 띠 색이 됐다
+    d = np.abs(ground - med).max(axis=2)
+    end = erase_text._Piece(np.ones((80, 30), bool), 40, 60, np.array((185, 75, 90), np.float32), 2400)
+    assert erase_text._ground_edge(ground, d, end, 40.0)
+    assert not erase_text._ground_edge(ground, d, end, 80.0)  # 글자 크기인 조각은 건드리지 않는다
+    letter = np.zeros_like(ground) + PAPER
+    letter[60:140, 40:70] = INK
+    d = np.abs(letter - PAPER).max(axis=2)
+    assert not erase_text._ground_edge(letter, d, end._replace(color=np.array(INK, np.float32)), 40.0)
+
+
+def test_one_noisy_pixel_does_not_become_a_spot():
+    img = np.full((80, 200, 3), (50, 50, 55), np.uint8)
+    mask = np.zeros((80, 200), bool)
+    mask[25:55, 40:160] = True
+    img[mask] = (240, 240, 240)
+    img[24, 100] = (40, 40, 80)  # 지울 자리 바로 곁의 파란 잡음 한 점 (종이와 25 차이)
+    out = erase_text.fill_text(img, erase_text.TextMask(mask, mask, False, 0.0, 30.0), "pattern")[0]
+    assert np.abs(out[mask].astype(int) - (50, 50, 55)).max() <= 4
+    assert np.array_equal(out[~mask], img[~mask])
+
+
+def test_very_heavy_title_right_under_a_picture_is_found():
+    from PIL import Image, ImageDraw, ImageFont
+
+    size, bold = 60, 4
+    font, w, y = ImageFont.load_default(size), size * 12, 72
+    im = Image.new("RGB", (w, 240), PAPER)
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, w, y - 1), fill=(90, 60, 40))
+    clean = np.array(im).astype(int)
+    x = size
+    for ch in "HEAVY TITLE":
+        d.text((x, y + 4 + bold), ch, font=font, fill=INK, anchor="lt", stroke_width=bold)
+        x += int(font.getlength(ch)) + 3 * bold
+    img = np.array(im)
+    tm = erase_text.text_mask(img, (6, y, w - 6, 234))
+    out = erase_text.fill_text(img, tm)[0].astype(int)
+    assert int((np.abs(out - clean).max(axis=2) > 40).sum()) <= 40
+
+
+def test_kept_card_number_is_not_drawn_again():
+    lines = [{"protected": True}, {}]
+    assert erase._kept_numbers("A-065\n\nプレイ時効果\n2[[coin]]", lines) == [0]
+    assert erase._kept_numbers("プレイ時効果\n<b>A-065</b>", lines) == [1]
+    assert erase._kept_numbers("20\nプレイ時効果", lines) == []  # 숫자만 있는 줄은 본문 수치일 수 있다
+    assert erase._kept_numbers("A-065\nプレイ時効果", [{}, {}]) == []  # 보호하지 않은 번호는 지우고 다시 그린다
+    assert erase._kept_numbers("プレイ時効果", lines) == []
+
+
+def test_card_number_already_left_out_of_the_translation_keeps_the_body():
+    from app.typeset_compose import _drop_kept_labels
+
+    entry = {"source": "A-065\nプレイ時効果\n本文は"}
+    body = "등장 효과\n카드를 한 장 뽑는다\n그리고 버린다"
+    assert _drop_kept_labels(body, entry, None, [0])[0] == body
+    assert _drop_kept_labels("A-065\n등장 효과\n카드를 뽑는다", entry, None, [0])[0] == "등장 효과\n카드를 뽑는다"
+
+
+def test_dots_in_a_picture_are_not_found_as_a_title():
+    img = _paper(200, 500)
+    img[:80] = (90, 60, 40)
+    for x in range(60, 440, 40):
+        img[90:102, x:x + 12] = INK
+    box = (5, 80, 495, 195)
+    assert erase_text._text_mask(erase_text.paint_outside(img, box), box).core.any()  # 다시 찾으면 점이 잡히는 그림
+    assert not erase_text.text_mask(img, box).core.any()
+
+
+def test_region_without_source_is_still_matched():
+    img = _paper(160, 500)
+    _glyphs(img, 60, range(60, 440, 30), h=40)
+    box, zone = (5, 5, 495, 155), np.zeros((160, 500), bool)
+    for sources in (None, {}, {"b": None}, {"b": ""}):  # 원문을 읽기 전에 지울 때
+        tm = erase_text.text_mask(img, box)
+        tr = erase._TextRegion("b", "auto", box, 0, 0, 500, 160, img, box, box, box, zone, img, tm)
+        tr.lay = {**erase_text.text_layout(img, tm, box), "edge_y": [5, 155]}
+        erase._text_region_match(tr, {}, sources, None, {})
+        assert len(tr.lay["lines"]) == 1
+
+
+def test_label_that_looks_like_a_number_but_has_an_icon_is_dropped():
+    from app.typeset_compose import _drop_kept_labels
+
+    entry = {"source": "HP100 [[?]]\n本文はここ"}
+    assert _drop_kept_labels("체력100 [[?]]\n본문은 이렇다", entry, None, [0])[0] == "본문은 이렇다"
