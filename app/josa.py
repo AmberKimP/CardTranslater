@@ -77,6 +77,8 @@ def _doubled_pattern() -> str:
 _DOUBLED = re.compile(_doubled_pattern())
 _DOUBLED_SPACED = re.compile(rf"[ ~～]*(?P<josa>{_DOUBLED.pattern})")  # 앞에 띄운 칸·용어집의 ‘~’ 자리 표시까지
 _DIGIT_READING = dict(zip("0123456789", "영일이삼사오육칠팔구"))  # 0: 영·십·백·천 모두 ㄹ이 아닌 받침
+_LETTER_READING = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (
+    "에이 비 시 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 제트").split()))
 _COUNTERS = {"枚": "장", "個": "개", "人": "명"}  # 수 뒤의 세는 말 (カード2枚): 게임과 상관없이 정해진다
 _TRAILER = re.compile(r"</?[a-z]+\d*>$|[(（][^()（）]*[)）]$|[」』”’\"'\]］】〕]$")  # 조사와 앞말 사이의 태그·괄호 설명·닫는 부호
 
@@ -109,9 +111,26 @@ def josa_after(text: str, end: int) -> tuple[str, str | None]:
 
 
 def icon_words(icons: dict | None, terms: list[dict]) -> dict[str, str]:
-    """아이콘의 한국어 이름 {아이콘: 이름}. 뜻(meaning)이 한글이면 그것, 아니면 뜻을 원문으로 하는 용어의 번역.
+    """아이콘의 한국어 이름 {아이콘: 이름}. 사전에 적은 한국어 이름(ko)이 먼저고, 없으면 뜻(meaning)이 한글일 때 그것,
+    아니면 뜻을 원문으로 하는 용어의 번역. ko가 한글로 끝나지 않으면(‘별 3’) 여기에는 넣지 않는다 (_icon_endings가 읽는다).
     그대로 없으면 뜻의 괄호 설명을 떼고 한 번 더 찾는다. 이름을 모르는 아이콘은 넣지 않는다."""
     return dict(remembered("icon_words", (icons, terms), None, lambda: _icon_words(icons, terms)))
+
+
+def _ko_name(e: dict) -> str:
+    """사전에 적은 한국어 이름 (괄호 설명은 떼고). 없으면 ""."""
+    return _PAREN.sub("", str(e.get("ko") or "").strip()).strip()
+
+
+def _spoken(word: str) -> str:
+    """숫자나 로마자 한 글자로 끝나는 말의 끝을 소리로 (별 3 -> 삼, X -> 엑스). 읽는 법을 모르면 ""."""
+    last = word[-1:]
+    if is_hangul(last):
+        return word
+    if last.isdecimal():
+        return _DIGIT_READING[str(int(last))]
+    alone = not re.search(r"[A-Za-z]$", word[:-1])  # 낱말(BOX)은 글자 이름으로 읽지 않는다
+    return _LETTER_READING.get(last.upper(), "") if alone else ""
 
 
 def _icon_words(icons: dict | None, terms: list[dict]) -> dict[str, str]:
@@ -122,6 +141,11 @@ def _icon_words(icons: dict | None, terms: list[dict]) -> dict[str, str]:
     by_source.update({t["source"]: t.get("ko") or "" for t in terms})
     out = {}
     for name, e in (icons or {}).items():
+        ko = _ko_name(e)
+        if ko:
+            if is_hangul(ko[-1]):
+                out[name] = ko
+            continue
         meaning = str(e.get("meaning") or "").strip()
         for m in dict.fromkeys((meaning, _PAREN.sub("", meaning))):
             word = m if _KO_NAME.fullmatch(m) else by_source.get(m, "")
@@ -147,6 +171,9 @@ def _icon_endings_of(icons: dict | None, terms: list[dict]) -> dict[str, str]:
     out = icon_words(icons, terms)
     heads = {}
     for name, e in (icons or {}).items():
+        ko = _ko_name(e)
+        if ko and name not in out and _spoken(ko):
+            out[name] = _spoken(ko)
         meaning = _PAREN.sub("", str(e.get("meaning") or "")).strip()
         if name in out or not meaning:
             continue
@@ -172,6 +199,9 @@ def _word_before(text: str, end: int, endings: dict[str, str]) -> tuple[str, str
         if not cut:
             break
         before = before[:cut.start()].rstrip(" ")
+    letter = re.search(r"(?<![A-Za-z가-힣0-9])[A-Z]$", before)  # 홀로 선 로마자 (<i>X</i>을(를))
+    if letter and not new_line:
+        return letter.group(0), _LETTER_READING[letter.group(0)]
     word = re.search(r"[가-힣0-9]*$", before).group(0)
     if new_line or not word:
         return "", ""
@@ -254,6 +284,30 @@ def pick_doubled(ko: str, terms: list[dict], icons: dict | None) -> tuple[str, l
     for e in reversed(picked):
         ko = ko[:e["pos"]] + e["expected"] + ko[e["pos"] + len(e["found"]):]
     return ko, picked
+
+
+def picked_cards(cards: dict, terms_icons) -> dict:
+    """한글 넣기에 쓸 카드 {쪽: {영역: {"ko"}}}의 번역문에 남은 ‘을/를’을 고를 수 있는 것만 하나로 고른 사본.
+    고칠 것이 없으면 cards 그대로. terms_icons: () -> (용어집, 아이콘 사전). ‘을/를’이 있을 때만 부른다."""
+    known: list = []
+
+    def pick(text):
+        if isinstance(text, list):
+            new = [pick(t) for t in text]
+            return new if new != text else text
+        if not isinstance(text, str) or not _DOUBLED.search(text):
+            return text
+        if not known:
+            known.append(terms_icons())
+        return pick_doubled(text, *known[0])[0]
+
+    out = dict(cards)
+    for p, card in cards.items():
+        for name, e in (card.items() if isinstance(card, dict) else ()):
+            new = pick(e["ko"]) if isinstance(e, dict) and "ko" in e else None
+            if new is not None and new != e["ko"]:
+                out[p] = {**out[p], name: {**e, "ko": new}}
+    return out if any(out[p] is not cards[p] for p in cards) else cards
 
 
 def describe(found: list[dict]) -> list[str]:

@@ -1052,7 +1052,10 @@ def preview_render(file_dir: Path | str, page: int, region: str, font_file: str 
         return None
     try:
         m = json.loads((fd / "cleared" / "meta" / f"page-{int(page):03d}.json").read_text(encoding="utf-8"))
-        from app.typeset_compose import TYPICAL_KEY, evened_regions, typical_for_dir, with_frame_terms
+        from app.typeset_compose import (TYPICAL_KEY, evened_regions, typical_for_dir, with_frame_terms,
+                                         with_picked_josa)
+
+        entry = with_picked_josa(fd, {int(page): {region: entry}})[int(page)][region]  # 한글 넣기와 같게
 
         m["regions"] = evened_regions(fd / "cleared" / "meta", page) or m["regions"]
         reg = next(r for r in m["regions"] if r["name"] == region)

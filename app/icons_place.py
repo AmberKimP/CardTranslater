@@ -639,7 +639,7 @@ def reopen_icon(info, work: Path, anchor_occ: str, ti: int) -> dict:
         tk = [m for m in _ic.TOKEN_RE.finditer(new_src)][new_ti]
         num = _ic.number_near(new_src, tk.start(), tk.end())
         if num is not None:  # 되살린 숫자는 scan처럼 그림에 다시 넣는다 (사전 항목의 숫자와 맞아야 확정이 막히지 않는다)
-            nb = _ic.absorb_number(img, box, num[0], num[2] - num[1])
+            nb = _ic.absorb_number(img, box, num[0], num[2] - num[1], sign=new_src[num[1]])
             if nb is not None:
                 box = nb
                 o.number = {"text": new_src[num[1]:num[2]], "side": num[0]}

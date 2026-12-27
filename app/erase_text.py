@@ -52,9 +52,11 @@ GAP_DIFF = 20.0  # 그 빈 곳에서 배경과 이만큼 다르면 글자로 본
 GAP_COLOR_TOL = 45.0  # 그리고 그 줄 글자색과 이만큼 안이어야 한다
 MIN_PIECE = 6  # 이보다 작은(px) 덩어리는 글자로 세지 않는다
 GROW_REACH = 9  # 글자에 붙은 테두리·그림자로 넓힐 수 있는 거리 (px)
+OUTLINE_MAX = 12  # 영역 밖까지 따라가는 글자 테두리의 두께 (px)
 EDGE_NEAR = 8  # 상자 위·아래 끝에서 이만큼(px) 안의 바깥 조각은 가장자리에 걸친 글자의 획일 수 있다
 TRIM_KEEP = 0.8  # 끝 조각을 빼면 줄 폭이 원문 길이(글자 수 × 글자 높이)의 이만큼보다 짧아지면 빼지 않는다
 COLOR_TOL = 45.0  # 같은 색으로 묶는 거리
+BAND_THICK = 0.22  # 색 띠에 들어가는 가장 큰 원의 반지름은 띠 높이의 이 배보다 크다 (글자 획은 이보다 가늘다)
 BOLD_WEIGHT = 0.13  # 획 두께 / 글자 높이가 이 이상이면 굵은 글자 (줄 하나만 있을 때)
 BOLD_BAND = 0.12  # 양 끝에 ◆가 있는 색 띠 이름표: ◆를 빼고 재면 예전보다 가늘게 재지고, 띠 색도 글자로 번진다
 BOLD_UNIFORM = 0.15  # 굵기가 고른 여러 줄: 가운데 값이 이 이상이어야 모두 굵은 글자 (기울인 작은 보통 글씨가 0.12~0.14)
@@ -326,7 +328,10 @@ def _text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndar
         keep = _keep_picture_glyphs(I, cands, inbox, box, notes)
     ornaments = _fill_band_glyphs(keep, bands, I, inbox)
     grown = _grow_text_mask(keep, D, inbox, busy, bw, bh, protect, glyph)
-    if not busy and paper is not None:
+    if busy:
+        more = _outline_outside(I, keep, grown, inbox)
+        grown |= more if protect is None else more & ~protect
+    elif paper is not None:
         grown &= ~_edge_frame(I, paper, keep, inbox)
     return TextMask(grown, keep, busy, texture, glyph, notes, dividers, ornaments)
 
@@ -347,14 +352,19 @@ def _band_backgrounds(I: np.ndarray, med: np.ndarray, D: np.ndarray, bw: int, bh
             # 종이색을 배경으로 봐 흰 글자 앞쪽이 덜 지워졌다 — 4·5·8쪽)
             if not (w > 0.15 * bw and w > 3 * h and h < 0.2 * bh and h >= 12 and a_ >= 0.25 * w * h):
                 continue
-            if a_ < 0.4 * w * h:
+            if a_ < 0.6 * w * h:
                 # 글자를 구멍으로 품은 띠(빨간 ‘プレイ時効果’): 구멍을 메우면 거의 꽉 찬다 (가는 테두리선만 있는 상자는 위에서 빠진다)
                 patch = (lab_[y:y + h, x:x + w] == i).astype(np.uint8)
                 flood = np.pad(patch, 1)
                 cv2.floodFill(flood, None, (0, 0), 1)
                 holes = flood[1:-1, 1:-1] == 0
                 if (patch.sum() + holes.sum()) < 0.75 * w * h:
-                    continue
+                    # 획뿐인 덩어리(옆 글자와 붙은 낱말 조각)는 띠가 아니다: 띠로 보면 글자색이 배경이 되어 그 자리 글자가 남는다
+                    # (가운데가 배경으로 잡혀 테두리만 남은 띠는 위아래 끝이 모두 곧게 이어진다)
+                    thick = cv2.distanceTransform(np.pad(patch, 1), cv2.DIST_L2, 5).max()
+                    edges = min(patch[:3].any(axis=0).mean(), patch[-3:].any(axis=0).mean())
+                    if a_ < 0.4 * w * h or (thick <= BAND_THICK * h and edges < 0.8):
+                        continue
             comp = lab_ == i
             fill = np.median(I[comp], axis=0)
             bx0, by0, bx1, by1 = x, y, x + w, y + h
@@ -936,6 +946,42 @@ def _grow_text_mask(keep: np.ndarray, D: np.ndarray, inbox: np.ndarray, busy: bo
     if protect is not None:
         grown &= ~protect
     return grown
+
+
+def _outline_outside(I: np.ndarray, keep: np.ndarray, grown: np.ndarray, inbox: np.ndarray) -> np.ndarray:
+    """영역 끝을 넘어간 글자 테두리의 픽셀 (그림 위에 테두리를 두른 제목). 영역 안만 지우면 끝에 남은 테두리 조각의 색이
+    지운 자리로 번져 세로 얼룩이 된다. 테두리 두께를 영역 안에서 재서 그 두께까지만 넘어간다 (같은 색의 그림 선은 남는다)."""
+    out = np.zeros_like(keep)
+    dist = cv2.distanceTransform((~keep).astype(np.uint8), cv2.DIST_L2, 5)
+    if not keep.any() or not (~inbox & (dist <= OUTLINE_MAX)).any():
+        return out
+    ring = inbox & (dist > 1.5) & (dist <= 3.5)
+    if ring.sum() < 50:
+        return out
+    color = np.median(I[ring], axis=0)
+    if np.abs(color - np.median(I[keep], axis=0)).max() < 100:
+        return out
+    near = np.abs(I - color).max(axis=2) < COLOR_TOL
+    if near[ring].mean() < 0.6:
+        return out
+    width = 0
+    for d in range(3, OUTLINE_MAX + 1):
+        at = inbox & (dist > d - 1) & (dist <= d)
+        if at.sum() < 20 or near[at].mean() < 0.5:
+            break
+        width = d
+    beyond = inbox & (dist > width + 2) & (dist <= width + 8)
+    if not width or width >= OUTLINE_MAX or (beyond.any() and near[beyond].mean() > 0.4):
+        return out  # 끝이 없으면 테두리가 아니라 바탕(어두운 띠)이다
+    reach = ~inbox & (dist <= width + 3)  # 흐린 가장자리까지
+    line = near & (dist <= width + 1)
+    out = reach & cv2.dilate(line.astype(np.uint8), _disk(2)).astype(bool)
+    # 두 글자의 테두리 사이에 갇혀 지울 자리에서 빠진 테두리색 섬: 남으면 그 색이 둘레로 크게 번진다
+    n, lab = cv2.connectedComponents((~(grown | out)).astype(np.uint8), connectivity=4)
+    total = np.maximum(np.bincount(lab.ravel(), minlength=n), 1)
+    island = (np.bincount(lab[near & (dist <= width + 3)], minlength=n) >= 0.6 * total)
+    island[0] = False
+    return out | (island[lab] & inbox)
 
 
 def _text_row_group(groups: list[dict], box: tuple[int, int, int, int]) -> dict | None:

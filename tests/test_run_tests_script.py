@@ -34,7 +34,7 @@ def test_shared_or_unknown_files_run_everything(path):
 
 def test_change_picks_its_groups_and_the_changed_test():
     groups, names = rt.selected(["app/josa.py", "tests/test_align.py"])
-    assert groups == ["base", "translate"]
+    assert groups == ["base", "translate", "typeset"]  # 조사는 번역과 한글 넣기가 함께 쓴다
     assert {"test_josa.py", "test_layers.py", "test_align.py"} <= set(names) and "test_qt.py" not in names
     assert names == sorted(names)  # 전체를 돌릴 때와 같은 순서
 

@@ -50,6 +50,24 @@ def test_icon_particle_follows_its_korean_name():
     assert fix_particles("[[potion]]를", terms, icons) == "[[potion]]을"  # 괄호 설명을 떼고 이형태로 찾음
 
 
+def test_korean_name_in_the_icon_dictionary_comes_first():
+    """뜻이 외국어 설명뿐인 아이콘은 사전에 적은 한국어 이름(ko)의 받침으로 고른다."""
+    icons = {"star": {"meaning": "eight-pointed star", "ko": "별"}, "two": {"meaning": "2 stars", "ko": "별 2"},
+             "three": {"meaning": "カード", "ko": "별 3"}, "p": {"meaning": "letter P", "ko": "P"},
+             "box": {"meaning": "", "ko": "BOX"}, "hurt": {"meaning": "体力", "ko": "피해(붉은 하트)"}}
+    terms = [_t("카드", "カード"), _t("체력", "体力")]
+    assert icon_words(icons, terms) == {"star": "별", "hurt": "피해"}
+    for name, want in (("star", "을"), ("two", "를"), ("three", "을"), ("p", "를"), ("hurt", "를")):
+        assert pick_doubled(f"[[{name}]]을(를) 얻는다", terms, icons)[0] == f"[[{name}]]{want} 얻는다"
+    assert pick_doubled("[[box]]을(를)", terms, icons)[0] == "[[box]]을(를)"  # 읽는 법을 모른다
+
+
+def test_doubled_particle_after_a_single_letter():
+    assert pick_doubled("<i>X</i>을(를) 무시한다", [], {})[0] == "<i>X</i>를 무시한다"
+    assert pick_doubled("적의 L을/를", [], {})[0] == "적의 L을"
+    assert pick_doubled("BOX을/를", [], {})[0] == "BOX을/를"
+
+
 def test_unknown_icons_are_skipped():
     for icons in ({}, None, {"star": {"meaning": ""}}, {"star": {"meaning": "星"}}, {"star": {}}):
         assert check_particles("[[star]]을 얻고 [[star]]를 낸다", [], icons) == []

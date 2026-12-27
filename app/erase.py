@@ -1592,6 +1592,14 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
         filled, used, changed = erase_text.fill_text(sub, tm, mode, lb)
         if used in ("solid", "pattern"):
             filled = erase_text.bridge_rules(sub, filled, changed, tm.glyph_px)
+    body = [ln for ln in tr.lay.get("lines") or [] if not ln.get("keep") and not ln.get("protected")]
+    if mode == "auto" and len(body) == 1 and changed.any() and not tr.icons_found:
+        from app.erase_plate import fill_plate
+
+        plate = fill_plate(sub, filled, changed, tm.core, body[0], not tr.picture_bg,
+                           ~prot if tr.inside is None else ~prot & tr.inside)
+        if plate is not None:  # 띠·라벨 위 한 줄 글: 테두리를 잇고, 그림 배경이면 띠 바탕도 양옆 색으로
+            filled, changed = plate
     if tr.frame_px is not None:  # 네모 테두리는 원본 그대로
         filled = np.where(tr.frame_px[..., None], sub, filled)
         changed = changed & ~tr.frame_px

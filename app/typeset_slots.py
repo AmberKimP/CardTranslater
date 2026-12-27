@@ -546,6 +546,8 @@ def paragraph_align(src: list[dict]) -> str:
     가운데 정렬 문단에서 짧은 줄만 center, 긴 줄은 left로 보여 표가 갈리고, 같은 표면 set 순서(실행마다 다름)로
     정해졌다 (영문 카드 1쪽 구분선 아래 문단: center 2·left 2). 고르게 맞은 쪽이 같으면 다수결, 그래도 같으면 left."""
     aligns = [ln.get("align", "left") for ln in src]
+    if src and all(ln.get("center_sure") for ln in src):
+        return "center"  # 같은 파일의 다른 카드들과 견줘 안 가운데 맞춤 (typeset_even)
     order = ("left", "center", "right")
     vote = sorted(set(aligns), key=lambda a: (-aligns.count(a), order.index(a) if a in order else 9))[0]
     if len(src) < 2:

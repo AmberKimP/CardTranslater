@@ -386,6 +386,18 @@ def cut_out(img: np.ndarray, box: tuple[int, int, int, int], pad: int = 4) -> np
     ink = ((dist > 120) | dark_ink(img, 50.0, bg_px, (x0, y0, x1, y1))).astype(np.uint8)
     inside = np.zeros_like(ink)
     inside[box[1] - y0:box[3] - y0, box[0] - x0:box[2] - x0] = 1
+    # 상자 위아래 변에 잘린 작은 조각은 윗줄·아랫줄 글자의 꼬리다 (y·p가 숫자 아이콘 위에 점으로 남았다).
+    # 좌우 변에 걸친 것은 숫자 앞 빼기일 수 있어 그대로 둔다
+    n, lab, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    total, tall = int((ink & inside).sum()), box[3] - box[1]
+    above, below = np.unique(lab[:box[1] - y0]), np.unique(lab[box[3] - y0:])
+    for i in set(above.tolist() + below.tolist()) - {0}:
+        part = (lab == i) & (inside > 0)
+        rows = np.nonzero(part.any(axis=1))[0]
+        whole = lab == i
+        runs_on = whole[0].any() or whole[-1].any() or whole.sum() > 2 * part.sum()  # 조금 좁게 잡은 상자에 걸친 아이콘 조각은 남긴다
+        if runs_on and len(rows) and rows[-1] - rows[0] + 1 < 0.25 * tall and part.sum() < 0.05 * total:
+            ink[lab == i] = 0
     ink &= inside
     k = max(1, em // 25)
     ink = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k + 1, 2 * k + 1)))

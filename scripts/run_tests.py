@@ -73,7 +73,7 @@ RULES: list[tuple[str, list[str]]] = [
     ("app/review_marks.py", ["translate", "screen"]),
     ("app/translate.py", ["translate", "extract", "icons"]),
     ("app/glossary.py", ["translate", "icons"]),
-    ("app/josa.py", ["translate"]),
+    ("app/josa.py", ["translate", "typeset"]),
     ("app/excel_io.py", ["translate", "icons", "extract"]),
     ("app/images.py", ["files", "screen"]),
     ("app/align.py", ["files", "erase"]),

@@ -340,6 +340,7 @@ class Atom:
     kind: str  # "char" | "space" | "icon" | "newline"
     text: str  # 글자 하나, 공백, 아이콘 이름
     fmt: Fmt = Fmt()
+    gap: bool = False  # 앞 낱말(한글)에 바로 붙은 아이콘: 그림이 글자에 닿지 않게 앞을 조금 띄워 그린다
 
     @property
     def display(self) -> str:
@@ -352,7 +353,8 @@ def to_atoms(spans: list[Span]) -> list[Atom]:
         pos = 0
         for m in ICON_RE.finditer(sp.text):
             atoms.extend(_char_atoms(sp.text[pos:m.start()], sp.fmt))
-            atoms.append(Atom("icon", m.group(1), sp.fmt))
+            touch = bool(atoms) and atoms[-1].kind == "char" and "가" <= atoms[-1].text <= "힣"
+            atoms.append(Atom("icon", m.group(1), sp.fmt, touch))
             pos = m.end()
         atoms.extend(_char_atoms(sp.text[pos:], sp.fmt))
     return atoms

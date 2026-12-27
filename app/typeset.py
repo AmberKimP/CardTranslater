@@ -207,6 +207,9 @@ def _bold_variant(path: str) -> str | None:
     return None
 
 
+ICON_GAP = 0.15  # 한글에 바로 붙은 아이콘 앞에 띄울 폭 (글자 크기 대비, 띄어쓰기보다 좁게)
+
+
 class FontMeasurer:
     """실제 글꼴 메트릭으로 폭·잉크 높이를 잰다 (app.typeset_layout.Measurer 구현)."""
 
@@ -288,7 +291,7 @@ class FontMeasurer:
 
     def advance(self, atom: Atom, size: float) -> float:
         if atom.kind == "icon":
-            return self.icon_size(atom.text, size)[0]
+            return self.icon_size(atom.text, size)[0] + (ICON_GAP * size if atom.gap else 0.0)
         ch = " " if atom.kind == "space" else atom.text
         ff, _ = self.file_for_char(ch, atom.fmt)
         return _font(ff).glyph_advance(ord(ch)) * size
@@ -459,7 +462,8 @@ def _draw_line(page, atoms: list[Atom], x: float, baseline: float, size: float, 
                     # 외곽선 줄: 아이콘 왼쪽 글자 채움을 먼저 그린다 (그리는 순서 = 읽는 순서, 가짜 굵게 획이 아이콘을 덮지 않게)
                     fill_shape.commit()
                     fill_shape = None
-                r_icon = pymupdf.Rect(x, cy - h / 2, x + w, cy + h / 2)
+                xi = x + (ICON_GAP * size if a.gap else 0.0)
+                r_icon = pymupdf.Rect(xi, cy - h / 2, xi + w, cy + h / 2)
                 if rot:
                     r_icon = _rotate_rect(r_icon, style.pivot)
                 page.insert_image(r_icon, rotate=180 if rot else 0, **img)

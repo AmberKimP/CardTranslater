@@ -275,6 +275,8 @@ def sentence_blocks(src: list[dict], kos: list[str], all_lines: list[dict] | Non
                 # 모든 줄이 문장 폭을 꽉 채운다(양쪽 맞춤): 줄 가운데도 끝도 저절로 맞으므로 정렬을 알 수 없다. 왼쪽으로
                 # (한 픽셀 차이로 ‘가운데’가 골라져 한글 줄이 가운데로 가면, 줄 앞에 남은 아이콘과 글이 떨어진다: 6쪽)
                 align = "left"
+            if all(ln.get("center_sure") for ln in cur):
+                align = "center"  # 같은 파일의 다른 카드들과 견줘 가운데 맞춤인 것을 안다 (typeset_even)
             x0 = min(x0s)
             if align == "left":
                 # 왼쪽 시작점: 여는 괄호(［「 등)로 시작하는 원문 줄은 괄호 잉크가 글자보다 왼쪽으로 나와 있어 빼고 본

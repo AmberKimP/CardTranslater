@@ -112,6 +112,61 @@ def drop_doubled_numbers(text: str, numbers: dict[str, str] | None) -> tuple[str
     return text, count
 
 
+MINUS_CHARS = ("-", "−", "－")
+
+
+@lru_cache(maxsize=64)
+def _lost_minus(path: str, _mtime: int) -> bool:
+    """사전 그림의 왼쪽 끝이 빼기 없는 숫자인가: 왼쪽 끝 조각이 몸통(가장 큰 조각)과 떨어진 숫자 모양이고, 빼기로 볼 납작한 조각이
+    세로 가운데에 하나도 없다. 숫자가 배지 안이나 아이콘 뒤에 있으면 빼기도 그림에 있다고 본다 (두 번 찍히지 않게)."""
+    import cv2
+
+    ink = (_cells.load_png(Path(path))[:, :, 3] >= 128).astype(np.uint8)
+    n, _lab, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    big = [tuple(int(v) for v in st[i]) for i in range(1, n) if st[i][4] >= max(6, 0.004 * ink.sum())]  # 티끌은 빼고
+    if len(big) < 2:
+        return False
+    top, height = min(c[1] for c in big), max(c[1] + c[3] for c in big) - min(c[1] for c in big)
+    if any(w >= 1.5 * h and h < 0.25 * height and 0.25 <= (y + h / 2 - top) / height <= 0.75 for _x, y, w, h, _a in big):
+        return False
+    body = max(big, key=lambda c: c[4])
+    x, _y, w, h, _a = min(big, key=lambda c: c[0])
+    # 왼쪽 끝이 가운데 높이에서 납작하면 숫자와 이어진 빼기다
+    left = np.nonzero(ink[:, x:x + max(3, height // 8)].any(axis=1))[0]
+    joined = left[-1] - left[0] + 1 < 0.25 * height and 0.25 <= (left.mean() - top) / height <= 0.75
+    return bool(x + w <= body[0] and h >= 0.25 * height and w <= h and not joined)
+
+
+def _after_minus(before: str) -> bool:
+    """글 before가 빼기로 끝나는가 (서식 태그와 빈칸은 건너뛰고, 빼기 달린 숫자로 끝나도)."""
+    return bool(re.search(r"[-−－–][0-9０-９]*$", FORMAT_TAG_RE.sub("", before).rstrip(" \u00a0　")))
+
+
+def add_lost_minus(text: str, numbers: dict[str, str] | None, folder: Path | str | None) -> tuple[str, int]:
+    """사전 number가 ‘-1’인데 그림에는 1만 든 아이콘(1.72.9까지 등록한 것) 앞에 빼기를 글자로 넣는다 ("[[도끼]]" → "-[[도끼]]").
+    원문에서 이미 숫자를 뺐으므로 그대로 두면 -1이 1로 나온다. 넣은 수를 함께 돌려준다."""
+    if not text or not numbers or not folder:
+        return text, 0
+    count = 0
+    for name, num in numbers.items():
+        tok = f"[[{name}]]"
+        path = Path(folder) / f"{name}.png"
+        if num[:1] not in MINUS_CHARS or tok not in text or not path.exists():
+            continue
+        try:
+            if not _lost_minus(str(path), path.stat().st_mtime_ns):
+                continue
+        except Exception:  # noqa: BLE001 - 읽지 못하는 그림은 그대로 둔다
+            continue
+        parts = text.split(tok)
+        text = parts[0]
+        for rest in parts[1:]:
+            lost = not _after_minus(text.rsplit("\n", 1)[-1])
+            text += ("-" if lost else "") + tok + rest
+            count += lost
+    return text, count
+
+
 # ---------------------------------------------------------------- 이미지
 def region_image(page, region) -> np.ndarray:
     """영역을 바로 세운 RGB 이미지 (CROP_DPI)."""
@@ -1004,9 +1059,10 @@ def drop_empty_tags(text: str) -> str:
 
 
 def absorb_number(img: np.ndarray, box: tuple[int, int, int, int], side: str, n_chars: int, parts: list | None = None,
-                  erode: bool = False):
+                  erode: bool = False, sign: str = ""):
     """아이콘 상자 옆(side: before=왼쪽, after=오른쪽)에 인쇄된 숫자를 상자에 넣는다. 숫자가 아이콘 위에 인쇄돼
-    상자 안에 있으면 상자 그대로. 그림에서 숫자를 찾지 못하면 None (그때는 원문 숫자도 그대로 둔다)."""
+    상자 안에 있으면 상자 그대로. 그림에서 숫자를 찾지 못하면 None (그때는 원문 숫자도 그대로 둔다).
+    sign: 원문 숫자의 첫 글자. 앞 숫자가 빼기로 시작하면 빼기까지 찾아 넣고, 빼기를 못 찾으면 None (숫자만 넣으면 뜻이 바뀐다)."""
     import cv2
 
     bx0, by0, bx1, by1 = box
@@ -1016,8 +1072,13 @@ def absorb_number(img: np.ndarray, box: tuple[int, int, int, int], side: str, n_
         ink = cv2.erode(ink, np.ones((3, 3), np.uint8))
     n, _lab, st, _c = cv2.connectedComponentsWithStats(ink, connectivity=8)
     comps = []
+    minus = side == "before" and sign[:1] in MINUS_CHARS
+    n_chars -= minus  # 빼기는 납작해 아래에서 따로 찾는다
+    flats = []
     for i in range(1, n):
         x, y, w, hh, a = (int(v) for v in st[i])
+        if minus and a >= 6 and hh < 0.25 * h and 1.5 * hh <= w <= 0.6 * h:
+            flats.append((x, y, x + w, y + hh))
         if a < 6 or not (0.25 * h <= hh <= 1.2 * h) or w > 1.2 * h:
             continue
         cy = y + hh / 2
@@ -1040,6 +1101,13 @@ def absorb_number(img: np.ndarray, box: tuple[int, int, int, int], side: str, n_
         got.append(nxt)
         edge = nxt[0] if side == "before" else nxt[2]
         gap = 0.35 * h
+    if minus and got:
+        _x, top, _x1, bottom = got[-1]
+        mid = [c for c in flats if c[2] <= edge + 2 and edge - c[2] <= gap
+               and top + 0.25 * (bottom - top) <= (c[1] + c[3]) / 2 <= top + 0.85 * (bottom - top)]
+        if not mid:
+            return None
+        got.append(max(mid, key=lambda c: c[2]))
     if parts is not None:  # 고른 숫자 글자 상자들 (number_in_box가 숫자 자체의 자리를 잰다)
         parts.extend(got)
     if got:
@@ -1948,7 +2016,7 @@ def scan(info, work: Path, only: set | None = None) -> ScanResult:
                         # 사람이 확정할 때 (손으로 다시 잡거나 ‘아이콘 아님’이면 숫자를 남겨야 하므로)
                         num = number_near(text, tokens[ti].start(), tokens[ti].end())
                         if num is not None:
-                            nb = absorb_number(img, box, num[0], num[2] - num[1])
+                            nb = absorb_number(img, box, num[0], num[2] - num[1], sign=text[num[1]])
                             if nb is not None:
                                 box = nb
                                 oc.number = {"text": text[num[1]:num[2]], "side": num[0]}
@@ -1999,7 +2067,8 @@ def scan(info, work: Path, only: set | None = None) -> ScanResult:
                               and e.get("name") == t.group(1) and e.get("text")), None)
                     if e is not None:
                         # 남긴 자리는 숫자까지 잡은 상자다 (다시 넓히지 않음)
-                        nb = None if saved else absorb_number(img, box, e.get("side", "before"), len(str(e["text"])))
+                        nb = None if saved else absorb_number(img, box, e.get("side", "before"), len(str(e["text"])),
+                                                              sign=str(e["text"])[:1])
                         if nb is not None:
                             box = nb
                         oc.number = {"text": str(e["text"]), "side": e.get("side", "before")}
