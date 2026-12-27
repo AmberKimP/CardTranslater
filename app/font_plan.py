@@ -932,6 +932,7 @@ def preview_source(file_dir: Path | str, page: int, region: str) -> dict | None:
     tl = reg.get("text_layer") or {}
     rot = int(style_d.get("rotate", 0) or 0) % 360
     rect = pymupdf.Rect(reg["rect_pt"])
+    rect.y1 = max(rect.y1, (reg.get("text_layout") or {}).get("bottom_pt") or rect.y1)  # 지우기가 넓힌 줄까지
     src = pymupdf.open(project.source_pdf)
     cl = pymupdf.open(fd / "cleared" / "cleared.pdf")
     try:

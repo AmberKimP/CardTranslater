@@ -70,7 +70,7 @@ def test_regrow_erased_edges_restores_crate_border_but_not_wide_lines():
 
 def test_text_height_uses_upper_percentile_not_median():
     """글자 높이는 덩어리 높이의 90번째 백분위: 획 조각(작은 덩어리)이 많아도 실제 글자 높이에 가깝다
-    (중간값을 쓰니 이세길 9쪽에서 글자 높이가 17px로 잡혀 멀쩡한 글 줄 아이콘을 ‘2배보다 큼’으로 버렸다)."""
+    (중간값을 쓰니 일본어 카드 9쪽에서 글자 높이가 17px로 잡혀 멀쩡한 글 줄 아이콘을 ‘2배보다 큼’으로 버렸다)."""
     from app import icons
 
     comps = [(0, 0, 10, 15, 60)] * 30 + [(0, 0, 40, 50, 900)] * 10  # 획 조각 30개 + 온전한 글자 10개

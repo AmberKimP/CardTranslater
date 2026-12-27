@@ -900,7 +900,7 @@ def _icon_core(text, numbers: list | None = None, sets: bool = False) -> str:
         last = t.end()
     out.append(text[last:])
     # 문장 부호 ‘、’=‘，’·‘。’=‘．’ (B6). sets: ②에서 세트로 합친 칸 — 붙어 있는 아이콘 여럿을 하나로 본다
-    # (세트 아이콘은 원문에 [[이름]] 하나지만 그림을 읽는 모델은 [[?]][[?]][[?]]로 읽는다: 공주와기사 5쪽 quatrefoil_x3)
+    # (세트 아이콘은 원문에 [[이름]] 하나지만 그림을 읽는 모델은 [[?]][[?]][[?]]로 읽는다: 일본어 그림 카드 5쪽 quatrefoil_x3)
     s = _agree_norm("".join(out))
     return re.sub(MARK + "+", MARK, s) if sets else s
 

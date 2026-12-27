@@ -126,7 +126,7 @@ def test_divider_ornament_kept_and_long_dash_on_picture_is_text():
 
 def test_digit_on_small_coin_is_not_label_text():
     """동전·배지 위 숫자(‘5’)는 색 라벨 위 글자가 아니다 (지우면 배지가 상하고 그 줄이 배지까지 넓게 잡혀
-    가운데 정렬 제목이 왼쪽 정렬로 잡힌다: 이세길 A-097 제목)."""
+    가운데 정렬 제목이 왼쪽 정렬로 잡힌다: 일본어 카드 제목)."""
     img = _paper(160, 420)
     cv2.rectangle(img, (4, 0), (96, 92), (150, 170, 165), -1)  # 영역 위로 걸친 회청색 배지
     cv2.circle(img, (60, 55), 24, (200, 165, 70), -1)  # 배지 위 금색 동전
@@ -323,7 +323,7 @@ def test_even_bold_small_text_lines_share_one_weight():
     lines = [ln(0.17), ln(0.09), ln(0.095), ln(0.2, "#ffffff")]  # 굵은 제목 줄 + 보통 줄 (+ 이름표 띠는 그대로)
     _even_bold(lines)
     assert [x["bold"] for x in lines] == [True, False, False, True]
-    lines = [ln(0.16), ln(0.137), ln(0.193), ln(0.19)]  # 기본판 캐릭터 4쪽: 크기가 다른 굵은 줄들 -> 줄마다 (모두 굵게)
+    lines = [ln(0.16), ln(0.137), ln(0.193), ln(0.19)]  # 캐릭터 카드 4쪽: 크기가 다른 굵은 줄들 -> 줄마다 (모두 굵게)
     _even_bold(lines)
     assert all(x["bold"] for x in lines)
     lines = [ln(0.155), ln(0.16), ln(0.158)]  # 고르게 굵은 글씨
@@ -332,7 +332,7 @@ def test_even_bold_small_text_lines_share_one_weight():
 
 
 def test_even_bold_splits_by_stroke_thickness_when_line_heights_differ():
-    """T2 2쪽 본문2: 짧은 줄은 글자 높이가 작게 재져 굵기(획/높이)가 커 보통 줄이 굵게 잡혔다. 획 두께로 가른다."""
+    """그림 카드 2쪽 본문2: 짧은 줄은 글자 높이가 작게 재져 굵기(획/높이)가 커 보통 줄이 굵게 잡혔다. 획 두께로 가른다."""
     from app.erase_text import _even_bold as even_bold, split_bold_lines
 
     rows = [(0.184, 4.8), (0.120, 4.56), (0.138, 4.32), (0.186, 4.8), (0.134, 4.32), (0.162, 3.6)]

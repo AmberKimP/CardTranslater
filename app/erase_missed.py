@@ -63,7 +63,7 @@ def _letter_line(img: np.ndarray, letters: np.ndarray):
 
 def without_rims(img: np.ndarray, letters: np.ndarray, source) -> np.ndarray:
     """줄 모양을 잴 글자 픽셀: 한 줄 제목 옆으로 떨어진 얇은 다른 색 조각(명판 테두리)을 뺀 것. 그 조각이 줄 폭에 들면 가운데
-    제목도 왼쪽·오른쪽으로 치우친 줄로 재진다 (T2 7·15쪽). 남은 줄 폭이 원문 글자 수에 모자라거나 원문에
+    제목도 왼쪽·오른쪽으로 치우친 줄로 재진다 (그림 카드 7·15쪽). 남은 줄 폭이 원문 글자 수에 모자라거나 원문에
     다른 색 글자(<cN>)가 있으면 글자일 수 있어 그대로 둔다."""
     units = 0 if isinstance(source, str) and "<c" in source else title_units(source)
     line = _letter_line(img, letters) if units else None

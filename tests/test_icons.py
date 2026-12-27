@@ -274,7 +274,7 @@ def test_text_components_separates_rules_and_drops_card_frame():
 
 def test_locate_banner_edge_and_dot_do_not_glue_glyph_to_icon():
     """띠 테두리 선이 글자 밑동에 닿고, 글자와 아이콘 사이에 작은 점이 있어도 앞 글자가 아이콘에 붙지 않는다
-    (마족의 맹약 던전 20쪽 ‘…なら[[?]]+2’), 줄 왼쪽 끝의 카드 테두리 조각은 칸으로 세지 않는다(캐릭터 4쪽)."""
+    (일본어 던전 카드 20쪽 ‘…なら[[?]]+2’), 줄 왼쪽 끝의 카드 테두리 조각은 칸으로 세지 않는다(캐릭터 4쪽)."""
     import cv2
 
     img = np.full((220, 900, 3), (245, 235, 220), np.uint8)
@@ -411,7 +411,7 @@ def test_manual_box_new_row_gets_name_suggestion(tmp_path, monkeypatch):
 
 def test_text_line_with_background_drawing_is_not_dropped():
     """글자 줄 밑에 배경 그림(집 그림 선)이 붙어 띠가 커져도 그 줄을 빼지 않는다.
-    (빼면 원문 줄과 이미지 줄이 한 줄씩 밀려 아이콘이 윗줄 그림으로 잘린다: 이세길 A-093 본문2)"""
+    (빼면 원문 줄과 이미지 줄이 한 줄씩 밀려 아이콘이 윗줄 그림으로 잘린다: 일본어 카드 본문2)"""
     label = [(100 + 70 * i, 10, 60, 70, 3000) for i in range(5)]
     tile = [(300, 150, 140, 196, 25000)]  # 아이콘만 있는 줄 (속이 꽉 찬 큰 타일)
     line = [(100 + 60 * i, 400, 50, 52, 1500) for i in range(8)] + [(600, 393, 86, 92, 4600)]
@@ -428,7 +428,7 @@ def test_text_line_with_background_drawing_is_not_dropped():
 
 def test_edge_scraps_removed_so_side_by_side_icons_pair_in_order():
     """줄 끝에 붙은 배경 그림 조각을 빼면 칸 수가 원문과 맞아, 붙어 있는 두 아이콘도 순서대로 짝짓는다
-    (이세길 A-097 ‘すべてのプレイヤーは[검][1 타일]を得る’: 전에는 위치 못 찾음 / 두 아이콘이 한 그림으로)."""
+    (일본어 카드 ‘すべてのプレイヤーは[검][1 타일]を得る’: 전에는 위치 못 찾음 / 두 아이콘이 한 그림으로)."""
     glyphs = [(111 + 58 * i, 700, 160 + 58 * i, 750) for i in range(10)]
     icons2 = [(710, 681, 802, 773), (817, 679, 887, 775)]
     tail = [(902, 701, 948, 752), (957, 700, 1013, 754), (1021, 704, 1076, 834)]

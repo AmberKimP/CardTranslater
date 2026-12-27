@@ -231,7 +231,7 @@ def test_suggest_sentence_marks_this_icon_only():
 
 def test_confirmed_boxes_are_kept_when_icons_are_found_again(tmp_path):
     """② 확정 때 아이콘 자리(손으로 잡은 상자 포함)를 칸에 남기고, ②를 다시 열면(다시 찾기) 그 자리를 그대로 쓴다
-    (예전: 확정된 [[이름]]의 자리를 그림으로 새로 찾아, 손으로 잡은 자리가 사라졌다 — 공주와기사 6쪽)."""
+    (예전: 확정된 [[이름]]의 자리를 그림으로 새로 찾아, 손으로 잡은 자리가 사라졌다 — 일본어 그림 카드 6쪽)."""
     info, fd = _confirmed(tmp_path, pages=1)
     assert [e["name"] for e in _cell(fd)["icon_boxes"]] == ["coin"]  # 처음 확정한 자리도 남긴다
     service.find_icons(info.dir, suggest=False)

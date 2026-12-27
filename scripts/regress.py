@@ -2,7 +2,7 @@
 
     .venv/Scripts/python scripts/regress.py save            # 지금 결과를 기준으로 저장
     .venv/Scripts/python scripts/regress.py check           # 기준과 비교 -> test_runs/regress/runs/<시각>/report.html
-    .venv/Scripts/python scripts/regress.py check --only 이세길 --pages 1-3
+    .venv/Scripts/python scripts/regress.py check --only <프로젝트> --pages 1-3
     .venv/Scripts/python scripts/regress.py list            # 비교할 대상 목록
 
 비교 대상(case)은 자동으로 찾는다.

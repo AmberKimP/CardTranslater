@@ -253,6 +253,8 @@ def _compose_by_layout(page: pymupdf.Page, src_page: pymupdf.Page, rect: pymupdf
         pr = pymupdf.Rect(layout["panel_pt"]) & rect
         if not pr.is_empty:
             rect = pr
+    if layout.get("bottom_pt"):  # 지우기가 영역 아래 끝에 잘린 줄까지 넓혔다: 그 줄 자리에도 넣는다
+        rect = pymupdf.Rect(rect.x0, rect.y0, rect.x1, max(rect.y1, layout["bottom_pt"]))
     rec.update(source_ink={"layout_lines": len(layout["lines"])}, draw_rect_pt=[round(v, 3) for v in rect])
     # 먼저 그리지 않고 해 본다: 원문 줄 자리에 다 들어가면 그대로 그리고, 넘치면 영역 전체에 줄여 넣는다
     # (넘친 글자를 버리면 카드에서 내용이 사라진다)

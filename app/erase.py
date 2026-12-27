@@ -485,7 +485,7 @@ def inline_icon_box_ok(box, lim_px: float, template=None) -> bool:
     """글 속 아이콘 상자가 글 속 아이콘으로 믿을 만한 크기인가 (lim_px보다 크면 아이콘 찾기가 그림에 속은 것).
     가로세로 모두 lim_px까지. 다만 사전 그림이 세트 그림(가로/세로 SET_ICON_ASPECT 이상: 문·광석·궁전, 네잎 문양 3개)이면
     폭은 lim_px × 그 비까지 봐 준다 (가로로 긴 세트 아이콘을 버리지 않는다). 아이콘 하나짜리(왕관·도시 1.3~1.9)는
-    예전대로: 이름표가 붙은 큰 아이콘(공주 6쪽 도시+社交)을 지우면 이름표만 남는다."""
+    예전대로: 이름표가 붙은 큰 아이콘(일본어 그림 카드 6쪽 도시+社交)을 지우면 이름표만 남는다."""
     w, h = box[2] - box[0], box[3] - box[1]
     aspect = 1.0
     shape = getattr(template, "shape", None)
@@ -864,7 +864,7 @@ def _erase_tag_labels(ctx: _PageCtx, reg: Region, rect_pt: Box, assigned: list[d
     boxes_px = [bpx for _l, bpx, _b in found]
     if any(not label_stands_out(ctx.before, bpx, lab.color, others=[o for o in boxes_px if o is not bpx])
            for lab, bpx, _bpt in found):
-        # 둘레와 같은 색인 라벨이 있음: 단색 라벨이 아니라 어두운 바탕의 테두리 라벨 속 같은 것 (T2). 라벨로 지우고
+        # 둘레와 같은 색인 라벨이 있음: 단색 라벨이 아니라 어두운 바탕의 테두리 라벨 속 같은 것 (그림 카드). 라벨로 지우고
         # 다시 그리면 테두리·글자가 사라지고 바탕색 상자만 남는다. 일부만 빼면 번역이 다른 라벨로 밀리므로 영역 전체를
         # 단색 라벨이 아닌 것으로 본다 (부르는 쪽이 글자 영역처럼 지운다)
         return []
@@ -940,6 +940,8 @@ def _erase_clean_image(ctx: _PageCtx, params: CleanParams | None, seed: int, kee
     raw, size, to_px = ctx.raw, ctx.size, ctx.to_px
     work_px = {k: px_box_outer(to_px(v), size) for k, v in ctx.work_pt.items()}
     crop = px_box_outer(expand(union([tuple(map(float, b)) for b in work_px.values()]), 40), size)
+    if all(name in ctx.mask_regions for name in work_px):  # 맨 아래 영역도 잘린 글 줄까지 넓힐 수 있게 (_cut_line_box)
+        crop = (*crop[:3], min(size[1], crop[3] + CUT_LINE_ROOM))
     # 자르는 시작점을 8px 격자에 맞춘다: 질감을 JPEG 8×8 블록 결 그대로 빌려 오기 위해
     crop = (crop[0] // 8 * 8, crop[1] // 8 * 8, crop[2], crop[3])
     cx0, cy0, cx1, cy1 = crop
@@ -1054,6 +1056,11 @@ class _TextRegion:
     frames: list = field(default_factory=list)  # 글을 감싼 네모 테두리 상자 (카드에 남긴다)
     tpl_boxes: set = field(default_factory=set)  # 사전 그림 틀(둘레 여백 포함)로 잡은, 잉크가 아닌 아이콘 상자
     flipped: bool = False  # 180도 돌린 영역 (원문의 첫 글자가 그림 오른쪽 끝)
+    widened: bool = False  # 영역 아래 끝에 잘린 줄까지 넓힌 결과 (_cut_line_box)
+
+
+TEXT_MARGIN = 24  # 글자를 찾을 때 영역 둘레로 함께 보는 px
+CUT_LINE_ROOM = 90  # 작업 범위를 아래로 더 잡는 px: 600dpi 글 한 줄(약 50px)의 1.5배 + 둘레
 
 
 def _erase_text_region(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, regs_by_name: dict, seed: int,
@@ -1066,6 +1073,15 @@ def _erase_text_region(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, reg
     flipped = int(((reg.style if reg is not None else None) or {}).get("rotate", 0) or 0) % 360 == 180
     tr = _text_region_find(ctx, cs, name, mode, sources, flipped)
     _text_region_match(tr, regs_by_name, sources, keep_lines, cs.keep_px)
+    wider = None if (keep_lines or {}).get(name) is not None else _cut_line_box(tr, cs)
+    if wider is not None:
+        whole = _text_region_find(ctx, replace(cs, work_px={**cs.work_px, name: wider}), name, mode, sources, flipped)
+        _text_region_match(whole, regs_by_name, sources, keep_lines, cs.keep_px)
+        if _cut_line_found(whole, tr.b[3]):
+            tr = whole
+            tr.widened = True
+            cs.work_px[name] = wider
+            tr.tm.notes.append("영역 아래 끝에 잘린 글 줄까지 넓혀 지움")
     _text_region_icons(ctx, tr, regs_by_name, icon_templates, icon_boxes, cs.keep_px)
     _text_region_frames(tr)
     _text_region_fill(ctx, cs, tr, seed, text_mask_meta)
@@ -1081,7 +1097,7 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
     size = ctx.size
     cx0, cy0 = cs.crop[0], cs.crop[1]
     b = cs.work_px[name]
-    mg = 24
+    mg = TEXT_MARGIN
     ox0, oy0 = max(0, b[0] - mg), max(0, b[1] - mg)
     ox1, oy1 = min(size[0], b[2] + mg), min(size[1], b[3] + mg)
     sub = cs.new_img[oy0:oy1, ox0:ox1].copy()  # 채우기 전 원문 픽셀 (줄 모양을 잴 때도 쓴다)
@@ -1168,7 +1184,7 @@ def _text_region_find(ctx: _PageCtx, cs: _CleanStage, name: str, mode: str, sour
 
 def _rescue_title(tr: _TextRegion, source) -> None:
     """한 줄 제목인데 글자를 하나도 못 찾았으면 ‘복잡한 그림 배경’ 방식으로 다시 찾는다. 제목 뒤로 그림 조각이 지나가면
-    그 조각으로 글자 크기를 재서 글자를 모두 버린다 (T2 14쪽). 찾은 줄의 폭이 원문과 맞을 때만 쓴다.
+    그 조각으로 글자 크기를 재서 글자를 모두 버린다 (그림 카드 14쪽). 찾은 줄의 폭이 원문과 맞을 때만 쓴다.
     글자 자리만 가져오고 채우기는 기존 방식으로 한다: 그림 방식으로 채우면 명판 밖 그림이 글자 자리로 번진다."""
     from app import erase_missed, erase_picture
 
@@ -1208,8 +1224,8 @@ def _erase_whole_glyphs(tm, zone: np.ndarray, prot: np.ndarray, keep_boxes: list
 def _mark_protected_lines(lines: list[dict], prot: np.ndarray | None) -> list[dict]:
     """보호 영역(카드 번호 ‘A-065’ 같은 읽기 제외 자리) 안에 절반 넘게 든 줄에 "protected": True를 붙인다.
     찾은 줄이 원문보다 많아 줄을 빼야 할 때 이 줄부터 뺀다 (erase_text._extra_lines). 그렇지 않으면 크기 차이로
-    진짜 줄(이름표)을 대신 빼, 이름표가 지워지지 않고 한글이 카드 번호를 기준으로 작게 들어갔다 (11 1쪽).
-    줄 수가 원문과 같으면 그대로 둔다: 원문에 카드 번호까지 읽어 둔 카드다 (이세길 1쪽). 그 번호 줄은
+    진짜 줄(이름표)을 대신 빼, 이름표가 지워지지 않고 한글이 카드 번호를 기준으로 작게 들어갔다 (일본어 카드 1쪽).
+    줄 수가 원문과 같으면 그대로 둔다: 원문에 카드 번호까지 읽어 둔 카드다 (일본어 카드 1쪽). 그 번호 줄은
     _kept_numbers가 짝에서 빼 한글 넣기가 다시 그리지 않는다."""
     if prot is None or not prot.any() or not lines:
         return lines
@@ -1267,15 +1283,7 @@ def _text_region_match(tr: _TextRegion, regs_by_name: dict, sources: dict | None
             ok_px = ok_px & tr.inside
         # 획으로 찾았으면 줄 안의 빈 곳을 색으로 다시 뒤지지 않는다 (img=None): 그림 조각·아이콘 선이 글자색과 비슷하다
         kl = (keep_lines or {}).get(name)
-        if not _has_card_no(src):
-            # 원문에 없는 카드 번호 줄이 숫자만 있는 원문 줄(그림 속 ‘2’) 몫을 채우면 진짜 줄이 한 칸씩 밀려 남는다.
-            # 카드 번호를 뺀 줄 수가 글자 있는 원문 줄 수와 맞을 때만 뺀다
-            body = [ln for ln in tr.lay.get("lines") or [] if not ln.get("protected")]
-            texts = [t for t in src.split("\n") if t.strip() and not erase_text.is_icon_line(t)]
-            digits = [t for t in src.split("\n") if re.fullmatch(r"\s*\d+\s*", t)]
-            words = [t for t in texts if t not in digits]
-            if digits and len(body) == len(words):
-                tr.lay["lines"] = body
+        tr.lay["lines"] = _without_card_no(tr.lay.get("lines") or [], src)
         numbers = _kept_numbers(src, tr.lay.get("lines") or []) if kl is None else []
         if numbers:
             tr.lay["lines"] = [ln for ln in tr.lay["lines"] if not ln.get("protected")]
@@ -1307,7 +1315,7 @@ def _text_region_icons(ctx: _PageCtx, tr: _TextRegion, regs_by_name: dict, icon_
     name, tm, lay, src, found = tr.name, tr.tm, tr.lay, tr.src, tr.found
     ox0, oy0 = tr.ox0, tr.oy0
     # 줄 배치로 찾은 아이콘 자리를 사전 그림으로 다시 확인한다 (원문 줄에 맞춘 줄 띠 안에서): 그림 조각을 줄로 봐
-    # 엉뚱한 곳을 지우고 진짜 아이콘은 남기던 것 (공주 5쪽 백합 문양, 8쪽 왼쪽 아래 문장)
+    # 엉뚱한 곳을 지우고 진짜 아이콘은 남기던 것 (일본어 그림 카드 5쪽 백합 문양, 8쪽 왼쪽 아래 문장)
     # (돌린 영역은 하지 않는다: 줄 띠는 돌리기 전 좌표인데 원문 줄 순서는 거꾸로라 맞는 자리를 띠 밖으로 버린다)
     reg_ = regs_by_name.get(name)
     rot_ = int(((reg_.style if reg_ is not None else None) or {}).get("rotate", 0) or 0) % 360
@@ -1391,18 +1399,107 @@ def _text_region_frames(tr: _TextRegion) -> None:
             tr.frames.append(box)
 
 
+def _unread_label(tr: _TextRegion) -> bool:
+    """원문에 없어 남긴 줄이 색 띠 위의 글(이름표)인가: 원문 읽기가 이름표를 빠뜨린 칸이다. 그림 조각·숫자 타일은 띠가 아니거나
+    글이 짧다."""
+    from app.erase_text import band_around
+
+    extra = [ln for ln in tr.lay.get("extra") or [] if not ln.get("protected")]
+    return any(ln["bbox"][2] - ln["bbox"][0] >= 3 * ln["glyph_h"] and band_around(tr.sub, ln) for ln in extra)
+
+
+def _text_below(tr: _TextRegion, img: np.ndarray) -> bool:
+    """넓혀 지운 마지막 줄 바로 아래(한 줄 높이쯤)에 글처럼 진한 잉크가 더 있나: 영역 밖이라 읽지 않은 줄이다."""
+    from app.erase_text import STRONG
+
+    lines = tr.lay.get("lines") or []
+    if len(lines) < 2:
+        return False
+    gh = lines[-1]["glyph_h"]
+    step = min(max(lines[-1]["cy"] - lines[-2]["cy"], 1.2 * gh), 2.5 * gh)
+    cy = tr.oy0 + lines[-1]["cy"] + step
+    x0, x1 = (tr.ox0 + f(ln["bbox"][i] for ln in lines) for f, i in ((min, 0), (max, 2)))
+    part = img[int(cy - 0.6 * gh):int(cy + 0.6 * gh) + 1, int(x0):int(x1)].astype(np.int16)
+    if part.shape[0] < gh or not part.size:
+        return False
+    ink = np.abs(part - np.median(part.reshape(-1, 3), axis=0)).max(axis=2) > 2 * STRONG
+    ink &= ink.mean(axis=1, keepdims=True) < 0.9  # 가로 테두리는 글이 아니다
+    return float(ink.any(axis=0).sum()) >= 2 * gh
+
+
+def _widths_fit(lines: list[dict], texts: list[str]) -> bool:
+    """줄마다 폭이 짝지은 원문의 글자 수에 견줘 모자라지 않나 (서식 태그는 폭이 없다)."""
+    from app.icons import _line_units
+
+    return all(ln["bbox"][2] - ln["bbox"][0] >= 0.5 * _line_units(re.sub(r"<[^>]*>", "", t)) * ln["glyph_h"]
+               for ln, t in zip(lines, texts))
+
+
+def _without_card_no(lines: list[dict], src: str) -> list[dict]:
+    """원문에 카드 번호가 없으면 보호한 카드 번호 줄을 짝에서 뺀다. 두면 그 줄이 원문 줄 몫을 채워 진짜 줄이 한 칸씩 밀려
+    남거나, 한글이 카드 번호 자리부터 들어간다."""
+    from app.erase_text import is_icon_line
+
+    body = [ln for ln in lines if not ln.get("protected")]
+    if _has_card_no(src) or not body or len(body) == len(lines):
+        return lines
+    texts = [t for t in src.split("\n") if t.strip() and not is_icon_line(t)]
+    digits = [t for t in texts if re.fullmatch(r"\s*\d+\s*", t)]
+    if digits:  # 숫자만 있는 원문 줄(그림 속 ‘2’)은 줄로 잡히지 않기도 한다: 남는 줄 수가 글자 있는 줄 수와 맞을 때만
+        return body if len(body) == len(texts) - len(digits) else lines
+    # 줄 수도 폭도 원문과 맞으면 보호 영역에 걸친 본문 줄이다
+    return lines if len(lines) == len(texts) and _widths_fit(lines, texts) else body
+
+
+def _cut_line_box(tr: _TextRegion, cs: _CleanStage) -> tuple | None:
+    """영역의 아래 변이 원문 마지막 줄을 가로질렀을 때 그 한 줄까지 넓힌 작업 범위 (배경 px). 아니면 None.
+    한 영역을 여러 카드에 쓰므로 글이 한 줄 더 긴 카드에서 생긴다. 그 줄은 지워지지 않고 줄 수도 맞지 않아 한글이
+    줄 자리 대신 영역 전체에 들어갔다. 찾은 줄이 원문 앞쪽과 차례로 맞고 한 줄만 모자랄 때만 넓혀 본다."""
+    if not isinstance(tr.src, str) or tr.picture_bg or tr.flipped or tr.lb != tr.lb_region:
+        return None
+    if tr.lay.get("keep_failed") or tr.lay.get("kept_labels"):
+        return None
+    lines, texts = tr.lay.get("lines") or [], _word_lines(tr.src)
+    if len(lines) > 2 and lines[-1]["glyph_h"] < 0.85 * lines[-2]["glyph_h"] and tr.oy0 + lines[-1]["bbox"][3] >= tr.b[3] - 3:
+        lines = lines[:-1]  # 잘린 줄의 윗부분이 낮은 줄로 잡혔다: 두면 윗부분만 지워진다
+    if len(lines) < 2 or len(texts) != len(lines) + 1 or any(ln.get("keep") or ln.get("protected") for ln in lines) \
+            or not _widths_fit(lines, texts):
+        return None
+    gh = lines[-1]["glyph_h"]
+    step = lines[-1]["cy"] - lines[-2]["cy"]
+    if not gh < step <= 2.5 * gh:
+        step = 1.7 * gh
+    b, cy = tr.b, tr.oy0 + lines[-1]["cy"] + step  # 다음 줄의 가운데가 있을 자리
+    if not cy - 0.75 * gh < b[3] < cy + 0.75 * gh:
+        return None  # 다음 줄이 아래 변에 걸리지 않는다: 줄을 못 찾은 까닭이 다르다
+    y1 = int(round(cy + 0.75 * gh))
+    # _text_region_find가 둘레 TEXT_MARGIN px까지 함께 본다: 그만큼도 범위 안이어야 한다 (그림 끝이면 끝까지)
+    if min(cs.new_img.shape[0], y1 + TEXT_MARGIN) > cs.crop[3] or any(n != tr.name and min(b[2], o[2]) > max(b[0], o[0]) and o[1] < y1 and o[3] > b[3]
+                              for n, o in cs.work_px.items()):
+        return None  # 정리하는 범위 밖이거나 다른 영역과 겹친다
+    return (b[0], b[1], b[2], y1) if y1 > b[3] else None
+
+
+def _cut_line_found(tr: _TextRegion, edge: int) -> bool:
+    """넓힌 범위(_cut_line_box)에서 원문 줄이 모두 맞고, 마지막 줄이 원래 아래 변(edge, 배경 px)을 가로지르나."""
+    lines, texts = tr.lay.get("lines") or [], _word_lines(tr.src)
+    if len(lines) != len(texts) or tr.picture_bg or tr.lb != tr.lb_region or not _widths_fit(lines, texts) \
+            or any(ln.get("protected") or ln.get("keep") for ln in lines):
+        return False
+    y0, y1 = (tr.oy0 + v for v in (lines[-1]["bbox"][1], lines[-1]["bbox"][3]))
+    return y0 < edge < y1 and 0.7 * lines[-2]["glyph_h"] <= lines[-1]["glyph_h"] <= 1.4 * lines[-2]["glyph_h"]
+
+
 def _lines_match(tr: _TextRegion) -> bool:
     """지울 줄이 읽은 원문의 글 줄(아이콘만 있는 줄 빼고)과 수도 폭도 맞는가 (점 몇 개를 줄로 본 것은 폭이 모자란다)."""
     from app.erase_text import is_icon_line, without_lines
-    from app.icons import _line_units
 
     if not isinstance(tr.src, str):
         return False
     src = without_lines(tr.src, tr.lay.get("kept_labels") or [])
     want = [t for t in src.split("\n") if t.strip() and not is_icon_line(t)]
     lines = [ln for ln in tr.lay.get("lines") or [] if not ln.get("keep")]
-    return bool(want) and len(want) == len(lines) and all(
-        ln["bbox"][2] - ln["bbox"][0] >= 0.5 * _line_units(t) * ln["glyph_h"] for ln, t in zip(lines, want))
+    return bool(want) and len(want) == len(lines) and _widths_fit(lines, want)
 
 
 CARD_NO = re.compile(r"^[A-Za-z]{0,4}[-–]?\d{2,5}[A-Za-z]?$")  # 카드 번호만 있는 원문 줄 (‘A-065’)
@@ -1416,15 +1513,20 @@ def _line_misplaced(src, lines: list[dict]) -> bool:
     return not _has_card_no(src)
 
 
+def _word_lines(src: str) -> list[str]:
+    """원문 줄 가운데 낱말이 있는 줄 (아이콘·숫자·기호만 있는 줄은 글자 줄로 잡히지 않기도 해 세지 않는다)."""
+    from app import erase_text
+
+    return [t for t in src.split("\n") if erase_text._WORD.search(erase_text._TOKEN.sub("", t))
+            and not re.fullmatch(r"[\d\s]*", re.sub(r"<[^>]*>", "", t)) and not erase_text.is_icon_line(t)]
+
+
 def _missing_lines(src, lines: list[dict], kept: int = 0) -> int:
     """읽은 원문의 글 줄 가운데 찾아 지운 줄보다 많은 수. 영역이 본문보다 작게 그려져 아래 줄이 영역 밖에 있으면 그 줄은
     지워지지 않고 한글이 그 위에 겹친다. kept: 일부러 남긴 줄(그림 속 영문) 수."""
-    from app import erase_text
-
     if not isinstance(src, str):
         return 0
-    texts = [t for t in src.split("\n") if erase_text._WORD.search(erase_text._TOKEN.sub("", t))
-             and not re.fullmatch(r"[\d\s]*", re.sub(r"<[^>]*>", "", t)) and not erase_text.is_icon_line(t)]
+    texts = _word_lines(src)
     # 원본 그대로 둔 문단(keep_para)과, 원문에 카드 번호까지 읽은 칸의 카드 번호 줄(protected)은 찾은 줄이다
     found = [ln for ln in lines if (not ln.get("keep") or ln.get("keep_para"))
              and (not ln.get("protected") or _has_card_no(src))]
@@ -1524,6 +1626,8 @@ def _text_region_fill(ctx: _PageCtx, cs: _CleanStage, tr: _TextRegion, seed: int
         "picture_bg": tr.picture_bg, "picture_strokes": tr.picture_strokes,
         "leftover": bool(left),  # 결과 보기가 문제 쪽으로 보인다
         "misplaced": _line_misplaced(tr.src, lines),
+        # 카드에 읽지 않은 글이 있다: 원문에서 빠진 이름표, 또는 글보다 작게 그려진 영역 (잘린 줄 아래에 글이 더 있을 수 있다)
+        "unread": (tr.widened and _text_below(tr, cs.new_img)) or _unread_label(tr),
         # 남길 문단을 찾지 못해 일부러 지우지 않은 칸(keep_failed)은 따로 알린다
         "missing_lines": 0 if tr.lay.get("keep_failed") else
         _missing_lines(tr.src, lines, len(tr.lay.get("kept_labels") or [])),
@@ -1570,6 +1674,8 @@ def _text_region_layout(ctx: _PageCtx, tr: _TextRegion, keep_lines: dict | None)
         "dividers_pt": [_pt(d) for d in lay["dividers"]],
         # 영역을 글자 상자로 좁혔으면 그 상자 (한글 넣기가 영역 대신 이 안에 넣는다)
         **({"panel_pt": _pt(lb)} if lb != tr.lb_region else {}),
+        # 영역 아래 끝에 잘린 줄까지 넓혔으면 그 아래 끝 (_cut_line_box)
+        **({"bottom_pt": _pt(lb)[3]} if tr.widened else {}),
         # 지운 글 속 아이콘: 이름, 자리, 그 줄 글자 높이 대비 크기 (한글 넣기가 원본 크기로 다시 그린다)
         # ink_box: 상자가 원본 아이콘의 잉크(획)로 잰 것 (한글 넣기가 사전 그림의 둘레 여백을 잘라 잉크를 이 크기로 그린다).
         # 사전 그림 틀로 잡은 상자는 아니다 (사람이 확정한 상자는 아이콘에 딱 맞게 잡으므로 잉크 상자로 본다)
@@ -1667,6 +1773,8 @@ def _erase_region_stats(ctx: _PageCtx, cs: _CleanStage, removed_inline: list[Box
                 flags.append(PICTURE_BG_WARNING)
             if tmm.get("leftover"):
                 flags.append("지운 자리에 글자 획이 남음")
+            if tmm.get("unread"):
+                flags.append("원문에 없는 글이 남음: 영역과 원문 확인")
             if tmm.get("few_text"):
                 flags.append("글자를 거의 못 찾음: 영역 위치 확인")
             elif tmm.get("missing_lines"):

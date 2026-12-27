@@ -284,9 +284,9 @@ def test_picture_mode_listed_for_ui():
 @pytest.mark.parametrize("stroke_preferred, expect_picture", [(False, False), (True, True)])
 def test_auto_borderline_picture_falls_back_only_when_color_mask_is_kept(picture_card, monkeypatch,
                                                                         stroke_preferred, expect_picture):
-    """그림 방식이 줄 안 색 글자의 절반~MISS_CORE_SHARE_KEPT만 잡은 칸 (T2 SEV_07 1쪽: 50%): 자동 방식이면
+    """그림 방식이 줄 안 색 글자의 절반~MISS_CORE_SHARE_KEPT만 잡은 칸 (영문 카드 1쪽: 50%): 자동 방식이면
     기존 방식이 색으로 고른 글자를 그대로 쓸 때만 기존 방식으로 지운다. 기존 방식도 획 방식으로 바꿀 칸
-    (기본판 5·14쪽처럼 획 방식이 다른 줄을 잡는 칸)은 그림 방식 그대로. 사람이 그림 방식을 고른 칸은 묻지 않는다."""
+    (캐릭터 카드 5·14쪽처럼 획 방식이 다른 줄을 잡는 칸)은 그림 방식 그대로. 사람이 그림 방식을 고른 칸은 묻지 않는다."""
     img, _ink, _icon_m = picture_card
     monkeypatch.setattr(erase_picture, "_miss_share", lambda pic, tm: 0.55)
     asked = []

@@ -2,7 +2,7 @@
 이름표 글자 밑에 어두운 그림자가 받쳐 있으며, 그 바로 위 그림 속에 글자처럼 줄지어 선 조각(문·바퀴)이 있다.
 
 예전에는 그림자가 이름표 줄에 묶여 줄이 너무 높다고 빠지고, 그림 속 문 줄이 둘째 글 줄로 잡혀 그림을 지웠다
-(공주 1쪽). 합성 그림으로 본다.
+(일본어 그림 카드 1쪽). 합성 그림으로 본다.
 """
 
 from __future__ import annotations
@@ -138,7 +138,7 @@ def test_no_list_line_leaves_rows_alone():
 
 
 def test_misses_solid_glyphs_falls_back_when_picture_rows_catch_only_part_of_bold_letters():
-    """T2 3쪽 제목: 거친 무늬 명판 위 굵은 글자. 색으로 고른 글자는 거의 다 찾은 줄 안인데 그림 방식은 22%만 잡았다."""
+    """그림 카드 3쪽 제목: 거친 무늬 명판 위 굵은 글자. 색으로 고른 글자는 거의 다 찾은 줄 안인데 그림 방식은 22%만 잡았다."""
     from types import SimpleNamespace
 
     import numpy as np
@@ -165,7 +165,7 @@ def test_misses_solid_glyphs_falls_back_when_picture_rows_catch_only_part_of_bol
 
 
 def test_misses_solid_glyphs_borderline_asks_whether_color_mask_is_kept():
-    """T2 SEV_07 1쪽 제목: 그림 방식이 굵은 글자를 꼭 절반(50%)만 잡아 그림 방식이 남았고, 채운 자리에 원래 글자가
+    """영문 카드 1쪽 제목: 그림 방식이 굵은 글자를 꼭 절반(50%)만 잡아 그림 방식이 남았고, 채운 자리에 원래 글자가
     읽혔다. 절반~MISS_CORE_SHARE_KEPT 사이면 기존 방식이 색으로 고른 글자를 그대로 쓸 때(획 방식으로 바꾸지 않을 때)만
     기존 방식으로 간다. 묻는 함수가 없으면(사람이 그림 방식을 고름) 예전처럼 절반 기준만 본다."""
     from types import SimpleNamespace
@@ -184,7 +184,7 @@ def test_misses_solid_glyphs_borderline_asks_whether_color_mask_is_kept():
                            [{"box": (38, 51, 302, 72), "core": core, "under_icon": False}])
 
     tm = SimpleNamespace(core=color_core)
-    half = pic(170)  # 260px 중 130px = 꼭 50% (SEV_07 1쪽: 931/1862)
+    half = pic(170)  # 260px 중 130px = 꼭 50% (영문 카드 1쪽: 931/1862)
     assert _miss_share(half, tm) == 0.5
     asked = []
 
@@ -198,7 +198,7 @@ def test_misses_solid_glyphs_borderline_asks_whether_color_mask_is_kept():
     asked.clear()
     most = pic(40 + int(260 * (MISS_CORE_SHARE_KEPT + 0.05)))
     assert not _misses_solid_glyphs(most, tm, kept(True))  # 충분히 잡았다: 묻지도 않는다
-    assert _misses_solid_glyphs(pic(95), tm, kept(False))  # 절반도 못 잡았다 (T2 3쪽): 묻지 않고 기존 방식
+    assert _misses_solid_glyphs(pic(95), tm, kept(False))  # 절반도 못 잡았다 (그림 카드 3쪽): 묻지 않고 기존 방식
     assert asked == []
     busy = color_core.copy()
     busy[0:45, :] = True  # 진짜 그림 배경: 색 픽셀이 줄 밖에 흩어짐
@@ -292,7 +292,7 @@ def test_label_frame_of_another_colour_is_left_out(monkeypatch):
 
 
 def test_tall_letters_in_a_tight_one_line_region_are_kept():
-    """영역을 한 줄 제목에 빠듯하게 그려 글자가 영역 높이의 0.6을 넘어도 글자로 본다 (T2 1쪽 ‘에’·‘서’의 세로획).
+    """영역을 한 줄 제목에 빠듯하게 그려 글자가 영역 높이의 0.6을 넘어도 글자로 본다 (그림 카드 1쪽 ‘에’·‘서’의 세로획).
     색이 다른 키 큰 그림과 줄 밖으로 나간 그림은 지우지 않는다."""
     def picture(extra):
         rng = np.random.default_rng(3)

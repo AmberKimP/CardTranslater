@@ -1008,7 +1008,7 @@ def insert_at(text: str, box, token_boxes: dict, size: tuple[int, int], bands: l
     total = sum(c[2] for c in cells) or 1.0
     f = min(1.0, max(0.0, (cx - xa) / (xb - xa))) if xb > xa else (0.0 if cx <= xa else 1.0)
     want = f * total
-    # 띄어 쓰는 영어 줄에서는 라틴 글자 둘 사이(낱말 한가운데)에는 넣지 않는다 (SEV_07 1쪽: ‘Trust ▸ Identify’의 ▸를
+    # 띄어 쓰는 영어 줄에서는 라틴 글자 둘 사이(낱말 한가운데)에는 넣지 않는다 (영문 카드 1쪽: ‘Trust ▸ Identify’의 ▸를
     # 감싸자 ‘Identi[[arrow]]fy’가 되었다). 숫자·문장 부호 옆은 그대로 된다 (‘Gain 2[[coin]].’)
     spaced = latin_spaced(lines[li])
 

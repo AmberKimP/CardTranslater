@@ -404,7 +404,7 @@ def _detect_level(img, T, box, level: float, p: PictureParams) -> dict | None:
                 body &= ~cv2.dilate((lab == m["id"]).astype(np.uint8), _disk(2)).astype(bool)
                 break
     # 키 큰 글자 되살리기: 영역을 한 줄 제목에 빠듯하게 그리면 글자가 영역 높이의 0.6을 넘어 큰 그림으로 빠진다
-    # (T2 1쪽 ‘고철에서’의 ‘에’와 ‘서’의 세로획, 8쪽은 붙은 두 글자). 줄 높이 안에 들고 옆 글자들과 같은 색이면 글자다
+    # (그림 카드 1쪽 ‘고철에서’의 ‘에’와 ‘서’의 세로획, 8쪽은 붙은 두 글자). 줄 높이 안에 들고 옆 글자들과 같은 색이면 글자다
     if len(rows) == 1:
         r = rows[0]
         _x0, ry0, _x1, ry1 = r["box"]
@@ -750,10 +750,10 @@ def source_has_no_text(source, has_source: bool) -> bool:
 MISS_ROW_SHARE = 0.8  # 색으로 고른 글자 픽셀이 이만큼 이상 찾은 줄 안에 있고
 MISS_CORE_SHARE = 0.5  # 그림 방식 글자가 그 줄 안 색 글자 픽셀의 이만큼도 안 되면: 굵은 글자를 일부만 잡은 것
 # 이만큼도 안 되고, 기존 방식으로 가도 색으로 고른 글자를 그대로 쓸 때(획 방식으로 바꾸지 않을 때)도 기존 방식으로.
-# T2 SEV_07 1쪽 ‘Deceive the Pursuers’: 거친 무늬 명판 위 굵은 제목을 그림 방식이 꼭 50%만 잡아(2쪽은 43%라
-# 기존 방식) 획 가장자리가 남고 채운 자리가 글자 모양으로 밝게 떠 원래 글자가 읽혔다. 기본판 23·25·27·29쪽 제목
+# 영문 카드 1쪽 ‘Deceive the Pursuers’: 거친 무늬 명판 위 굵은 제목을 그림 방식이 꼭 50%만 잡아(2쪽은 43%라
+# 기존 방식) 획 가장자리가 남고 채운 자리가 글자 모양으로 밝게 떠 원래 글자가 읽혔다. 캐릭터 카드 23·25·27·29쪽 제목
 # (51~55%)·16쪽(69%)도 그림 방식은 검은 글자 모양을 남기고 기존 방식은 깨끗했다. 기존 방식이 획 방식으로 바꾸는
-# 칸(기본판 5·7·8·11·13·14쪽: 획 방식은 다른 줄을 잡아 글자를 거의 못 지운다)은 그림 방식 그대로 둔다
+# 칸(캐릭터 카드 5·7·8·11·13·14쪽: 획 방식은 다른 줄을 잡아 글자를 거의 못 지운다)은 그림 방식 그대로 둔다
 MISS_CORE_SHARE_KEPT = 0.7
 
 
@@ -773,7 +773,7 @@ def _miss_share(pic: PictureText, tm) -> float | None:
 
 
 def _misses_solid_glyphs(pic: PictureText, tm, color_kept=None) -> bool:
-    """그림 방식이 굵은 글자의 일부만 잡았나. 거친 무늬 명판 위 굵은 제목(T2 3쪽 ‘Security Checks’: 무늬가 거칠어
+    """그림 방식이 굵은 글자의 일부만 잡았나. 거친 무늬 명판 위 굵은 제목(그림 카드 3쪽 ‘Security Checks’: 무늬가 거칠어
     그림 배경으로 봄)은 색으로 고른 글자(tm.core)가 거의 다 그림 방식이 찾은 줄 안에 있는데, 그림 방식은 가는 획 기준이라
     굵은 획의 22%만 잡아 글자가 반쯤 남았다. 진짜 그림 배경이면 색으로 고른 픽셀이 줄 밖 그림에 흩어져 있다.
     color_kept: 기존 방식으로 가면 색으로 고른 글자를 그대로 쓰는가를 묻는 함수 (자동 방식일 때 erase가 준다).
@@ -787,9 +787,9 @@ def _misses_solid_glyphs(pic: PictureText, tm, color_kept=None) -> bool:
 
 
 SURE_MIN_CHARS = 3  # 줄마다 이 글자 수는 되어야 폭으로 견줄 수 있다
-SURE_CHAR_WIDTH = (0.65, 1.6)  # 줄 폭 ÷ (글자 수 × 글자 높이). 실제 이름표(기본판 1~23쪽)는 0.8~1.4
+SURE_CHAR_WIDTH = (0.65, 1.6)  # 줄 폭 ÷ (글자 수 × 글자 높이). 실제 이름표(캐릭터 카드 1~23쪽)는 0.8~1.4
 SURE_FRAGMENT = 0.6  # 가장 큰 줄보다 이만큼도 안 되게 낮은 줄은 글자 줄로 세지 않는다
-SURE_PIECE_WIDTH = 1.5  # 글자 덩어리 하나의 폭 ÷ 글자 높이. 실제 글자는 1.32까지, 테두리 조각(T2 1쪽)은 1.58부터
+SURE_PIECE_WIDTH = 1.5  # 글자 덩어리 하나의 폭 ÷ 글자 높이. 실제 글자는 1.32까지, 테두리 조각(그림 카드 1쪽)은 1.58부터
 SURE_COLOR_DIST, SURE_COLOR_SHARE = 60, 0.6  # 글자색에서 이만큼 안에 든 픽셀의 비율. 실제 이름표는 0.68~0.89
 SURE_PICTURE_SHARE = 0.8  # 그림 방식이 색 글자의 이만큼 이상 잡았으면 그림 방식 그대로
 
@@ -828,12 +828,12 @@ def _color_rows_match_source(sub: np.ndarray, tm, region_box: tuple[int, int, in
                for ln, n in zip(sorted(lines, key=lambda ln: ln["bbox"][1]), need))
 
 
-FRAME_STROKE_SHARE = 0.7  # 그림 방식이 찾은 획의 이만큼 이상이 글자 묶음에 있어야 한다 (T2 1쪽 0.88)
+FRAME_STROKE_SHARE = 0.7  # 그림 방식이 찾은 획의 이만큼 이상이 글자 묶음에 있어야 한다 (그림 카드 1쪽 0.88)
 
 
 def _letters_without_frame(sub: np.ndarray, tm, region_box: tuple[int, int, int, int], texts: list[str],
                            pic: PictureText):
-    """색으로 고른 것에 이름표 테두리가 섞였을 때(T2 1쪽: 흰 글자 + 초록 테두리) 글자만 남긴 TextMask, 아니면 None.
+    """색으로 고른 것에 이름표 테두리가 섞였을 때(그림 카드 1쪽: 흰 글자 + 초록 테두리) 글자만 남긴 TextMask, 아니면 None.
     그림 조각이나 색이 다른 낱말을 테두리로 잘못 보지 않게, 다음이 모두 맞을 때만 쓴다: 덩어리의 색이 꼭 둘,
     그림 방식이 찾은 획이 거의 한쪽(글자)에 있음, 나머지는 글자 줄 밖에서 양옆을 감싸고 글자보다 넓은 덩어리가 있음,
     글자가 원문의 줄 수·폭과 맞음. 테두리에 더 가까운 자리는 지우지 않는다."""

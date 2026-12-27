@@ -326,6 +326,8 @@ def _text_mask(img: np.ndarray, box: tuple[int, int, int, int], protect: np.ndar
         keep = _keep_picture_glyphs(I, cands, inbox, box, notes)
     ornaments = _fill_band_glyphs(keep, bands, I, inbox)
     grown = _grow_text_mask(keep, D, inbox, busy, bw, bh, protect, glyph)
+    if not busy and paper is not None:
+        grown &= ~_edge_frame(I, paper, keep, inbox)
     return TextMask(grown, keep, busy, texture, glyph, notes, dividers, ornaments)
 
 
@@ -788,6 +790,27 @@ def _edge_lines(keep: np.ndarray, inbox: np.ndarray, glyph: float) -> np.ndarray
         for i in range(1, n):
             if st[i, 3] <= thin and st[i, 2] >= 3 * glyph:
                 out[part] |= lab == i
+    return out
+
+
+def _edge_frame(I: np.ndarray, paper: np.ndarray, keep: np.ndarray, inbox: np.ndarray) -> np.ndarray:
+    """영역 위·아래 끝을 가로질러 걸친 그림 테두리의 픽셀 (글자가 놓인 줄보다 밖에 있는 것만: 글자가 든 색 띠는 뺀다).
+    큰 글자 곁에서는 배경을 재는 창이 테두리로 차서 테두리가 배경으로 보이고, 번짐이 그리로 넘어가 종이색이 테두리를 덮었다."""
+    out = np.zeros_like(keep)
+    ys, xs = np.nonzero(inbox.any(axis=1))[0], np.nonzero(inbox.any(axis=0))[0]
+    rows = np.nonzero(keep.any(axis=1))[0]
+    if not len(ys) or not len(rows):
+        return out
+    far = (np.abs(I - paper).max(axis=2) > STRONG) & inbox
+    across = far[:, xs[0]:xs[-1] + 1].mean(axis=1) >= 0.95  # 테두리는 영역의 폭을 다 지난다
+    for edge, stop, step in ((ys[0], rows[0], 1), (ys[-1], rows[-1], -1)):
+        y = edge
+        while y != stop and across[y]:
+            y += step
+        if y in (edge, stop):  # 테두리가 없거나, 글자 줄까지 이어진다 (글자가 든 띠: 글자의 번진 가장자리까지 지워야 한다)
+            continue
+        part = np.s_[min(edge, y + 1):max(edge, y - 1) + 1]
+        out[part] = far[part]
     return out
 
 
@@ -1312,7 +1335,7 @@ def _even_bold(lines: list[dict], gh_key: str = "glyph_h", uniform: bool = True)
     - 굵기가 고르면(차이 BOLD_SPREAD 미만) 모두 같게: 가운데 값이 BOLD_UNIFORM 이상일 때만 굵은 글자.
     - 고르지 않으면: 같은 크기 줄의 획 두께가 두 무리로 갈리면 두꺼운 무리만 굵은 글자 (_split_bold_by_stroke).
       그 밖에는 예전처럼 줄마다 (BOLD_WEIGHT): 크기가 다른 줄이 섞인 영역 (작은 글씨는 굵기를 크게 잰다).
-      굵은 글씨 영역(기본판 캐릭터 4쪽 0.137~0.19)이 가늘게 바뀌지 않게.
+      굵은 글씨 영역(캐릭터 카드 4쪽 0.137~0.19)이 가늘게 바뀌지 않게.
     gh_key: 줄의 글자 높이 키 (지울 때 px ‘glyph_h’, 메타에 쓴 pt ‘glyph_h_pt’). 몇 번 불러도 결과가 같다.
     uniform=False: 고른 줄은 건드리지 않고 획 두께로 가르기만 (한글 넣기가 이미 지운 카드의 메타 줄에 쓸 때).
     테두리 글자(이름표 띠)는 따로 둔다."""
@@ -1340,7 +1363,7 @@ def split_bold_lines(lines: list[dict], gh_key: str = "glyph_h_pt") -> None:
 def _split_bold_by_stroke(body: list[dict], gh_key: str) -> None:
     """굵기가 고르지 않은 같은 크기 글 줄: 획 두께(굵기 × 글자 높이)가 두 무리로 뚜렷이 갈리면 두꺼운 무리만 굵은 글자.
     굵기는 줄의 글자 높이로 나눈 값이라, 높은 획이 적은 짧은 줄(“at round's end.”)은 높이가 작게 재져 보통 글씨가
-    굵게 잡혔다 (T2 1~3쪽 본문2: 보통 줄 0.12~0.16, 굵은 제목 줄 0.18). 획 두께는 보통 0.55~0.61, 굵은 0.86~0.91로
+    굵게 잡혔다 (그림 카드 1~3쪽 본문2: 보통 줄 0.12~0.16, 굵은 제목 줄 0.18). 획 두께는 보통 0.55~0.61, 굵은 0.86~0.91로
     깨끗이 갈린다. 크기가 다른 줄이 섞였거나(작은 글씨는 굵기를 크게 잰다) 뚜렷한 틈이 없으면 줄마다 잰 값 그대로."""
     if any(ln.get(gh_key) is None for ln in body):
         return
@@ -1853,6 +1876,7 @@ def match_source_lines(tm: TextMask, lay: dict, source: str, icon_rows: list | N
     out = dict(lay)
     out["lines"] = kept
     if extra:
+        out["extra"] = extra  # 원문에 없는 줄 (이름표를 읽지 못한 칸을 알린다: erase._unread_label)
         tm.notes.append(f"원문에 없는 줄 {len(extra)}개는 지우지 않음")
     return out
 

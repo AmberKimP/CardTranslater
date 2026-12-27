@@ -143,7 +143,7 @@ TALL_ICON_LINES = 1.5  # 줄 앞 아이콘 상자가 그 줄 글자 높이의 �
 
 
 def with_tall_lead_icons(lines: list[dict], icons: list[dict], orig: list[dict] | None = None) -> list[dict]:
-    """두 줄에 걸친 큰 줄 앞 아이콘(SEV_07 모자 쓴 사람: 첫 줄 위에서 둘째 줄 아래까지)의 원래 높이(가운데 y)를
+    """두 줄에 걸친 큰 줄 앞 아이콘(영문 카드의 모자 쓴 사람: 첫 줄 위에서 둘째 줄 아래까지)의 원래 높이(가운데 y)를
     그 아이콘으로 시작하는 원문 줄에 ‘_lead_icon_at’(이름, 왼쪽 x, 가운데 y)로 붙인 사본. 한글 줄 앞 아이콘은 줄 가운데에 그리므로
     그대로 두면 원본보다 위로 올라간다. 원문 줄(_src)이 없으면 아이콘과 겹치는 가장 위 줄.
     orig: with_edge_icons 전 줄. 주면 이 아이콘 가운데에 가까워 다른 줄(보통 둘째 줄)을 아이콘까지 넓혔던 것을 되돌리고
@@ -211,7 +211,7 @@ def _prepare_text(text: str, source_text: str | None) -> tuple[list, str]:
 def _icon_only_kept(ko_lines: list[str], lines_all: list[dict], source_text: str | None) -> bool:
     """번역의 아이콘만 있는 줄이 원문의 아이콘만 있는 줄(지우기가 지우지 않고 원본 그대로 둔다)과 같은 아이콘들이고,
     원문에서 그 줄을 뺀 글 줄 수가 지우기가 잰 줄 자리 수와 같다 (그 줄은 줄 자리가 없다). 번역이 줄 수를 바꿨어도
-    그 아이콘 줄은 이미 쪽에 그대로 있으니 다시 그리지 않는다 (SEV_07 1쪽: 큰 인물·주먹 그림 아래에 작게 한 번 더 그렸다)."""
+    그 아이콘 줄은 이미 쪽에 그대로 있으니 다시 그리지 않는다 (영문 카드 1쪽: 큰 인물·주먹 그림 아래에 작게 한 번 더 그렸다)."""
     from collections import Counter
 
     src = [t for t in (source_text or "").split("\n") if t.strip()]
@@ -405,7 +405,7 @@ def _sections_and_parts(layout: dict, rect, ko_lines: list[str], lines_all: list
     # 번역 줄 수가 원문과 다르면 묶음 안에서 줄바꿈해 넣는다. 원문 줄 사이가 유난히 넓은 곳(못 찾은 구분선·문단
     # 사이)도 묶음 경계로 나눠 본다 (결과 보기에서 줄 수를 바꿔 고친 8쪽이 구분선 위아래를 한 문단으로 이어 넣어 아래
     # 줄들이 원래 자리를 벗어났다). 번역 줄은 아래 묶음부터 원문 줄 수만큼 주지 않고, 원문 줄 전체 서식(굵은 머리
-    # 줄)·묶음 앞 문장 끝·줄 수가 가장 잘 맞게 나눈다: SEV_07 1쪽은 번역이 한 줄 짧아 구분선 위 굵은 머리 줄이
+    # 줄)·묶음 앞 문장 끝·줄 수가 가장 잘 맞게 나눈다: 영문 카드 1쪽은 번역이 한 줄 짧아 구분선 위 굵은 머리 줄이
     # 구분선 아래 묶음 첫 줄 자리로 내려가고 아래 문단이 위 문단과 섞여 보였다
     cands = [secs]
     secs2 = layout_sections(layout, rect, gap_cuts(lines_all))
@@ -544,7 +544,7 @@ def paragraph_align(src: list[dict]) -> str:
     """묶음 전체를 한 글 칸으로 넣을 때의 정렬. 줄이 둘 이상이면 원문 줄의 왼쪽 끝·오른쪽 끝·가운데 중 가장 고르게
     맞은 쪽 (지우기가 줄마다 본 정렬과 left 가운데서만, sentence_blocks와 같은 규칙). 줄마다 본 정렬의 다수결은
     가운데 정렬 문단에서 짧은 줄만 center, 긴 줄은 left로 보여 표가 갈리고, 같은 표면 set 순서(실행마다 다름)로
-    정해졌다 (SEV_07 1쪽 구분선 아래 문단: center 2·left 2). 고르게 맞은 쪽이 같으면 다수결, 그래도 같으면 left."""
+    정해졌다 (영문 카드 1쪽 구분선 아래 문단: center 2·left 2). 고르게 맞은 쪽이 같으면 다수결, 그래도 같으면 left."""
     aligns = [ln.get("align", "left") for ln in src]
     order = ("left", "center", "right")
     vote = sorted(set(aligns), key=lambda a: (-aligns.count(a), order.index(a) if a in order else 9))[0]
@@ -996,7 +996,7 @@ def _center_left_block(ctx: _LayoutCtx, slots: list[dict], paras: list[dict], ha
     옮기지 않는 경우: 줄 앞에 지우지 않은 그림이 붙은 줄이 있을 때(그림과 글 사이가 벌어진다), 줄 수가 달라 묶음 안에서
     줄바꿈한 왼쪽 정렬 묶음이 있을 때(그 묶음과 시작점이 어긋난다), 넘친 줄이 있을 때.
     paras: 묶음 전체를 한 칸으로 넣을 것들 ({"st": 서식, ...}). 가운데 정렬 문단은 맞출 시작점이 없어 옮김을 막지 않는다
-    (SEV_07 1쪽: 가운데 정렬 문단 사이 굵은 머리 줄 하나만 원문 왼쪽 끝에 붙어 2쪽과 달리 왼쪽으로 쏠렸다)."""
+    (영문 카드 1쪽: 가운데 정렬 문단 사이 굵은 머리 줄 하나만 원문 왼쪽 끝에 붙어 2쪽과 달리 왼쪽으로 쏠렸다)."""
     if source and not _CJK.search(strip_tags(source)):
         return  # 영문은 글자가 넓어 칸을 채운 것이 아니다: 옮기면 원문의 왼쪽 줄과 어긋난다
     group = [s for s in slots if s["st"].align == "left"]

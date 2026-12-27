@@ -148,8 +148,8 @@ def test_erase_page_with_extra_small_image_does_not_crash():
 
 def test_lines_inside_protect_zone_are_dropped_first_when_too_many():
     """보호 영역(카드 번호 ‘A-065’ 같은 읽기 제외 자리) 안의 줄은, 찾은 줄이 원문보다 많을 때 먼저 뺀다 (1.44.3).
-    예전에는 크기 차이로 이름표 줄을 대신 빼, 이름표가 지워지지 않고 한글이 카드 번호 기준으로 작게 들어갔다 (11 1쪽).
-    줄 수가 원문과 같으면 빼지 않는다 (원문에 카드 번호까지 읽은 카드: 이세길 1쪽)."""
+    예전에는 크기 차이로 이름표 줄을 대신 빼, 이름표가 지워지지 않고 한글이 카드 번호 기준으로 작게 들어갔다 (일본어 카드 1쪽).
+    줄 수가 원문과 같으면 빼지 않는다 (원문에 카드 번호까지 읽은 카드: 일본어 카드 1쪽)."""
     import numpy as np
 
     from app.erase import _mark_protected_lines
@@ -169,7 +169,7 @@ def test_lines_inside_protect_zone_are_dropped_first_when_too_many():
 
 def test_tag_label_must_differ_from_its_surroundings():
     """단색 라벨(분홍 바탕 흰 글자)만 태그 라벨로 지우고 다시 그린다. 어두운 카드의 테두리 라벨은 속이 바탕과 같은
-    색이라 라벨로 보지 않는다 (T2: 라벨로 지우고 다시 그려 테두리·글자가 사라지고 빈 칸만 남았다, 1.44.3)."""
+    색이라 라벨로 보지 않는다 (그림 카드: 라벨로 지우고 다시 그려 테두리·글자가 사라지고 빈 칸만 남았다, 1.44.3)."""
     import numpy as np
 
     from app.erase import label_stands_out

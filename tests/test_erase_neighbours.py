@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import pytest
 
 from app import erase, erase_text
 from app.typeset_slots import _center_left_block
@@ -350,3 +351,37 @@ def test_label_that_looks_like_a_number_but_has_an_icon_is_dropped():
 
     entry = {"source": "HP100 [[?]]\n本文はここ"}
     assert _drop_kept_labels("체력100 [[?]]\n본문은 이렇다", entry, None, [0])[0] == "본문은 이렇다"
+
+
+@pytest.mark.parametrize("size,gap,bold", [(90, 3, 0), (90, 8, 4)])
+def test_border_inside_the_region_edge_is_not_painted_over(size, gap, bold):
+    """영역이 큰 제목 위 두꺼운 테두리를 12px 물면 종이색이 테두리를 덮었다. 글자가 든 색 띠는 테두리로 보지 않는다."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    font, w, y = ImageFont.load_default(size), size * 12, 130
+    im = Image.new("RGB", (w, 400), PAPER)
+    d = ImageDraw.Draw(im)
+    d.rectangle((0, 0, w, y - 21), fill=(90, 60, 40))
+    d.rectangle((0, y - 20, w, y - 1), fill=(225, 165, 50))
+    clean = np.array(im).astype(int)
+    x = size
+    for ch in "HEAVY TITLE":
+        d.text((x, y + gap + bold), ch, font=font, fill=INK, anchor="lt", stroke_width=bold)
+        x += int(font.getlength(ch)) + 3 * bold
+    img = np.array(im)
+    tm = erase_text.text_mask(img, (21, y - 12, w - 21, y + 144))
+    assert not tm.mask[:y].any()
+    out = erase_text.fill_text(img, tm)[0].astype(int)
+    assert int((np.abs(out - clean).max(axis=2) > 40).sum()) <= 40
+
+
+def test_edge_frame_skips_a_band_that_holds_the_text():
+    img = np.full((40, 80, 3), 240.0, np.float32)
+    keep, inbox = np.zeros((40, 80), bool), np.zeros((40, 80), bool)
+    inbox[2:38] = True
+    img[2:8] = 50
+    img[30:38] = 60  # 글자가 든 띠
+    keep[33:36, 10:20] = True
+    keep[14:20, 10:20] = True
+    out = erase_text._edge_frame(img, np.array([240.0] * 3), keep, inbox)
+    assert out[2:8].all() and not out[8:].any()

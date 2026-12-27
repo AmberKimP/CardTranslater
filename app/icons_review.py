@@ -47,7 +47,7 @@ def needs_suggest(gi: dict) -> bool:
 
 def marked_context(o) -> str:
     """이름을 물을 때 보낼 문장: 그 아이콘 자리의 토큰만 [[THIS]]로 바꾼다. 칸에 [[?]]가 여럿이면 모델이 어느 것이
-    이 그림인지 몰라 옆 아이콘·낱말과 섞어 이름을 짓는다 (공주와기사 3쪽 화살표 → crown_return_arrow)."""
+    이 그림인지 몰라 옆 아이콘·낱말과 섞어 이름을 짓는다 (일본어 그림 카드 3쪽 화살표 → crown_return_arrow)."""
     text = o.context or ""
     toks = list(_ic.TOKEN_RE.finditer(text))
     k = o.ti if 0 <= getattr(o, "ti", -1) < len(toks) else None
@@ -511,7 +511,7 @@ def import_rows(info, rows: list[dict], work: Path, partial: bool = False) -> Ic
         out.changed_cells.append((fd, page, region))
     # 확정한 아이콘의 자리(손으로 잡은 상자 포함)를 칸에 남긴다: ②를 다시 열어 찾을 때 그 자리를 그대로 쓴다
     # (다시 찾기는 확정된 [[이름]]의 자리를 그림으로 새로 찾으므로, 손으로 잡은 자리가 사라지거나 비슷한 아이콘 둘이
-    # 한 자리로 잡혔다 — 공주와기사 6쪽)
+    # 한 자리로 잡혔다 — 일본어 그림 카드 6쪽)
     boxes: dict[tuple, list] = {}
     for o in res.occurrences:
         name = decision.get(o.group, o.named) if o.named else decision.get(o.group)

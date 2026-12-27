@@ -46,7 +46,7 @@ def test_place_axis_moves_clipped_touching_row_back_inside():
 
 
 def test_place_axis_leaves_cropped_scan_alone():
-    """끝 카드가 그림 끝에 걸렸어도 반대쪽이 빈 종이면(스캔이 카드를 잘라 먹음) 옮기지 않는다 (공주와기사 3×3 스캔)."""
+    """끝 카드가 그림 끝에 걸렸어도 반대쪽이 빈 종이면(스캔이 카드를 잘라 먹음) 옮기지 않는다 (일본어 그림 카드 3×3 스캔)."""
     w, h, pitch, n = 1240, 300, 375, 3
     rgb = np.full((h, w, 3), 255, np.uint8)
     rgb[:, 122:] = 170  # 왼쪽 122px는 흰 종이, 카드는 오른쪽 그림 끝 너머까지

@@ -26,7 +26,7 @@ def _edit_scan(info, fn):
 
 # ---------------------------------------------------------------- A1: 위아래 아이콘을 자동으로 합치지 않는다
 def test_crosses_other_line_catches_box_reaching_next_text_line():
-    """찾은 상자 안에 다른 글 줄의 글자가 있으면(공주와기사 5쪽: 1줄 백합 문장 상자가 2줄 ‘加える’까지) 걸린다.
+    """찾은 상자 안에 다른 글 줄의 글자가 있으면(일본어 그림 카드 5쪽: 1줄 백합 문장 상자가 2줄 ‘加える’까지) 걸린다.
     상자 옆에만 글자가 있는 큰 아이콘, 아이콘 그림 속 작은 글씨는 걸리지 않는다."""
     em = 30.0
     line1 = [(x, 20, 24, 28, 400) for x in (10, 40, 70, 300, 330, 360)]  # 1줄 글자 (가운데 34)
@@ -45,7 +45,7 @@ def test_crosses_other_line_catches_box_reaching_next_text_line():
 
 
 def test_named_tokens_sharing_one_box_are_both_unlocated():
-    """공주와기사 6쪽: 2줄 crown_4·city 두 토큰이 1줄 사교 아이콘까지 감싼 같은 상자로 잡혔다. 같은 상자는 적어도 하나가
+    """일본어 그림 카드 6쪽: 2줄 crown_4·city 두 토큰이 1줄 사교 아이콘까지 감싼 같은 상자로 잡혔다. 같은 상자는 적어도 하나가
     틀렸으므로 둘 다 ‘위치 못 찾음’ (자리를 사람이 잡는다)."""
     a = icons.Occurrence("o1", "f", "k", 1, "본문", -1, "", png="a.png", box=[10, 0, 100, 90], named="crown_4", ti=1)
     b = icons.Occurrence("o2", "f", "k", 1, "본문", -1, "", png="b.png", box=[12, 2, 101, 90], named="city", ti=2)

@@ -1942,3 +1942,64 @@ def test_reset_does_not_ask_to_pay_for_the_same_reread_again(qapp, tmp_path, mon
     v.nav_btns["next"].click()
     assert v.key[1] == 2 and service.icon_reread_pending([fd]) == []
     v.close()
+
+
+@pytest.mark.parametrize("box", [False, True])
+@pytest.mark.parametrize("leave", ["next", "close"])
+def test_unreadable_files_still_leave_a_way_out(qapp, tmp_path, monkeypatch, leave, box):
+    """고친 내용을 확인할 파일을 못 읽어도 묻고, 확정·초기화가 실패하면 그대로 나갈 수 있다."""
+    from app.qt import card_viewer
+
+    _info, _fd, _files, v = _viewer(qapp, tmp_path)
+    v.show()
+    _type_name(qapp, v, "lily")
+    if box:
+        v.view.new = (5, 5, 30, 30)
+
+    def broken(*_a, **_k):
+        raise PermissionError("scan.json")
+
+    monkeypatch.setattr(service, "icon_edits_changed", broken)
+    monkeypatch.setattr(service, "restore_icon_edits", broken)
+    errors, asked, pick = [], [], ["초기화"]
+    monkeypatch.setattr(card_viewer, "show_error", lambda *a, **k: errors.append(a[1]))
+
+    def ask(_p, _t, _x, buttons, **k):
+        asked.append(k["informative"])
+        return [t for t, _r in buttons].index(pick[0])
+
+    monkeypatch.setattr(card_viewer, "ask_choice", ask)
+    btn = v.close_btn if leave == "close" else v.nav_btns["next"]
+    btn.click()
+    assert errors == ["초기화하지 못했습니다"] and v.isVisible() and v.key[1] == 1  # 초기화도 실패: 머문다
+    pick[0] = "확정하지 않고 나가기"
+    btn.click()
+    assert len(asked) == 2 and "파일을 읽지 못해" in asked[0]
+    assert (not v.isVisible()) if leave == "close" else v.key[1] == 2
+    v.close()
+
+
+def test_failed_save_offers_a_way_out_next_time(qapp, tmp_path, monkeypatch):
+    """읽기는 되는데 확정·초기화가 쓰기 오류로 실패하면, 다시 닫을 때 그대로 나갈 수 있다."""
+    from app.qt import card_viewer
+
+    _info, _fd, _files, v = _viewer(qapp, tmp_path)
+    v.show()
+    _type_name(qapp, v, "lily")
+
+    def broken(*_a, **_k):
+        raise PermissionError("scan.json")
+
+    monkeypatch.setattr(service, "restore_icon_edits", broken)
+    monkeypatch.setattr(card_viewer, "show_error", lambda *a, **k: None)
+    asked = []
+
+    def ask(_p, _t, _x, buttons, **k):
+        asked.append([t for t, _r in buttons])
+        return 1 if len(asked) == 1 else len(buttons) - 1
+
+    monkeypatch.setattr(card_viewer, "ask_choice", ask)
+    v.close_btn.click()
+    assert asked == [["확정", "초기화", "취소"]] and v.isVisible()
+    v.close_btn.click()
+    assert asked[1][-1] == "확정하지 않고 나가기" and not v.isVisible()

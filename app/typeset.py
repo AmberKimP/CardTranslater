@@ -104,7 +104,7 @@ class TextStyle:
     rotate: int = 0
     pivot: tuple | None = None
     respect_manual: bool = True
-    # 딱 두 줄로 된 문장이 같은 크기로 한 줄에 들어가면 한 줄로. 기본은 끔: 번역 칸의 줄바꿈 그대로 (T2 2쪽에서
+    # 딱 두 줄로 된 문장이 같은 크기로 한 줄에 들어가면 한 줄로. 기본은 끔: 번역 칸의 줄바꿈 그대로 (그림 카드 2쪽에서
     # ‘…주요 구역이 / 연결되어 있다.’가 한 줄로 이어져 결과 보기의 번역 칸과 달랐다). 영역 서식 "join_two": true로 켠다
     join_two: bool = False
 
@@ -159,7 +159,7 @@ ICON_INK_ALPHA = 128  # 아이콘 그림에서 이 불투명도 이상인 화소
 def icon_ink_png(path: str) -> tuple[bytes | None, float]:
     """아이콘 그림을 잉크 상자(불투명도 ICON_INK_ALPHA 이상)로 자른 PNG와 그 가로세로 비.
     자를 것이 없으면 (None, 그림 전체 비). 지우기는 원본 아이콘을 잉크 상자로 재지만 사전 그림은 카드에서 오려 둘레
-    여백이 있다: 그림 전체를 그 높이로 그리면 잉크가 원본의 4분의 3쯤으로 작게 보였다 (SEV_07 모자 쓴 사람)."""
+    여백이 있다: 그림 전체를 그 높이로 그리면 잉크가 원본의 4분의 3쯤으로 작게 보였다 (영문 카드의 모자 쓴 사람)."""
     p = Path(path)
     return _icon_ink_png(str(p), p.stat().st_mtime_ns)
 

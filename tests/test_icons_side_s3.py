@@ -1,4 +1,4 @@
-"""S3 (SEV_07 1쪽 본문): 글 두 줄 옆에 걸친 큰 아이콘, 영어 낱말 사이 아이콘, 큰 그림 줄, 카드 보기 ‘아이콘 추가’ 자리."""
+"""S3 (영문 카드 1쪽 본문): 글 두 줄 옆에 걸친 큰 아이콘, 영어 낱말 사이 아이콘, 큰 그림 줄, 카드 보기 ‘아이콘 추가’ 자리."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ TAIL = ["Citizen in a random District.", "During this round, at least"]
 
 
 def _card(picture_row: bool = True):
-    """SEV_07 1쪽 본문을 흉내 낸 그림: (큰 그림 줄) / 왼쪽에 두 줄 높이 아이콘 + 글 두 줄(둘째 줄 가운데 ▸) / 글 두 줄."""
+    """영문 카드 1쪽 본문을 흉내 낸 그림: (큰 그림 줄) / 왼쪽에 두 줄 높이 아이콘 + 글 두 줄(둘째 줄 가운데 ▸) / 글 두 줄."""
     img = np.full((520, 820, 3), (205, 235, 240), np.uint8)  # 누런 종이
     ink = (60, 60, 60)
     if picture_row:  # 글자보다 훨씬 큰 그림 둘 (초상 + 토큰)
@@ -84,7 +84,7 @@ def test_side_icon_and_arrow_between_words_are_found():
 
 def test_icon_only_line_missing_from_picture_is_not_put_on_a_text_line():
     """원문 첫 줄이 아이콘만 있는 줄인데 그림(지우기가 좁힌 상자)에는 그 줄이 없으면: 그 아이콘들을 글 줄의 글자에서 잡지
-    않는다 (잡으면 지우기가 그 글 줄을 아이콘 줄로 보고 지우지 않았다: SEV_07 1쪽 mask_ratio 0.19 → 0.14).
+    않는다 (잡으면 지우기가 그 글 줄을 아이콘 줄로 보고 지우지 않았다: 영문 카드 1쪽 mask_ratio 0.19 → 0.14).
     옆 아이콘·낱말 사이 아이콘은 그대로 찾는다."""
     img, arrow = _card(picture_row=False)
     text = _text(picture_row=True)

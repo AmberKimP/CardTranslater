@@ -248,7 +248,7 @@ def _background(rgb: np.ndarray) -> tuple[np.ndarray, float]:
     dist_border = np.abs(border - bg).max(axis=1)
     if float((dist_border <= BG_MATCH_PX).mean()) < BG_MATCH_MIN:
         # 네 변의 중앙값이 바탕이 아니다: 카드가 그림 끝까지 닿아 바탕(여백)은 일부 변에만 있다
-        # (치언 시트: 위·왼쪽·아래는 카드, 오른쪽만 흰 종이 → 중앙값은 카드도 종이도 아닌 갈색).
+        # (스캔 시트: 위·왼쪽·아래는 카드, 오른쪽만 흰 종이 → 중앙값은 카드도 종이도 아닌 갈색).
         # 가장 고른 변의 색을 바탕으로 본다 (그런 변이 없으면 예전 그대로).
         # 변 한 줄이 아니라 안쪽으로 조금 들어간 띠까지 본다: 카드 끝의 가는 테두리 선도 한 줄로는 고르다
         d_ = max(1, int(BG_SIDE_DEPTH * max(rgb.shape[:2])))
@@ -441,7 +441,7 @@ def _star(rgb: np.ndarray, cx: int, cy: int, rx: int, ry: int, bg: np.ndarray, t
 def _star_cuts(rgb: np.ndarray, xs_: list[int], ys_: list[int], cols: int, rows: int
                ) -> tuple[list[list[int]], list[list[int]]] | None:
     """붙어 놓인 카드의 네 귀 사이 별을 안쪽 만나는 점마다 모두 찾으면 그 점으로 자른다 (vx[행][경계], hy[열][경계]).
-    카드 크기를 같게 맞추지 않는다: 스캔이 늘어나 줄마다 카드 높이가 다른 시트(치언: 570·592·611·627px)도 맞게 자른다.
+    카드 크기를 같게 맞추지 않는다: 스캔이 늘어나 줄마다 카드 높이가 다른 시트(스캔 시트: 570·592·611·627px)도 맞게 자른다.
     하나라도 못 찾거나 별끼리 어긋나면 None (예전 방식으로)."""
     if cols * rows <= 1 or min(cols, rows) < 2:
         return None
@@ -544,7 +544,7 @@ def _refine_cuts(rgb: np.ndarray, xs_: list[int], ys_: list[int], cols: int, row
         col.append(ys_[-1])
         hy.append(col)
     # 만나는 점을 카드 안의 흰 그림(옷·레이스)에서 잘못 잡으면 경계가 크게 밀려 이웃 카드 크기가 어긋난다
-    # (공주와 기사 시트: 폭 374·346·400). 같은 크기 카드 배열이므로 옮긴 결과 이웃 칸이 칸 크기에서
+    # (일본어 그림 카드 시트: 폭 374·346·400). 같은 크기 카드 배열이므로 옮긴 결과 이웃 칸이 칸 크기에서
     # CELL_SIZE_TOL 넘게 벗어나는 경계는 옮기지 않는다 (같은 간격 자리로 되돌림)
     nom_x = [xs_[0]] + [round((xs_[2 * c - 1] + xs_[2 * c]) / 2) for c in range(1, cols)] + [xs_[-1]]
     nom_y = [ys_[0]] + [round((ys_[2 * r - 1] + ys_[2 * r]) / 2) for r in range(1, rows)] + [ys_[-1]]
@@ -692,7 +692,7 @@ def _apply_equal_size(rgb: np.ndarray, cut: SheetCut) -> None:
     if cut.stars:  # 네 귀 사이 별로 자른 경계는 실제 카드 경계다 (줄마다 카드 높이가 달라도 그대로)
         return
     # 틈이 안 보여 네 카드가 만나는 점으로 자른 경계는 실제 카드 경계다: 경계 자리는 조금만 옮긴다.
-    # (붙은 카드는 끝 선이 거의 없어, 넓게 찾으면 카드 안 글상자 테두리처럼 긴 밝은·어두운 선을 끝 선으로 잡는다 — 공주와 기사 시트)
+    # (붙은 카드는 끝 선이 거의 없어, 넓게 찾으면 카드 안 글상자 테두리처럼 긴 밝은·어두운 선을 끝 선으로 잡는다 — 일본어 그림 카드 시트)
     boxes, size = _fit_equal_size(rgb, cut.boxes, touching=cut.junctions)
     if size is None:
         return
@@ -700,7 +700,7 @@ def _apply_equal_size(rgb: np.ndarray, cut: SheetCut) -> None:
     cut.warnings = [x for x in cut.warnings if not x.startswith(("크기가 다른 카드", "카드 위치에 맞춰", "카드 사이 경계를"))]
     cut.warnings.append(f"카드 크기가 같다고 보고 카드 끝 선에 맞춰 잘랐습니다 (카드 {size[0]}×{size[1]}px)")
     # 틈 없이 붙은 배열인데 끝 카드가 그림 끝에 걸려 작아졌으면(카드가 다 들어갈 자리가 있는데도): 경계를 잘못 잡은 것.
-    # 모든 카드가 그림 안에 들어가는 자리 중 카드 사이 경계가 가장 뚜렷한 곳으로 옮긴다 (공주와기사 5장 가로 시트:
+    # 모든 카드가 그림 안에 들어가는 자리 중 카드 사이 경계가 가장 뚜렷한 곳으로 옮긴다 (일본어 그림 카드 5장 가로 시트:
     # 첫 카드의 밝은 왼쪽을 여백으로 보아 모든 경계가 87px 오른쪽으로 밀렸다)
     if not cut.gutters_found:
         _keep_touching_inside(rgb, cut, size)
@@ -762,7 +762,7 @@ def _place_axis(rgb: np.ndarray, boxes: list, axis: int, pitch: float, inside_on
     ob = (1, 3) if axis == 0 else (0, 2)
     band = (max(0, min(int(b[ob[0]]) for b in boxes)), min(H if axis == 0 else W, max(int(b[ob[1]]) for b in boxes)))
     # 카드를 옮겨 갈 쪽(끝이 잘린 반대쪽)이 빈 종이면, 스캔이 카드를 잘라 먹은 것이다 (카드가 정말 그림 밖까지 있다):
-    # 그림 안에 다 넣으려고 옮기지 않는다 (공주와기사 3×3 스캔: 오른쪽 열이 그림 끝에 걸리고 왼쪽은 흰 종이)
+    # 그림 안에 다 넣으려고 옮기지 않는다 (일본어 그림 카드 3×3 스캔: 오른쪽 열이 그림 끝에 걸리고 왼쪽은 흰 종이)
     last = max(int(b[a1]) for b in boxes)
     free = (0, first) if last >= size_img - 1 else (last, size_img)
     cropped = free[1] - free[0] >= 4 and _blank_paper(rgb, axis, free, band)
@@ -1009,7 +1009,7 @@ def _fit_equal_size_in(rgb: np.ndarray, boxes: list[tuple[int, int, int, int]], 
     2. 경계 자리 = 처음 자른 안쪽 경계 둘레 ±EQUAL_PHASE_SHIFT에서 시트 전체 끝 선이 가장 잘 맞는 곳 (_phase).
     3. 카드마다 제 끝 선이 뚜렷하면 ±EQUAL_CARD_SHIFT 안에서 따로 맞춘다.
     touching: 틈 없이 붙은 배열 (처음 경계 = 네 카드가 만나는 점). 붙은 카드는 끝 선이 거의 없어 넓게 찾으면 카드 안
-    글상자 테두리처럼 긴 밝은·어두운 선을 끝 선으로 잡는다 (공주와 기사 시트): 경계 자리는 ±EQUAL_JUNCTION_SHIFT만
+    글상자 테두리처럼 긴 밝은·어두운 선을 끝 선으로 잡는다 (일본어 그림 카드 시트): 경계 자리는 ±EQUAL_JUNCTION_SHIFT만
     옮기고, 카드 크기는 반복 간격(믿을 만할 때)을 넘지 않는다 (넘으면 옆 카드와 겹친다).
     반환: (상자, (가로, 세로) 또는 None = 맞추지 않음)."""
     import cv2

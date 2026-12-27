@@ -150,7 +150,7 @@ def fill_icon_names(reading: str, source: str, known=None, removed: bool | None 
     if ia and len(ia) == len(jb) and (not same_lines or _line_breaks_between(a, ia) == _line_breaks_between(b, jb)):
         # 아이콘 수가 같고 줄 나눔(이웃 아이콘이 같은 줄인지)도 같으면 순서대로 짝짓는다 (옆 글자·빈칸이 조금 달라도:
         # ‘2 [[?]]’ ↔ ‘2[[crate]]’, ‘[[?]]工房 / ’ ↔ ‘[[workshop]]/’ — 글자 단위로 맞추면 이런 곳은 이름을 못 붙였다).
-        # 줄 나눔이 다르면 순서만으로는 틀리게 짝짓는다 (SEV_07 1쪽: 읽은 결과 ‘[[?]] [[?]][[?]] / [[?]] The…’와
+        # 줄 나눔이 다르면 순서만으로는 틀리게 짝짓는다 (영문 카드 1쪽: 읽은 결과 ‘[[?]] [[?]][[?]] / [[?]] The…’와
         # 원문 ‘[[a]][[b]] / … Trust [[c]] Identi[[d]]fy’ — c가 셋째 그림 칸, d가 줄 앞 아이콘에 붙었다).
         # 줄 수부터 다르면(사람이 원문 줄바꿈을 고친 칸 등) 줄 나눔으로는 가를 수 없어 예전처럼 순서대로.
         for i, j in zip(ia, jb):

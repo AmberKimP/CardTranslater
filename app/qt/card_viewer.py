@@ -73,6 +73,7 @@ class CardViewer(CardFillMixin, QDialog):
         self.all_done_fn = all_done_fn
         self.cmd = CardCommands(project_dir)  # service를 부르는 저장 명령 (Qt 없음)
         self._undo: dict | None = None  # 이 영역을 처음 바꾸기 직전의 아이콘·원문 (확정·초기화하면 비운다)
+        self._save_failed = None  # 확정이나 초기화가 파일 문제로 실패한 영역 (_ask_leave가 나갈 길을 준다)
         self._leaving = False  # 떠나도 되는지 묻는 중
         self.cmd.before_change = self._remember
         self.engine = engine
@@ -1457,8 +1458,10 @@ class CardViewer(CardFillMixin, QDialog):
             r = self.cmd.confirm(reg["key"], edits)
         except Exception as ex:  # noqa: BLE001
             log.debug("카드 보기: 넘어간 오류", exc_info=True)
+            self._save_failed = _nk(reg["key"])
             show_error(self, "확정하지 못했습니다", ex)
             return None
+        self._save_failed = None
         if r["state"] != "confirmed":
             show_problem(self, "확정하지 못했습니다", "", "아이콘 이름을 적거나 ‘아이콘 아님’으로 정한 뒤 다시 확정하세요.",
                          items=[str(x) for x in r["blocking"]])
@@ -1594,27 +1597,46 @@ class CardViewer(CardFillMixin, QDialog):
         field = self._typed_name()
         if field is not None:  # 단축키로 옮기면 포커스가 남아 적던 이름이 아직 적용되지 않았다
             field.editingFinished.emit()
-        if self._undo is not None and not service.icon_edits_changed(self.project_dir, self._undo):
-            self._undo = None  # 조작이 실패했거나 제자리로 돌아왔다
+        unread = ""
+        if self._undo is not None:
+            try:
+                if not service.icon_edits_changed(self.project_dir, self._undo):
+                    self._undo = None  # 조작이 실패했거나 제자리로 돌아왔다
+            except Exception as ex:  # noqa: BLE001 - 쪽 파일·scan.json을 못 읽음: 바뀐 것으로 보고 묻는다
+                log.warning("카드 보기: 고친 내용을 확인하지 못함", exc_info=True)
+                unread = (f"파일을 읽지 못해 고친 내용을 확인할 수 없습니다 ({ex}). 확정과 초기화도 실패할 수 있습니다.\n"
+                          "‘확정하지 않고 나가기’를 누르면 저장하지 않은 원문과 상자는 사라지고, 이미 저장된 아이콘 자리·이름은 그대로 남습니다.\n")
+        if not unread and self.key is not None and self._save_failed == _nk(self.key):
+            unread = ("파일 문제로 확정이나 초기화를 하지 못했습니다. ‘확정하지 않고 나가기’를 누르면 저장하지 않은 원문과 상자는 사라지고, "
+                      "이미 저장된 아이콘 자리·이름은 그대로 남습니다.\n")
+        # 확정도 초기화도 되지 않으면 창에 갇힌다: 파일을 못 읽거나 쓰지 못한 때만 그대로 나가는 길을 더 준다
+        way_out = [("확정하지 않고 나가기", "destructive")] if unread else []
         icons = self._undo is not None
         reg = self._region() or {}
         where = f"{reg.get('page', '')}쪽 {reg.get('region', '')}"
         if self.view.new is not None:  # 자리로 저장할지 새 아이콘으로 추가할지는 사람이 정한다: 대신 저장하지 않는다
             r = ask_choice(self, "저장하지 않은 상자가 있습니다", f"{where}에 그린 상자를 아직 저장하지 않았습니다.",
-                           [("돌아가기", "reject"), ("초기화", "destructive")], default=0,
-                           informative="확정하려면 돌아가서 상자를 저장하거나 아이콘으로 추가한 뒤 확정하세요. "
+                           [("돌아가기", "reject"), ("초기화", "destructive"), *way_out], default=0,
+                           informative=unread + "확정하려면 돌아가서 상자를 저장하거나 아이콘으로 추가한 뒤 확정하세요. "
                                        "초기화하면 상자와 이 영역에서 고친 내용을 모두 고치기 전으로 되돌립니다.")
-            return r == 1 and self._reset_edits()
+            return self._leave_unconfirmed() if r == 2 else r == 1 and self._reset_edits()
         if not self._dirty() and not icons:
             return True
         r = ask_choice(self, "확정하지 않은 내용이 있습니다",
                        f"{where}에서 고친 내용을 확정할까요?",
-                       [("확정", "accept"), ("초기화", "destructive"), ("취소", "reject")], default=0,
-                       informative="초기화하면 이 영역에서 고친 원문·아이콘 자리·이름을 고치기 전으로 되돌립니다." if icons
-                       else "초기화하면 고친 원문을 고치기 전으로 되돌립니다.")
+                       [("확정", "accept"), ("초기화", "destructive"), ("취소", "reject"), *way_out], default=0,
+                       informative=unread + (
+                           "초기화하면 이 영역에서 고친 원문·아이콘 자리·이름을 고치기 전으로 되돌립니다." if icons
+                           else "초기화하면 고친 원문을 고치기 전으로 되돌립니다."))
         if r == 0:
             return self._confirm() is not None
-        return r == 1 and self._reset_edits()
+        return self._leave_unconfirmed() if r == 3 else r == 1 and self._reset_edits()
+
+    def _leave_unconfirmed(self) -> bool:
+        """파일을 못 읽어 확정도 초기화도 할 수 없을 때: 저장된 아이콘 자리·이름은 확정 전 상태로 남기고 떠난다.
+        원문 칸에 적은 글과 그리던 상자는 버린다 (안내 글에서 알린 뒤 사람이 고른 것)."""
+        self._undo = None
+        return True
 
     def confirmed_elsewhere(self, keys: list[tuple]) -> None:
         """목록 창에서 확정했다: 지금 영역이 들었으면 ‘초기화’할 것이 없다 (확정한 원문을 되돌리지 않게)."""
@@ -1634,9 +1656,10 @@ class CardViewer(CardFillMixin, QDialog):
                 service.restore_icon_edits(self.project_dir, self._undo)
             except Exception as ex:  # noqa: BLE001
                 log.debug("카드 보기: 넘어간 오류", exc_info=True)
+                self._save_failed = _nk(self.key)
                 show_error(self, "초기화하지 못했습니다", ex)
                 return False
-            self._undo = None
+            self._undo = self._save_failed = None
             self._icons_touched.discard(_nk(self.key))
             self._fresh_reread.discard(_nk(self.key))
             self.changed.emit()

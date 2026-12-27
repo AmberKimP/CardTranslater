@@ -210,7 +210,7 @@ def test_match_keeping_with_undetected_color_icons_erases_text_only():
 
 
 def test_match_keeping_fails_when_only_icon_row_was_detected():
-    """공주1 2쪽: 숫자가 든 상자 아이콘 줄만 글자 줄로 잡히고 작은 글 줄은 못 찾음. 아이콘 줄을 글 줄로 맞춰 지우지 않는다."""
+    """일본어 그림 카드 2쪽: 숫자가 든 상자 아이콘 줄만 글자 줄로 잡히고 작은 글 줄은 못 찾음. 아이콘 줄을 글 줄로 맞춰 지우지 않는다."""
     m = np.zeros((80, 300), bool)
     m[30:70, 20:280] = True  # 아이콘 줄 (상자 속 숫자)
     tm = _tm(m)

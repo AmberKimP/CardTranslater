@@ -382,7 +382,7 @@ def _bands_text_first(comps: list[tuple[int, int, int, int, int]],
     tall = [c for c in comps if c[3] > med * 1.6]  # 아이콘 등
     bands = _merge_rows(text)
     # 잡티만 있는 줄: 띠에 든 글자 크기 덩어리가 모두 글자보다 낮고(SPECK_REL_H) 잉크를 다 합쳐도 보통 글자 하나의 절반이
-    # 안 됨 (누런 종이 얼룩·가장자리 조각. SEV_07 1쪽 큰 그림 줄 위아래에 이런 띠가 둘 생겨 원문 줄과 3줄이 달라 짝을 못
+    # 안 됨 (누런 종이 얼룩·가장자리 조각. 영문 카드 1쪽 큰 그림 줄 위아래에 이런 띠가 둘 생겨 원문 줄과 3줄이 달라 짝을 못
     # 지었다). 글자 높이의 가는 글자 하나(‘1’·‘l’)만 있는 줄은 잉크가 적어도 남긴다
     if text:
         amed = sorted(c[4] for c in text)[len(text) // 2]
@@ -392,7 +392,7 @@ def _bands_text_first(comps: list[tuple[int, int, int, int, int]],
             return any(c[3] >= SPECK_REL_H * med for c in cs) or sum(c[4] for c in cs) >= 0.5 * amed
         bands = [b for b in bands if real_line(b)]
     # 아이콘만 있는 줄: 어느 글자 줄에도 가운데가 들지 않는 큰 덩어리. 다만 글 두 줄 옆에 걸친 큰 아이콘(가운데가 두 줄
-    # 사이 틈에 옴)은 아이콘 줄이 아니다: 줄로 더하면 두 글 줄이 한 띠로 붙어 줄 수가 모자란다 (SEV_07 1쪽 모자 쓴 사람)
+    # 사이 틈에 옴)은 아이콘 줄이 아니다: 줄로 더하면 두 글 줄이 한 띠로 붙어 줄 수가 모자란다 (영문 카드 1쪽 모자 쓴 사람)
     lone = [c for c in tall if not any(b0 <= c[1] + c[3] / 2 <= b1 for b0, b1 in bands)
             and not _beside_text_lines(c, bands, text)]
     for b0, b1 in _merge_rows(lone):
@@ -432,7 +432,7 @@ def _line_units(line: str) -> float:
 
 def text_height(comps) -> float:
     """영역의 글자 높이: 잉크 덩어리(넓이 30 이상) 높이의 90번째 백분위. 중간값은 한자·한글의 획 조각에 끌려 실제 글자보다
-    훨씬 작다 (이세길 9쪽: 중간값 17px, 글자 약 50px) — 글 줄 아이콘 높이 규칙(INLINE_ICON_MAX)이 멀쩡한 아이콘을 버렸다."""
+    훨씬 작다 (일본어 카드 9쪽: 중간값 17px, 글자 약 50px) — 글 줄 아이콘 높이 규칙(INLINE_ICON_MAX)이 멀쩡한 아이콘을 버렸다."""
     hs = sorted(c[3] for c in ([c for c in comps if c[4] >= 30] or comps))
     if not hs:
         return 0.0
@@ -497,7 +497,7 @@ def line_pairing(lines: list[str], bands, comps, must_keep: int | None = None,
             if cost < best_cost:
                 best, best_cost = dict(zip(keep, range(nb))), cost
     # 양쪽에 남는 줄이 함께 있을 수도 있다: 원문에는 그림에서 글 줄로 잡히지 않는 이름표 줄(常時効果·プレイ時効果: 색 띠 위
-    # 흰 글자)이, 그림에는 원문에 없는 아이콘 줄(읽기가 빠뜨린 아래 포션)이 있다 (이세길 5쪽). 아이콘 없는 원문 줄과
+    # 흰 글자)이, 그림에는 원문에 없는 아이콘 줄(읽기가 빠뜨린 아래 포션)이 있다 (일본어 카드 5쪽). 아이콘 없는 원문 줄과
     # 이미지 줄을 함께 빼 보고, 하나 더 뺄 때마다 조금씩 비용을 더해 적게 빼는 짝을 먼저 고른다
     droppable = [j for j in range(nl) if not n_tok[j] and j != must_keep]
     # 줄 폭 비율만으로는 글 줄 띠를 빼고 아이콘 줄에 글 줄을 짝지어도 맞아 보인다: 글자 높이로 막는다
@@ -539,7 +539,7 @@ def _units(ch: str) -> float:
 
 def merge_icon_lines(text: str) -> str:
     """아이콘만 있는 줄이 둘 이상 잇달아 있으면 한 줄로 합친다 (토큰 순서는 그대로라 몇째 아이콘인지는 바뀌지 않는다).
-    읽기 모델이 한 줄에 나란히 있는 아이콘을 줄마다 하나씩 적기도 한다 (이세길 1쪽 아래 아이콘 넷):
+    읽기 모델이 한 줄에 나란히 있는 아이콘을 줄마다 하나씩 적기도 한다 (일본어 카드 1쪽 아래 아이콘 넷):
     그러면 원문 줄 수가 그림 줄 수와 달라 아이콘을 하나도 찾지 못했다."""
     out: list[str] = []
     prev_icon = False
@@ -671,9 +671,9 @@ def _locate_once(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int
         comps = [(x, y, w, h, a) for x, y, w, h, a in all_comps if y0 - band_h * 0.2 <= y + h / 2 <= y1 + band_h * 0.2]
         comps = [c for c in comps if not _cells._light_drawing(img, lum, ink, c)] or comps
         # 글 두 줄 이상 옆에 걸친 큰 아이콘은 그 맨 윗줄의 칸으로만 센다 (가운데가 줄 사이라 어느 줄에도 들지 않거나 아랫줄
-        # 칸으로 잘못 세어진다: SEV_07 1쪽 ‘[[?]] The Heroes…’의 모자 쓴 사람)
+        # 칸으로 잘못 세어진다: 영문 카드 1쪽 ‘[[?]] The Heroes…’의 모자 쓴 사람)
         # 아이콘만 있는 원문 줄에는 주지 않는다: 그 줄이 글 줄 띠에 짝지어지면 옆 아이콘을 그 줄의 아이콘으로 잡아 두 글 줄을
-        # ‘아이콘 줄’로 만들고, 지우기가 그 두 줄을 남겼다 (SEV_07 1쪽 사람이 고친 원문, 지우기 비율 0.19 → 0.14)
+        # ‘아이콘 줄’로 만들고, 지우기가 그 두 줄을 남겼다 (영문 카드 1쪽 사람이 고친 원문, 지우기 비율 0.19 → 0.14)
         side = _side_icons(all_comps, bands)
         wordy = any(_cells._WORDY_CH.match(t) for t in _cells._line_cells(lines[line_no]))
         mine = [c for c, home in side if home == band_i] if wordy else []
@@ -683,7 +683,7 @@ def _locate_once(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int
         seq = _cells._line_cells(lines[line_no])  # 원문 줄을 글자·아이콘 칸으로 (공백 제외)
         if not wordy and text_h:
             # 글자 없는 아이콘 줄이 글자로 가득한 띠에 짝지어짐: 그림에 그 아이콘 줄이 없다 (원문이 틀렸거나 그림 줄이 영역
-            # 밖). 그 띠의 글자를 아이콘으로 잡으면 지우기가 그 글 줄을 아이콘 줄로 보고 남긴다 (SEV_07 1쪽)
+            # 밖). 그 띠의 글자를 아이콘으로 잡으면 지우기가 그 글 줄을 아이콘 줄로 보고 남긴다 (영문 카드 1쪽)
             # 글자 크기 덩어리 폭의 합으로 잰다 (낮은 해상도에서는 낱말이 한 덩어리라 개수로는 적게 나온다)
             w_gl = sum(c[2] for c in comps if c[4] >= 30 and 0.6 * text_h <= c[3] <= 1.4 * text_h)
             if w_gl >= max(ICON_ROW_MAX_EMS, 2.5 * len(seq)) * text_h:
@@ -722,7 +722,7 @@ def _locate_once(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int
             box = cells[tok_pos]
         elif (by_word := _cells._word_icon_cell(cells, lines[line_no], len(TOKEN_RE.findall(before)), em_line)) is not None:
             # 띄어 쓰는 글에서 아이콘이 따로 떨어진 낱말: 낱말 틈으로 묶은 그 낱말 자리 (영어 글자는 붙어서 칸 수가 잘 안 맞고,
-            # 아이콘이 글자보다 크지 않아 ‘크고 가까운 칸’이 옆 낱말을 골랐다: SEV_07 1쪽 ‘Trust ▸ Identify’의 ▸ 대신 ‘Id’)
+            # 아이콘이 글자보다 크지 않아 ‘크고 가까운 칸’이 옆 낱말을 골랐다: 영문 카드 1쪽 ‘Trust ▸ Identify’의 ▸ 대신 ‘Id’)
             box = by_word
         elif _cells._ordinal_icon_cell(cells, seq, tok_pos, band_h, em) is not None:
             # 칸 수는 달라도 아이콘 크기 칸의 수가 원문 아이콘 수와 같으면 순서대로 (같은 칸을 두 번 고르지 않는다)
@@ -775,7 +775,7 @@ def _locate_once(img: np.ndarray, text: str, index: int) -> tuple[tuple[int, int
             # 한 상자로 감싸거나(5쪽 톱니+동전), 글 줄 아이콘을 아래 큰 아이콘 줄(포션)에 짝지은 경우: 다음 방법으로 다시 찾는다
             return None, "글 줄의 아이콘인데 글자 높이의 2배보다 큼 (다른 줄까지 잡힘)"
         # 줄 띠가 아래·위 그림·줄과 붙어 커지면(em이 큼) 위 검사가 빠진다: 상자 안에 다른 글 줄의 글자가 들어 있으면
-        # 위아래 줄의 아이콘·글자까지 한 상자로 잡은 것이다 (공주와기사 3쪽 1줄 문양 셋 상자가 2줄 ‘マーカーを’까지,
+        # 위아래 줄의 아이콘·글자까지 한 상자로 잡은 것이다 (일본어 그림 카드 3쪽 1줄 문양 셋 상자가 2줄 ‘マーカーを’까지,
         # 5쪽 1줄 백합 문장 상자가 2줄 ‘加える’까지 감쌈)
         if text_line:
             out_x = [c for c in comps if not (bx0 <= c[0] + c[2] / 2 <= bx1) and em_line * 0.5 <= c[3] <= em_line * 1.3]
@@ -885,7 +885,7 @@ def _band_share(band, bands, n_lines: int, line_no: int, H: int):
 def estimate(img: np.ndarray, text: str, index: int) -> tuple[int, int, int, int] | None:
     """locate가 못 찾은 아이콘의 대략적인 자리 (사람이 직접 잡을 때 길잡이). 줄 띠와 줄 안 글자 비율로 짐작한다.
     원문 줄 수가 그림 줄 수와 다르고 아이콘만 있는 줄을 합치면 맞으면 합친 원문으로 짐작한다 (줄마다 하나씩 적힌
-    아래 아이콘 줄의 [[?]] 예상 자리가 위 글 줄에 놓여, 사람이 다른 [[?]]에 상자를 저장했다: 이세길 1쪽)."""
+    아래 아이콘 줄의 [[?]] 예상 자리가 위 글 줄에 놓여, 사람이 다른 [[?]]에 상자를 저장했다: 일본어 카드 1쪽)."""
     text = _merged_if_mismatch(img, text) or text
     try:
         lines = [ln for ln in text.split("\n") if ln.strip()]
@@ -1066,7 +1066,7 @@ def number_in_box(img: np.ndarray, box: tuple[int, int, int, int], side: str, n_
     m = max(4, h // 2)  # 상자 둘레만 본다 (영역 전체 밝기로 보면 어두운 띠가 반을 넘는 카드에서 거꾸로 뒤집었다)
     near = img[max(0, by0 - m):by1 + m, max(0, bx0 - m):bx1 + m]
     if near.size and float(np.median(near if near.ndim == 2 else near.mean(axis=2))) < DARK_CARD_MEDIAN:
-        # 어두운 바탕에 밝은 글자인 카드: 잉크(종이보다 어두운 곳)가 바탕 전체가 되어 숫자를 못 찾았다 (T2 1쪽 ‘1[[card_1]]’).
+        # 어두운 바탕에 밝은 글자인 카드: 잉크(종이보다 어두운 곳)가 바탕 전체가 되어 숫자를 못 찾았다 (그림 카드 1쪽 ‘1[[card_1]]’).
         # 밝기를 뒤집어 보통 카드처럼 본다
         img = 255 - img
     ink = _ink(img, h).astype(np.uint8)
@@ -2026,7 +2026,7 @@ def _drop_shared_named(cell: list[Occurrence]) -> None:
     """한 칸에서 이름이 있는 아이콘([[이름]])의 자리가 다른 토큰의 자리와 같으면(거의 겹치면) 둘 다 ‘위치 못 찾음’으로.
     인쇄된 아이콘은 서로 다른 자리에 있으므로 같은 상자는 적어도 하나가 잘못 찾은 것이다 ([[?]]끼리는 scan이
     shared_boxes·세트로 이미 가린다). 이런 상자는 위아래 줄의 아이콘 둘을 한 상자로 감싼 경우가 많다
-    (공주와기사 6쪽: 1줄 사교 아이콘과 2줄 도시 아이콘이 crown_4·city 두 토큰에 같은 상자로 잡힘)."""
+    (일본어 그림 카드 6쪽: 1줄 사교 아이콘과 2줄 도시 아이콘이 crown_4·city 두 토큰에 같은 상자로 잡힘)."""
     boxed = [o for o in cell if o.box and not o.set_of]
     bad: set[str] = set()
     for i, a in enumerate(boxed):

@@ -525,7 +525,7 @@ def test_card_boxes_dialog_delete_inherited_sticks_and_click_keeps_inheriting(tm
 
 def test_noise_line_in_bottom_margin_is_not_card_area(tmp_path):
     """카드가 틈 없이 붙은 3×3 + 아래 빈 여백에 스캔 잡음(가는 세로줄·점): 여백까지 카드로 보고 줄이 밀리면 안 된다
-    (공주와 기사 시트: 둘째·셋째 줄 카드가 아래로 밀려 잘림)."""
+    (일본어 그림 카드 시트: 둘째·셋째 줄 카드가 아래로 밀려 잘림)."""
     cw, ch, top, left = 300, 420, 0, 90
     W, H = left + 3 * cw, top + 3 * ch + 230
     im = Image.new("RGB", (W, H), (255, 255, 255))
@@ -803,7 +803,7 @@ def test_cut_sheet_keeps_clean_gutter_sheets_as_is(tmp_path):
 
 
 def _butted_sheet_with_panels(card=(375, 521)):
-    """틈 없이 붙은 3×3 (공주와 기사 시트 같은): 카드 끝 선(그림자·밝은 단면)이 없고, 카드 안쪽 6% 자리에
+    """틈 없이 붙은 3×3 (일본어 그림 카드 시트 같은): 카드 끝 선(그림자·밝은 단면)이 없고, 카드 안쪽 6% 자리에
     긴 글상자 테두리(흰 바탕 + 어두운 선)가 있다. 반환: (그림, 참 상자).
     _fit_equal_size만 보는 그림이다 (cut_sheet에 넣으면 단색 바탕을 틈으로 보아 다른 길로 간다)."""
     cw, ch = card
@@ -831,7 +831,7 @@ def _butted_sheet_with_panels(card=(375, 521)):
 
 def test_fit_equal_size_touching_cards_keep_junction_cuts():
     """틈 없이 붙은 배열은 만나는 점으로 자른 경계가 맞다: 같은 크기 맞추기가 카드 안 글상자 테두리를 끝 선으로 잡아
-    경계를 옮기거나(공주와 기사 시트: 20~60px) 카드를 반복 간격보다 크게 만들면(옆 카드와 겹침) 안 된다."""
+    경계를 옮기거나(일본어 그림 카드 시트: 20~60px) 카드를 반복 간격보다 크게 만들면(옆 카드와 겹침) 안 된다."""
     img, truth = _butted_sheet_with_panels()
     # 만나는 점으로 자른 처음 경계: 거의 맞고 크기만 조금 들쭉날쭉 (틈을 못 찾음)
     first = [(x0 + (3 if i % 2 else 0), y0 + (2 if i % 3 == 1 else 0), x1 - (5 if i % 4 == 0 else 0), y1)
@@ -859,7 +859,7 @@ def test_cut_sheet_touching_marks_equal_size_as_touching(monkeypatch):
 
 
 def test_cut_sheet_cards_touching_edges_with_margin_on_one_side(tmp_path):
-    """카드가 위·왼쪽·아래 끝에 닿고 오른쪽에만 흰 여백 (치언 시트): 여백은 카드로 자르지 않는다.
+    """카드가 위·왼쪽·아래 끝에 닿고 오른쪽에만 흰 여백 (스캔 시트): 여백은 카드로 자르지 않는다.
     (네 변 중앙값을 바탕으로 보면 카드도 종이도 아닌 색이 되어 그림 전체를 4열로 나눴다)"""
     cols, rows, cw, ch, margin = 4, 4, 380, 590, 270
     rng = np.random.default_rng(0)
@@ -881,7 +881,7 @@ def test_cut_sheet_cards_touching_edges_with_margin_on_one_side(tmp_path):
 
 def test_cut_sheet_touching_rounded_cards_uneven_rows_cut_at_stars(tmp_path):
     """붙어 놓인 둥근 귀 카드 사이 별(바탕)을 모두 찾으면 그 점으로 자른다: 스캔이 늘어나 줄마다 카드 높이가
-    다른 시트(치언)도 위아래가 맞는다 (같은 크기로 맞추면 아래 줄이 작게 잘렸다)."""
+    다른 시트(스캔 시트)도 위아래가 맞는다 (같은 크기로 맞추면 아래 줄이 작게 잘렸다)."""
     cols, cw, margin = 4, 380, 270
     heights = [570, 592, 611, 627]
     rng = np.random.default_rng(1)

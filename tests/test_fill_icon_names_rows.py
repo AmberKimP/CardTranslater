@@ -1,4 +1,4 @@
-"""fill_icon_names: 아이콘 수가 같아도 줄 나눔이 다르면 순서대로 짝짓지 않는다 (SEV_07 1쪽 본문)."""
+"""fill_icon_names: 아이콘 수가 같아도 줄 나눔이 다르면 순서대로 짝짓지 않는다 (영문 카드 1쪽 본문)."""
 
 from app.qt.step_common import fill_icon_names
 
