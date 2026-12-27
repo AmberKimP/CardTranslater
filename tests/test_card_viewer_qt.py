@@ -1549,3 +1549,41 @@ def test_picture_shrinking_inside_same_window_is_logged(qapp, monkeypatch):
     QTest.qWait(20)
     assert len(got) == 1
     win.close()
+
+
+# ---------------------------------------------------------------- 상자를 저장할 때 나머지 아이콘은 한 번만 묻는다
+def _store(qapp, tmp_path, monkeypatch, source, answer):
+    """그림 하나를 여러 [[?]]로 읽은 칸에서 첫 아이콘의 자리를 저장한다. (info, 물은 창 제목들, 남은 아이콘 상태들)."""
+    from app import icons
+    from app.qt import card_viewer
+    from app.qt.card_viewer import CardViewer
+    from tests.test_icon_place_qt import BODY, PICTURE_BOX, _rows_cell
+
+    info, fd, ids = _rows_cell(tmp_path, monkeypatch, source + BODY)
+    files = [{"dir": fd, "key": "카드/cards"}]
+    v = CardViewer(info.dir, lambda: service.source_check_rows(info.dir, files), (str(fd), 1))
+    asked = []
+    monkeypatch.setattr(card_viewer, "ask_choice", lambda _p, title, text, *a, **k: asked.append((title, text)) or answer)
+    monkeypatch.setattr(v, "_box_owner", lambda *_a: None)
+    monkeypatch.setattr(v.cmd, "box_problem", lambda *_a: "")
+    e = next(x for x in v._entries if x["occ"] == ids[0])
+    assert v._store_box(PICTURE_BOX, e) is not None
+    res = icons.load_scan(info.game_dir / "work" / "icons")
+    left = [o.index for o in res.occurrences if not res.groups[o.group].get("absorbed")]
+    v.close()
+    return asked, sorted(left)
+
+
+def test_rest_of_the_icons_in_the_box_are_merged_with_one_question(qapp, tmp_path, monkeypatch):
+    asked, left = _store(qapp, tmp_path, monkeypatch, "[[?]] [[?]]\n[[?]] ➤ [[?]]", 0)
+    assert len(asked) == 1 and "나머지 아이콘 3개" in asked[0][1] and left == [0]
+
+
+def test_rest_of_the_icons_stay_when_answered_no(qapp, tmp_path, monkeypatch):
+    asked, left = _store(qapp, tmp_path, monkeypatch, "[[?]] [[?]]\n[[?]] ➤ [[?]]", 1)
+    assert len(asked) == 1 and left == [0, 1, 2, 3]
+
+
+def test_box_around_the_only_icon_asks_nothing(qapp, tmp_path, monkeypatch):
+    asked, left = _store(qapp, tmp_path, monkeypatch, "[[?]]", 0)
+    assert asked == [] and left == [0]

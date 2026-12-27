@@ -215,3 +215,105 @@ def test_set_candidate_ignores_slight_touch(tmp_path):
     w = x1 - x0
     r = service.set_icon_box(info.dir, host, [x0, y0, x1 + max(1, int(w * 0.1)), y1])
     assert extra not in r["run_unfound"]
+
+
+# ---------------------------------------------------------------- 상자 안에 든 나머지 아이콘 (다른 줄·떨어진 것까지)
+def _rows_cell(tmp_path, monkeypatch, source, own=None, img=None):
+    """그림 하나를 여러 줄로 읽은 칸. 첫 아이콘의 자리만 잡을 참이고, own: {순번: 찾은 자리}."""
+    from tests.test_icon_art_lines import _picture
+
+    info, fd = _project(tmp_path, "rest", pages=1)
+    p = fd / "extract" / "pages" / "page-001.json"
+    d = json.loads(p.read_text(encoding="utf-8"))
+    d["regions"]["본문"]["source"] = source
+    p.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    service.find_icons(info.dir, suggest=False)
+    work = info.game_dir / "work" / "icons"
+    res = icons.load_scan(work)
+    ids = {}
+    for o in res.occurrences:
+        ids[o.index] = o.id
+        o.box, o.png, o.manual, o.set_of = list((own or {}).get(o.index, ())), "", False, ""
+        res.groups[o.group] = {"rep": "", "count": 1}
+    icons.save_scan(work, res)
+    pic = _picture() if img is None else img
+    monkeypatch.setattr(icons, "source_region", lambda *_a, **_k: (pic, icons_png(pic)))
+    return info, fd, ids
+
+
+def icons_png(img) -> bytes:
+    import cv2
+
+    return cv2.imencode(".png", img)[1].tobytes()
+
+
+BODY = "\n" + "\n".join(["あ" * 15, "あ" * 10, "あ" * 8])
+PICTURE_BOX = [115, 175, 475, 365]
+
+
+def _asked(r):
+    return r["run_unfound"] + r["box_rest"]
+
+
+def test_box_over_two_rows_finds_the_rest_of_the_icons(tmp_path, monkeypatch):
+    info, _fd, ids = _rows_cell(tmp_path, monkeypatch, "[[?]] ➤ [[?]]\n[[?]] [[?]]" + BODY)
+    r = service.set_icon_box(info.dir, ids[0], PICTURE_BOX)
+    assert _asked(r) == [ids[1], ids[2], ids[3]] and r["run_vertical"]
+    assert not any(g["not_icon"] for g in service.icon_review(info.dir)["groups"])  # 묻기 전에는 합치지 않는다
+
+
+def test_located_icon_counts_only_when_the_box_covers_it(tmp_path, monkeypatch):
+    info, _fd, ids = _rows_cell(tmp_path, monkeypatch, "[[?]]\n[[?]] + [[?]]" + BODY,
+                                own={1: (150, 280, 250, 350), 2: (300, 400, 380, 480)})
+    r = service.set_icon_box(info.dir, ids[0], PICTURE_BOX)
+    assert _asked(r) == [ids[1]]
+
+
+def test_box_over_one_row_does_not_offer_the_other_row(tmp_path, monkeypatch):
+    """아랫줄 아이콘이 상자 밖에 인쇄되어 있으면 그 줄은 나머지 아이콘이 아니다."""
+    from tests.test_icon_art_lines import _picture
+
+    img = _picture()
+    img[420:500, 200:400] = 0
+    info, _fd, ids = _rows_cell(tmp_path, monkeypatch, "[[?]]\n[[?]]" + BODY, img=img)
+    r = service.set_icon_box(info.dir, ids[0], PICTURE_BOX)
+    assert _asked(r) == [] and not r["run_vertical"]
+
+
+def test_icon_in_a_text_line_is_not_offered(tmp_path, monkeypatch):
+    info, _fd, ids = _rows_cell(tmp_path, monkeypatch, "[[?]]\n" + "あ" * 15 + "[[?]]\n[[?]]\n" + "あ" * 10 + "\n" + "あ" * 8)
+    assert _asked(service.set_icon_box(info.dir, ids[0], PICTURE_BOX)) == []
+
+
+@pytest.mark.parametrize("look", ["white icon on a dark card", "tall icon"])
+def test_separate_icon_in_the_same_row_is_not_offered(tmp_path, monkeypatch, look):
+    from tests.test_icon_art_lines import _picture
+
+    img, box = _picture(), [60, 220, 160, 300]
+    img[180:360] = 255
+    img[225:295, 65:155] = 60
+    if look == "tall icon":
+        img[150:400, 400:480] = 60
+    else:
+        img[225:295, 400:470] = 60
+        img = 255 - img
+    info, _fd, ids = _rows_cell(tmp_path, monkeypatch, "[[?]] + [[?]]" + BODY, img=img)
+    assert _asked(service.set_icon_box(info.dir, ids[0], box)) == []
+
+
+def test_text_rows_are_measured_once_per_picture(monkeypatch):
+    from app import icons_place
+    from tests.test_icon_art_lines import _picture
+
+    calls = []
+    monkeypatch.setattr("app.erase_text.text_mask", lambda *_a: calls.append(1))
+    monkeypatch.setattr("app.erase_text.text_layout", lambda *_a: {"lines": [], "small": []})
+    monkeypatch.setattr(icons_place, "_ROWS_CACHE", icons_place.OrderedDict())
+    img = _picture()
+    for lines in (["あ" * 3, "あ" * 4], ["あ" * 5, "あ" * 6]):
+        icons_place.sure_text_rows(img, lines)
+    assert len(calls) == 1
+    changed = img.copy()
+    changed[0, 0] = 0
+    icons_place.sure_text_rows(changed, ["あ" * 3, "あ" * 4])
+    assert len(calls) == 2

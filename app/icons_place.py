@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -1078,18 +1081,41 @@ def add_icon_in_region(info, work: Path, file_dir: Path, page: int, region: str,
     return _add_icon_at(info, work, res, a, box)
 
 
+_ROWS_CACHE: OrderedDict = OrderedDict()  # (그림 내용 해시, 모양) -> 글 줄 배치. 원문과는 상관없다
+_ROWS_CACHE_MAX = 8
+_ROWS_LOCK = threading.Lock()
+
+
+def _found_rows(img) -> tuple[list[dict], list[dict]]:
+    """그림에서 찾은 글 줄 (줄들, 얇아서 따로 준 줄들). 한 장에 1초쯤 걸리는데 상자를 저장하고 다시 읽을 때마다 되풀이했다:
+    그림 내용이 같으면 전에 찾은 것을 준다. 줄은 읽기만 한다."""
+    from app.erase_text import text_layout, text_mask
+
+    a = np.ascontiguousarray(img)
+    key = (hashlib.blake2b(a.data, digest_size=16).digest(), a.shape, a.dtype.str)
+    with _ROWS_LOCK:
+        if key in _ROWS_CACHE:
+            _ROWS_CACHE.move_to_end(key)
+            return _ROWS_CACHE[key]
+    H, W = img.shape[:2]
+    lay = text_layout(img, text_mask(img, (0, 0, W, H)), (0, 0, W, H))
+    got = (lay.get("lines") or [], lay.get("small") or [])
+    with _ROWS_LOCK:
+        _ROWS_CACHE[key] = got
+        while len(_ROWS_CACHE) > _ROWS_CACHE_MAX:
+            _ROWS_CACHE.popitem(last=False)
+    return got
+
+
 def sure_text_rows(img, lines: list[str]) -> dict[int, list]:
     """지우기와 같은 방법으로 찾은 글 줄 {원문 줄 순번: [x0, y0, x1, y1]}. 폭이 글자 수 × 글자 크기와 확실히 맞을 때만, 아니면 {}
     (문양·테두리가 글 줄과 붙는 큰 영역은 _bands_text_first로 줄을 찾지 못한다). 아이콘이 든 줄·숫자만 있는 줄은 넣지 않는다."""
-    from app.erase_text import _CJK, _clear_lines, is_icon_line, text_layout, text_mask
+    from app.erase_text import _CJK, _clear_lines, is_icon_line
 
     plain = [i for i, t in enumerate(lines) if not is_icon_line(t) and not _ic.TOKEN_RE.search(t)]
     if len(plain) < 2:
         return {}
-    H, W = img.shape[:2]
-    tm = text_mask(img, (0, 0, W, H))
-    lay, body = text_layout(img, tm, (0, 0, W, H)), [lines[i] for i in plain]
-    found, small = lay.get("lines") or [], lay.get("small") or []
+    (found, small), body = _found_rows(img), [lines[i] for i in plain]
     kept = _clear_lines(found, body)
     if kept is None and small:  # 큰 그림에 견줘 얇아서 따로 준 줄(괄호 각주)까지 있어야 맞는 칸
         # 얇은 줄에는 카드 번호도 있다: 짧은 영문 줄(‘FREE’)은 그것과 맞을 수 있어 넣지 않는다 (match_source_lines와 같다)

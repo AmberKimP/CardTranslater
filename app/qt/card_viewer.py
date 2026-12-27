@@ -1084,21 +1084,32 @@ class CardViewer(CardFillMixin, QDialog):
             show_error(self, "자리를 저장하지 못했습니다", ex)
             return None
         self._cur_occ = e["occ"]
-        if r.get("run_unfound"):  # 바로 옆에 붙은 [[?]]를 못 찾았음: 이 상자가 그것까지 감쌌을 수 있다
-            n = len(r["run_unfound"])
-            c = ask_choice(self, "붙어 있는 아이콘",
-                           f"이 자리 바로 옆에 아이콘([[?]]) {n}개가 붙어 있습니다.\n방금 잡은 상자가 아이콘 {n + 1}개를 한 세트로 감싸고 있나요?",
-                           [(f"아이콘 {n + 1}개를 한 세트로", "accept"), ("따로 있는 아이콘임", "reject")],
+        # 바로 옆에 붙은 [[?]]를 못 찾았거나(run_unfound) 상자 안에 다른 [[?]]가 더 있다(box_rest): 한 번만 묻고 한꺼번에 합친다
+        run, rest = list(r.get("run_unfound") or []), list(r.get("box_rest") or [])
+        merged: list[str] = []
+        if run or rest:
+            n = len(run) + len(rest)
+            if rest:
+                title, text = "나머지 아이콘", (f"방금 잡은 상자 안에 원문의 다른 아이콘([[?]])이 더 있습니다.\n"
+                                          f"나머지 아이콘 {n}개도 이 그림에 포함할까요?")
+                yes = f"{n}개도 포함"
+            else:
+                title, text = "붙어 있는 아이콘", (f"이 자리 바로 옆에 아이콘([[?]]) {n}개가 붙어 있습니다.\n"
+                                            f"방금 잡은 상자가 아이콘 {n + 1}개를 한 세트로 감싸고 있나요?")
+                yes = f"아이콘 {n + 1}개를 한 세트로"
+            c = ask_choice(self, title, text, [(yes, "accept"), ("따로 있는 아이콘임", "reject")],
                            default=1 if r.get("run_vertical") else 0)
             if c == 0:
                 try:
-                    self.cmd.absorb(e["occ"], r["run_unfound"])
+                    self.cmd.absorb(e["occ"], run + rest)
+                    merged = run + rest
                 except Exception as ex:  # noqa: BLE001
                     log.debug("카드 보기: 넘어간 오류", exc_info=True)
                     show_error(self, "아이콘을 합치지 못했습니다", ex)
         extra = []
-        if r.get("order_conflict"):
-            swapped = self._ask_swap(e, r["order_conflict"][0])
+        conflict = [x for x in r.get("order_conflict") or [] if x not in merged]  # 방금 합친 자리와는 순서를 따지지 않는다
+        if conflict:
+            swapped = self._ask_swap(e, conflict[0])
             if swapped:
                 extra.append(swapped)
         if r.get("boxed_number"):

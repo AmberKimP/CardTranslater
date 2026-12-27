@@ -241,6 +241,83 @@ def test_text_inside_one_box_over_the_whole_row_is_not_read(tmp_path, monkeypatc
     assert ci._boxed_icon_lines(fd, 1, reg) is None
 
 
+def _two_rows(tmp_path, monkeypatch, source, *, dropped, box=(115, 175, 475, 365), host=0, img=None):
+    """상자 하나로 그림을 감싸고 나머지 아이콘은 지우거나(“not_icon”) 합친(“absorbed”) 칸. dropped: {자리 순번: (상태, 상자)}."""
+    info, fd = _project(tmp_path, "rows", pages=1)
+    f = fd / "extract" / "pages" / "page-001.json"
+    rec = json.loads(f.read_text(encoding="utf-8"))
+    rec["regions"]["본문"]["source"] = source
+    f.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+    service.find_icons(info.dir, suggest=False)
+    work = info.game_dir / "work" / "icons"
+    res = icons.load_scan(work)
+    occ = {o.index: o for o in res.occurrences}
+    occ[host].manual, occ[host].box = True, list(box)
+    for k, (state, own) in dropped.items():
+        occ[k].box, occ[k].manual = list(own), False
+        res.groups[occ[k].group].update(not_icon=True, **({"absorbed": occ[host].id} if state == "absorbed" else {}))
+    icons.save_scan(work, res)
+    img = _picture() if img is None else img
+    monkeypatch.setattr(icons, "source_region", lambda *_a, **_k: (img, None))
+    return fd, f
+
+
+@pytest.mark.parametrize("state, own", [("not_icon", ()), ("absorbed", ()), ("not_icon", (300, 280, 440, 350))])
+@pytest.mark.parametrize("line", ["[[?]]", "1 [[?]] ➤ [[?]]"])
+def test_one_box_over_two_icon_rows_is_used_as_the_source(tmp_path, monkeypatch, line, state, own):
+    """그림 하나를 두 줄로 읽은 칸: 상자 하나로 감싸고 둘째 줄 아이콘을 모두 지우면 그 줄을 세지 않아 늘 ‘확인 필요’로 끝났다."""
+    n = line.count("[[?]]")
+    fd, f = _two_rows(tmp_path, monkeypatch, f"[[?]]\n{line}\n" + "\n".join(SRC),
+                      dropped={k + 1: (state, own) for k in range(n)})
+    seen = []
+    _read(monkeypatch, "\n".join(SRC), seen)
+    r = service.reread_region(fd, 1, "본문", double=True, client=object())
+    assert r.settled and len(seen[-1]) == 1  # 같은 상자를 두 번 가리지 않는다
+    want = "\n".join(["[[?]]", " ".join(["[[?]]"] * n)] + SRC)
+    assert json.loads(f.read_text(encoding="utf-8"))["regions"]["본문"]["source"] == want
+
+
+def test_deleted_row_above_the_boxed_row_keeps_its_place(tmp_path, monkeypatch):
+    img = _picture()
+    img[:120] = 255  # 위쪽 문양이 없으면 상자 위에는 아무것도 없다
+    fd, _f = _two_rows(tmp_path, monkeypatch, "[[?]] [[?]]\n[[?]]\n" + "\n".join(SRC), host=2,
+                       dropped={0: ("not_icon", ()), 1: ("not_icon", ())}, img=img)
+    _read(monkeypatch, "\n".join(SRC), [])
+    r = service.reread_region(fd, 1, "본문", double=True, client=object())
+    assert r.settled and r.source == "\n".join(["[[?]] [[?]]", "[[?]]"] + SRC)
+
+
+@pytest.mark.parametrize("why", ["own box outside", "print below the box", "print above the box", "beside"])
+def test_deleted_row_not_surely_inside_the_box_is_left_for_a_person(tmp_path, monkeypatch, why):
+    img, own, source, host = _picture(), (), "[[?]]\n[[?]]\n" + "\n".join(SRC), 0
+    if why == "own box outside":
+        own = (200, 400, 300, 480)
+    elif why == "print below the box":
+        img[420:500, 250:330] = 0
+    elif why == "print above the box":
+        host = 1  # 위쪽 문양이 상자 밖에 있다
+    else:
+        img[250:290, 530:560] = 0
+    fd, f = _two_rows(tmp_path, monkeypatch, source, dropped={1 - host: ("not_icon", own)}, img=img, host=host)
+    _read(monkeypatch, "\n".join(SRC), [])
+    r = service.reread_region(fd, 1, "본문", double=True, client=object())
+    cell = json.loads(f.read_text(encoding="utf-8"))["regions"]["본문"]
+    assert not r.settled and cell["uncertain"] and cell["source"] == source
+
+
+@pytest.mark.parametrize("state, own", [("absorbed", ()), ("not_icon", (300, 280, 440, 350))])
+@pytest.mark.parametrize("read", ["", "3\n"])
+def test_digit_printed_outside_the_box_is_not_lost(tmp_path, monkeypatch, state, own, read):
+    """둘째 줄이 상자 안이라고 알아도 그 줄의 ‘3’이 상자 밖이면 세지 않는다: 3이 사라지거나 아이콘 위로 옮겨졌다."""
+    img = _picture()
+    img[290:340, 60:90] = 0
+    fd, f = _two_rows(tmp_path, monkeypatch, "[[?]]\n3 [[?]]\n" + "\n".join(SRC), dropped={1: (state, own)}, img=img)
+    _read(monkeypatch, read + "\n".join(SRC), [])
+    r = service.reread_region(fd, 1, "본문", double=True, client=object())
+    cell = json.loads(f.read_text(encoding="utf-8"))["regions"]["본문"]
+    assert not r.settled and "3 [[?]]" in cell["source"]
+
+
 def test_masked_words_do_not_move_the_icon_line():
     """상자 속 ‘FREE FREE’는 읽은 글에 없다: 원문의 글 줄 수로 세면 아이콘 줄이 한 줄 아래로 가 이름이 서로 바뀌었다."""
     from app.service._cells_icons import _BoxedIcons, _put_boxed_icons

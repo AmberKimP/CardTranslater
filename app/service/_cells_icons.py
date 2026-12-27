@@ -497,9 +497,158 @@ def _alone_in_row(img, boxes: list[tuple]) -> bool:
                    and not any(b[0] <= cx + cw / 2 <= b[2] for b in boxes) for cx, cy, cw, ch, a in comps)
 
 
+PRINT_DIFF = 40  # 바탕색과 이만큼 다르면 인쇄 (종이 얼룩은 20 안, icons_place._box_reach와 같은 기준)
+
+
+def _nothing_between(img, boxes: list[tuple], y0: float, y1: float, beside: bool = False) -> bool:
+    """높이 y0~y1에 상자들 밖의 인쇄가 없는가. 어두운 카드의 밝은 인쇄도 본다. 영역을 가로지르는 테두리·영역 끝의 실낱과,
+    바탕과 색이 거의 같은 종이 얼룩은 보지 않는다 (글 줄 가장자리의 얼룩은 글자 크기만큼 크게도 잡힌다).
+    beside: 상자 옆을 본다 — 그 높이에 조금이라도 걸친 키 큰 것까지 (아니면 절반 넘게 들어온 것만: 아래 글 줄은 빼고)."""
+    import numpy as np
+
+    from app import icons
+
+    y0, y1 = int(max(0, y0)), int(min(img.shape[0], y1))
+    if y1 - y0 < 1:
+        return True
+    H, W = img.shape[:2]
+    em = min(H, W) / 15
+    band = img[y0:y1].astype(np.int16)
+    out = np.ones(band.shape[:2], bool)  # 바탕색은 상자 밖에서 잰다 (큰 그림이 높이를 거의 다 채운다)
+    for b in boxes:
+        out[max(0, int(b[1]) - y0):max(0, int(b[3]) - y0), max(0, int(b[0])):max(0, int(b[2]))] = False
+    if not out.any():
+        return True
+    paper = np.median(band[out], axis=0)
+    differs = (np.abs(band - paper).max(axis=-1) > PRINT_DIFF) & out
+
+    def printed(cx, cy, cw, ch, a) -> bool:
+        if a < 30 or max(cw, ch) < 0.25 * em or ch >= 0.6 * H or cw >= 0.6 * W:
+            return False
+        if cw <= max(3, 0.06 * em) and (cx <= 1 or cx + cw >= W - 1):
+            return False
+        shared = min(cy + ch, y1) - max(cy, y0)
+        if shared < (0.3 * min(ch, y1 - y0) if beside else 0.5 * ch):
+            return False
+        if any(b[0] <= cx + cw / 2 <= b[2] and (beside or b[1] <= cy + ch / 2 <= b[3]) for b in boxes):
+            return False
+        here = differs[max(0, cy - y0):max(0, cy + ch - y0), cx:cx + cw]
+        return here.size > 0 and float(here.mean()) >= 0.05
+
+    return not any(printed(*(int(v) for v in c)) for pic in (img, 255 - img)
+                   for c in icons._text_components(icons._ink(pic, em))[0])
+
+
+def _row_inside(img, b: tuple) -> bool:
+    """상자와 같은 높이의 인쇄가 모두 상자 안인가."""
+    return _alone_in_row(img, [b]) and _nothing_between(img, [b], b[1], b[3], beside=True)
+
+
+def _dropped_line_box(img, i: int, line: dict, lines: list[dict], text: dict[int, list]) -> tuple | None:
+    """아이콘을 모두 지우거나 합친 줄(원문 i째)이 들어 있는, 사람이 잡은 상자. 분명하지 않으면 None (그 줄은 세지 않는다).
+    그림 하나를 두 줄로 읽은 칸을 상자 하나로 감싸고 나머지를 지우면 둘째 줄에는 상자가 하나도 없다.
+    - 합친 자리: 합친 아이콘의 상자. 따로 찾은 자리: 그 자리를 거의 다 덮은 상자.
+    - 자리를 모르는 것: 글 줄 없이 이어진 아이콘 줄의 상자이고, 상자 옆과 그 글 줄까지 사이에 다른 인쇄가 없을 때만.
+    숫자·기호도 있는 줄(‘3 [[?]]’)은 상자 옆에 인쇄가 없을 때만: 상자 밖의 숫자를 잃거나 다른 줄로 옮긴다.
+    line·lines: {"row": 원문 줄 순번, "boxes": 상자들, "near": 앞의 글 줄 수, "gone": [(합친 상자 | None, 찾은 자리 | None)],
+    "pure": 아이콘만 있는 줄}.
+    text: 확실한 글 줄 {원문 줄 순번: 자리}."""
+    every = [b for ln in lines for b in ln["boxes"]]
+    hosts, unknown = [], False
+    for host, own in line["gone"]:
+        if own:
+            area = max(1.0, (own[2] - own[0]) * (own[3] - own[1]))
+            b = next((b for b in every if max(0, min(b[2], own[2]) - max(b[0], own[0]))
+                      * max(0, min(b[3], own[3]) - max(b[1], own[1])) >= VERTICAL_COVER_MIN * area), None)
+            if b is None:
+                return None
+            hosts.append(b)
+        elif host is not None:
+            if host not in every:
+                return None
+            hosts.append(host)
+        else:
+            unknown = True
+    if not unknown:
+        return hosts[0] if hosts and (line["pure"] or all(_row_inside(img, b) for b in set(hosts))) else None
+    beside = [ln for ln in lines if ln["near"] == line["near"]]  # 글 줄 없이 이어진 아이콘 줄
+    if not beside:
+        return None
+    near = min(beside, key=lambda ln: abs(ln["row"] - i))
+    if len(near["boxes"]) != 1:  # 상자가 여럿이면 어느 상자 안인지 모른다
+        return None
+    b = near["boxes"][0]
+    if near["row"] < i:
+        after = [t for k, t in text.items() if k > i]
+        if not after:
+            return None  # 아래 글 줄의 자리를 모른다
+        y0, y1 = b[3], min(t[1] for t in after)
+    else:
+        before = [t for k, t in text.items() if k < i]
+        if not before and line["near"]:
+            return None
+        y0, y1 = max((t[3] for t in before), default=0.0), b[1]
+    return b if _row_inside(img, b) and _nothing_between(img, every, y0, y1) else None
+
+
+def _rest_in_box(info, res, occ_id: str, box) -> list[tuple[str, bool]]:
+    """방금 잡은 상자 안에 든 같은 칸의 다른 [[?]] [(자리 id, 다른 줄인가)] (원문 차례). 이미 정한 자리는 빼고.
+    찾은 자리는 상자가 거의 다 덮을 때, 자리를 모르는 것은 그 줄이 상자 안이 분명할 때만 (_dropped_line_box와 같은 기준:
+    ‘포함’으로 합친 칸을 다시 읽을 때도 그 기준을 지난다)."""
+    from app import icons, icons_place
+    from app.erase_text import is_icon_line
+    from app.extract import load_extracted
+
+    o = next(x for x in res.occurrences if x.id == occ_id)
+    src = (load_extracted(icons.occ_dir(info, o.file)).get(o.page, {}).get(o.region) or {}).get("source")
+    if not isinstance(src, str):
+        return []
+    slots = icons_place.cell_occurrences(res, o, src)
+    rows = [ln for ln in src.split("\n") if ln.strip()]
+    where, text_before, n_text = {}, [], 0  # 토큰 순번 -> 줄, 줄마다 그 앞의 글 줄 수
+    for i, ln in enumerate(rows):
+        for _t in icons.TOKEN_RE.findall(ln):
+            where[len(where)] = i
+        text_before.append(n_text)
+        n_text += not is_icon_line(icons.FORMAT_TAG_RE.sub("", ln))
+    at = next((where[ti] for ti, x in slots.items() if x.id == o.id and ti in where), None)
+    if at is None:
+        return []
+    box = tuple(float(v) for v in box)
+    img = sure = None
+    inside: dict[int, bool] = {}  # 줄 -> 자리를 모르는 아이콘까지 상자 안인가
+    out = []
+    for ti, x in sorted(slots.items()):
+        gi = res.groups.get(x.group) or {}
+        if x.id == o.id or x.named or x.set_of or ti not in where or gi.get("not_icon") or gi.get("absorbed") \
+                or (gi.get("staged") or {}).get("not_icon"):
+            continue
+        i = where[ti]
+        if len(x.box or []) == 4:
+            b = x.box
+            cover = max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
+            if cover >= VERTICAL_COVER_MIN * max(1.0, (b[2] - b[0]) * (b[3] - b[1])):
+                out.append((x.id, i != at))
+            continue
+        if i not in inside:
+            img = icons_place._occ_picture(info, o)[0] if img is None else img
+            lo, hi = sorted((i, at))
+            if i == at:
+                inside[i] = _row_inside(img, box)
+            elif not is_icon_line(icons.FORMAT_TAG_RE.sub("", rows[i])) or text_before[hi] - text_before[lo + 1]:
+                inside[i] = False  # 글 줄 속이거나, 두 줄 사이에 글 줄이 있다
+            else:
+                sure = icons_place.sure_text_rows(img, rows) if sure is None else sure
+                line = {"row": i, "boxes": [], "near": 0, "gone": [(None, None)], "pure": False}
+                inside[i] = _dropped_line_box(img, i, line, [{"row": at, "boxes": [box], "near": 0}], sure) is not None
+        if inside[i]:
+            out.append((x.id, i != at))
+    return out
+
+
 def _boxed_icon_lines(fd: Path, page: int, reg) -> _BoxedIcons | None:
     """그 칸에서 가리고 읽을 아이콘 줄. 아이콘·숫자·기호만 있는 줄이고 그 줄 아이콘의 자리를 모두 알 때만 (글 줄 속 아이콘을
-    가리면 자리를 잃는다). 글 줄에 걸친 상자, 글 줄이 없는 칸(가리면 빈 그림이 된다)은 가리지 않는다. 없으면 None.
+    가리면 자리를 잃는다). 아이콘을 모두 지우거나 합친 줄은 사람이 잡은 상자 안이 분명할 때만 (_dropped_line_box). 글 줄에 걸친 상자, 글 줄이 없는 칸(가리면 빈 그림이 된다)은 가리지 않는다. 없으면 None.
     자리: 확정한 아이콘은 칸의 icon_boxes, 확정하기 전에 사람이 감싼 것은 찾기 결과(scan.json)."""
     from app import icons, icons_place
     from app.erase_text import is_icon_line
@@ -510,7 +659,7 @@ def _boxed_icon_lines(fd: Path, page: int, reg) -> _BoxedIcons | None:
     if not isinstance(src, str) or not icons.TOKEN_RE.search(src):
         return None
     boxes: dict[int, tuple] = {}
-    dropped: set[int] = set()  # 지우기로 했거나 옆 아이콘에 합친 자리 (확정하기 전이라 원문에는 아직 있다)
+    dropped: dict[int, tuple] = {}  # -> (합친 아이콘의 상자 | None, 찾은 자리 | None). 지우기로 했거나 옆 아이콘에 합친 자리 (확정하기 전이라 원문에는 아직 있다)
     saved = {(e["name"], e["k"]): e["box"] for e in cell.get("icon_boxes") or [] if len(e.get("box") or []) == 4}
     seen: dict[str, int] = {}
     names = [t.group(1) for t in icons.TOKEN_RE.finditer(src)]
@@ -527,32 +676,39 @@ def _boxed_icon_lines(fd: Path, page: int, reg) -> _BoxedIcons | None:
         res = icons.load_scan(work)
         a = next((o for o in res.occurrences if o.page == page and o.region == reg.name
                   and icons.occ_dir(info, o.file).resolve() == fd.resolve()), None)
+        by_id = {o.id: o for o in res.occurrences}
         for ti, o in (icons_place.cell_occurrences(res, a, src) if a is not None else {}).items():
             gi = res.groups.get(o.group) or {}
             if gi.get("not_icon") or gi.get("absorbed") or (gi.get("staged") or {}).get("not_icon"):
-                dropped.add(ti)
+                h = by_id.get(gi.get("absorbed") or "")
+                dropped[ti] = (tuple(float(v) for v in h.box) if h is not None and h.manual and len(h.box or []) == 4 else None,
+                               tuple(float(v) for v in o.box) if len(o.box or []) == 4 else None)
                 boxes.pop(ti, None)
             elif o.manual and len(o.box or []) == 4:
                 boxes[ti] = tuple(float(v) for v in o.box)
     img = icons.source_region(load_project(fd).source_pdf, page, reg)[0]
-    lines, counts, before, ti, n_text = [], [], [], 0, 0
+    lines, gone, ti, n_text = [], [], 0, 0
+    row = -1  # 빈 줄을 뺀 원문 줄 순번 (sure_text_rows와 같다)
     for ln in src.split("\n"):
+        row += bool(ln.strip())
         here = range(ti, ti + len(icons.TOKEN_RE.findall(ln)))
         ti = here.stop
         known = [boxes[k] for k in here if k in boxes]
-        if known and all(k in boxes or k in dropped for k in here) and is_icon_line(icons.FORMAT_TAG_RE.sub("", ln)):
+        if here and all(k in boxes or k in dropped for k in here) and is_icon_line(icons.FORMAT_TAG_RE.sub("", ln)):
+            e = {"row": row, "boxes": known, "near": n_text, "count": len(here)}
             # 지운 아이콘이나 ‘+’ 같은 기호·숫자가 함께 있는 줄(‘[[?]] + [[?]]’을 한 상자로 감쌈)은 줄이 모두 상자 안일 때만
             pure = len(known) == len(here) and not icons.TOKEN_RE.sub("", ln).strip()
-            if pure or _alone_in_row(img, known):
-                lines.append(known)
-                counts.append(len(here))
-                before.append(n_text)
+            if not known:
+                gone.append({**e, "gone": [dropped[k] for k in here],
+                             "pure": not icons.TOKEN_RE.sub("", icons.FORMAT_TAG_RE.sub("", ln)).strip()})
+            elif pure or _alone_in_row(img, known):
+                lines.append(e)
         n_text += bool(ln.strip()) and not is_icon_line(ln)
     if not lines or not n_text:
         return None
     rows = [ln for ln in src.split("\n") if ln.strip()]
-    text = [(t, len(icons.FORMAT_TAG_RE.sub("", rows[i]).strip()))
-            for i, t in icons_place.sure_text_rows(img, rows).items()]
+    sure = icons_place.sure_text_rows(img, rows)
+    text = [(t, len(icons.FORMAT_TAG_RE.sub("", rows[i]).strip())) for i, t in sure.items()]
 
     def covers_text(b) -> bool:
         """글 줄을 덮는 상자. 짧은 글이 통째로 든 것만 사람이 그림으로 감싼 글자(‘FREE’)로 본다: 조금이라도 밖에 남으면
@@ -563,11 +719,13 @@ def _boxed_icon_lines(fd: Path, page: int, reg) -> _BoxedIcons | None:
         return any(max(0, min(b[2], t[2]) - max(b[0], t[0])) * max(0, min(b[3], t[3]) - max(b[1], t[1]))
                    > 0.1 * (t[2] - t[0]) * (t[3] - t[1]) and not (n <= 12 and inside(t)) for t, n in text)
 
-    ok = [i for i, ln in enumerate(lines) if not any(covers_text(b) for b in ln)]
-    if not ok:
+    lines = [ln for ln in lines if not any(covers_text(b) for b in ln["boxes"])]
+    if not lines:
         return None
-    lines, before, counts = [lines[i] for i in ok], [before[i] for i in ok], [counts[i] for i in ok]
-    return _BoxedIcons(img, src, lines, sum(counts) == ti, before, counts)
+    inside = [(ln, _dropped_line_box(img, ln["row"], ln, lines, sure)) for ln in gone]
+    lines = sorted(lines + [{**ln, "boxes": [b]} for ln, b in inside if b is not None], key=lambda ln: ln["row"])
+    counts = [ln["count"] for ln in lines]
+    return _BoxedIcons(img, src, [ln["boxes"] for ln in lines], sum(counts) == ti, [ln["near"] for ln in lines], counts)
 
 
 def _with_icon_masks(proj, reg, boxed: _BoxedIcons):
@@ -579,7 +737,7 @@ def _with_icon_masks(proj, reg, boxed: _BoxedIcons):
     r = reg.rect
     rx, ry = max(0.0, r.x), max(0.0, r.y)  # 영역 그림은 쪽 안쪽만이다
     rw, rh = min(1.0, r.x + r.w) - rx, min(1.0, r.y + r.h) - ry
-    for x0, y0, x1, y1 in (b for ln in boxed.lines for b in ln):
+    for x0, y0, x1, y1 in dict.fromkeys(b for ln in boxed.lines for b in ln):  # 두 줄이 같은 상자일 수 있다
         if turned:
             x0, y0, x1, y1 = W - x1, H - y1, W - x0, H - y0
         masks.append(dataclasses.replace(reg, rect=type(r)(rx + rw * x0 / W, ry + rh * y0 / H,
@@ -1089,7 +1247,9 @@ def add_icon_box_region(project_dir: Path | str, file_dir: Path | str, page: int
 def set_icon_box(project_dir: Path | str, occ_id: str, box) -> dict:
     """사람이 잡은 자리로 아이콘 그림을 다시 자르고 묶음을 다시 정한다 (검증 엑셀은 flush_icon_review에서).
     {"group", "old", "old_gone", "new_group", "dict", "boxed_number"(상자가 감싼 옆 숫자, 확정할 때 원문에서 뺌),
-    "order_conflict"(같은 영역에서 상자 순서가 원문 순서와 어긋나는 다른 자리 id들)}.
+    "order_conflict"(같은 영역에서 상자 순서가 원문 순서와 어긋나는 다른 자리 id들),
+    "run_unfound"(바로 옆에 붙어 있어 함께 감쌌을 수 있는 자리), "box_rest"(그 밖에 상자 안에 든 자리),
+    "run_vertical"(둘 중에 다른 줄의 자리가 있다)}. 합치지는 않는다: 화면이 한 번에 묻는다.
     자리가 너무 작으면 ValueError."""
     from app import icons, workspace
 
@@ -1102,14 +1262,21 @@ def set_icon_box(project_dir: Path | str, occ_id: str, box) -> dict:
     # 겹친 넓이가 작은 쪽 상자의 OVERLAP_MIN 이상이면 후보 (‘겹친 아이콘 흡수’와 같은 기준. 가운데 점으로 보면
     # 상자를 몇 px 작게 그렸을 때 옆 아이콘이 빠졌다)
     part = icons.run_partners(info, work, occ_id)
-    boxes = {o.id: o.box for o in icons.load_scan(work).occurrences}
+    res = icons.load_scan(work)
+    boxes = {o.id: o.box for o in res.occurrences}
     # 다른 줄(위아래)의 자리는 사람이 상자로 거의 다 감쌌을 때만 후보 (자동으로 합치지 않는다: 화면이 ‘한 세트로’를
     # 묻고, 위아래가 섞이면 기본 답은 ‘따로 있는 아이콘’ — run_vertical)
     covered = [i for i in part["boxed"] if boxes.get(i)
                and icons._overlap_ratio(r["box"], boxes[i]) >= (
                    VERTICAL_COVER_MIN if i in part["other_line"] else icons.OVERLAP_MIN)]
     r["run_unfound"] = part["unfound"] + covered
-    r["run_vertical"] = any(i in part["other_line"] for i in r["run_unfound"])
+    try:
+        rest = [(i, other) for i, other in _rest_in_box(info, res, occ_id, r["box"]) if i not in r["run_unfound"]]
+    except Exception:  # noqa: BLE001 - 자리는 이미 저장했다: 나머지를 못 찾으면 예전처럼 하나씩 정한다
+        log.warning("상자 안의 나머지 아이콘을 찾지 못함: %s", occ_id, exc_info=True)
+        rest = []
+    r["box_rest"] = [i for i, _other in rest]
+    r["run_vertical"] = any(i in part["other_line"] for i in r["run_unfound"]) or any(other for _i, other in rest)
     _review_due.add(Path(project_dir))
     return r
 
