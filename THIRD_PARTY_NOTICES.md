@@ -59,10 +59,10 @@ replace them with your own compatible build. Qt source code is available at http
 
 ## 글꼴 (Fonts) — SIL Open Font License 1.1
 
-프로그램 설치 파일의 기본 글꼴(Noto Sans KR)과 글꼴 설치 파일의 한글 글꼴(52종)은 모두 SIL Open Font License 1.1
+프로그램 설치 파일의 기본 글꼴(Noto Sans KR)과 글꼴 설치 파일의 한글 글꼴(75종)은 모두 SIL Open Font License 1.1
 글꼴입니다. 각 글꼴 폴더에 라이선스 원문 `OFL.txt`가 함께 들어 있습니다.
 Noto Sans KR, Noto Serif KR, Hahmlet은 가변 글꼴에서 굵기별 파일로 잘라 썼습니다 (예약된 글꼴 이름은 쓰지 않음).
-아래 17종을 뺀 나머지는 Google Fonts에서 받았고, 아래 17종은 고치지 않은 원본 그대로입니다 (파일 이름만 굵기별로 바꿈).
+아래 표의 41종을 뺀 나머지는 Google Fonts에서 받았고, 표의 글꼴은 고치지 않은 원본 그대로입니다 (파일 이름만 굵기별로 바꿈).
 
 | 글꼴 | 저작권 | 출처 |
 |---|---|---|
@@ -81,14 +81,14 @@ Noto Sans KR, Noto Serif KR, Hahmlet은 가변 글꼴에서 굵기별 파일로 
 | BM Hanna 11yrs old (배민 한나는 열한살) | WOOWA BROTHERS Corp. | https://www.woowahan.com/fonts (사본: https://github.com/maker-SSAM/korean-ofl-fonts) |
 | BM Euljiro (배민 을지로체) | WOOWA BROTHERS Corp. | https://www.woowahan.com/fonts (사본: https://github.com/maker-SSAM/korean-ofl-fonts) |
 | BM Euljiro 10 years later (배민 을지로10년후체) | WOOWA BROTHERS Corp. | https://www.woowahan.com/fonts (사본: https://github.com/maker-SSAM/korean-ofl-fonts) |
-| BM Euljiro oraeorae (배민 을지로오래오래체) | WOOWA BROTHERS Corp. | https://www.woowahan.com/fonts (사본: https://github.com/maker-SSAM/korean-ofl-fonts) |
 | BM Kkubulim (배민 꾸불림) | WOOWA BROTHERS Corp. | https://www.woowahan.com/fonts (사본: https://github.com/maker-SSAM/korean-ofl-fonts) |
+| 나눔손글씨 25종 (Nanum GaRamYeonGgoc 나눔손글씨 가람연꽃 등, `fonts/catalog.json`의 ‘네이버 클로바 나눔손글씨’) | Copyright © 2019 NAVER Corporation (CLOVA AI OCR Team) | https://clova.ai/handwriting/list.html · 라이선스 근거: 네이버 나눔글꼴 라이선스 https://help.naver.com/service/30016/contents/18088 (2026-12-28 확인. 글꼴 파일 안에는 라이선스 표기가 없음), 라이선스 문서: https://github.com/maker-SSAM/korean-ofl-fonts |
 
-The bundled Noto Sans KR and the 52 Korean font families in the separate font installer are licensed under the
+The bundled Noto Sans KR and the 159 Korean font families in the separate font installer are licensed under the
 SIL Open Font License 1.1; each font folder includes its `OFL.txt`. Noto Sans KR, Noto Serif KR
 and Hahmlet were instanced from variable fonts into static weights (no Reserved Font Names are used).
 This product uses NAVER Nanum fonts (이 프로그램에는 네이버에서 제공한 나눔글꼴이 들어 있습니다).
-All families come from Google Fonts except the 17 in the table above, which are shipped unmodified (only file names were changed).
+All families come from Google Fonts except the 41 in the table above, which are shipped unmodified (only file names were changed).
 
 ---
 

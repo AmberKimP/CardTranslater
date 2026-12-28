@@ -56,12 +56,19 @@ def _read(p: Path) -> dict:
 
 
 def catalog() -> dict:
-    """글꼴 목록: 프로그램의 catalog.json + 글꼴 묶음에만 있는 계열 (더 새 글꼴 묶음을 설치한 경우)."""
+    """글꼴 목록: 프로그램의 catalog.json. 더 새 글꼴 묶음을 설치했으면 따로 설치하는 계열은 그 묶음의 목록을 따른다
+    (새 묶음에서 뺀 글꼴을 '설치되지 않음'으로 세지 않는다). 옛 묶음에만 있는 계열은 목록에서 뺀 글꼴이다
+    (이미 고른 프로젝트는 resolve()로 계속 쓴다)."""
     cat = _read(bundled_dir() / "catalog.json")
-    fams = list(cat.get("families", []))
+    installed = pack_version_installed() or 0
+    if installed <= int(cat.get("pack_version") or 0):
+        return cat
+    newer = [f for f in _read(pack_dir() / "catalog.json").get("families", []) if f.get("dir")]
+    if not newer:  # 묶음의 목록을 읽지 못함
+        return cat
+    fams = [f for f in cat.get("families", []) if f.get("bundled")]
     known = {f["dir"] for f in fams}
-    fams += [f for f in _read(pack_dir() / "catalog.json").get("families", []) if f.get("dir") not in known]
-    return {**cat, "families": fams}
+    return {**cat, "pack_version": installed, "families": fams + [f for f in newer if f["dir"] not in known]}
 
 
 def pack_files(cat: dict | None = None) -> list[str]:

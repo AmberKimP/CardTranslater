@@ -8,6 +8,7 @@ from app import font_files, service
 from tests.test_fonts import qapp  # noqa: F401 (화면 테스트용 QApplication)
 
 REPO = Path(__file__).resolve().parent.parent
+NEWER = 9999  # 프로그램이 아는 것보다 새 글꼴 묶음 버전
 
 
 def _pack(tmp_path, monkeypatch, families=(), version=1):
@@ -35,13 +36,47 @@ def test_font_choices_and_status_include_pack_only_family(tmp_path, monkeypatch)
     src = REPO / "fonts" / "notosanskr" / "NotoSansKR-Regular.ttf"
     fam = {"name": "Zz Pack", "ko_name": "묶음", "dir": "zzpack", "source_files": ["ZzPack-Regular.ttf", "ZzPack-Bold.ttf"],
            "style": "sans"}
-    pack = _pack(tmp_path, monkeypatch, [fam])
+    pack = _pack(tmp_path, monkeypatch, [fam], version=NEWER)
     (pack / "zzpack").mkdir()
     (pack / "zzpack" / "ZzPack-Regular.ttf").write_bytes(src.read_bytes())
     files = [c["file"] for c in service.font_choices()]
     assert "fonts/zzpack/ZzPack-Regular.ttf" in files  # 프로그램 목록에 없는 새 묶음 계열도 쓴다
     st = service.font_pack_status()
-    assert st["installed"] == 1 and st["missing"] >= 1 and not st["ok"]  # Bold가 없다
+    assert st["installed"] == NEWER and st["missing"] >= 1 and not st["ok"]  # Bold가 없다
+
+
+def test_family_only_in_old_pack_is_not_listed_but_still_resolves(tmp_path, monkeypatch):
+    """목록에서 뺀 글꼴이 옛 글꼴 묶음 때문에 되살아나지 않는다 (안내하는 설치 파일 이름의 글꼴 수도 맞다)."""
+    name = font_files.pack_file_name(json.loads((REPO / "fonts" / "catalog.json").read_text(encoding="utf-8")))
+    fam = {"name": "Zz Old", "ko_name": "뺀 글꼴", "dir": "zzold", "source_files": ["ZzOld.ttf"], "style": "display"}
+    pack = _pack(tmp_path, monkeypatch, [fam], version=1)
+    (pack / "zzold").mkdir()
+    (pack / "zzold" / "ZzOld.ttf").write_bytes(b"x")
+    assert all("zzold" not in c["file"] for c in service.font_choices())
+    assert font_files.pack_file_name() == name
+    assert font_files.resolve("fonts/zzold/ZzOld.ttf") == pack / "zzold" / "ZzOld.ttf"  # 이미 고른 프로젝트는 그대로
+
+
+def test_family_dropped_from_newer_pack_is_not_missing(tmp_path, monkeypatch):
+    """프로그램보다 새 글꼴 묶음에서 뺀 글꼴을 '설치되어 있지 않음'으로 경고하지 않는다."""
+    root = tmp_path / "program"
+    (root / "fonts" / "base").mkdir(parents=True)
+    (root / "fonts" / "base" / "Base.ttf").write_bytes(b"x")
+    base = {"name": "Base", "dir": "base", "source_files": ["Base.ttf"], "bundled": True}
+    kept = {"name": "Kept", "dir": "kept", "source_files": ["Kept.ttf"]}
+    dropped = {"name": "Dropped", "dir": "dropped", "source_files": ["Dropped.ttf"]}
+    (root / "fonts" / "catalog.json").write_text(
+        json.dumps({"pack_version": 2, "families": [base, kept, dropped]}), encoding="utf-8")
+    monkeypatch.setattr(font_files, "ROOT", root)
+    pack = _pack(tmp_path, monkeypatch, [base, kept], version=3)
+    (pack / "kept").mkdir()
+    (pack / "kept" / "Kept.ttf").write_bytes(b"x")
+    st = font_files.pack_status()
+    assert st["ok"] and st["missing"] == 0 and st["file_name"] == "CardTranslater-Fonts-3-1fonts.exe"
+    (pack / "kept" / "Kept.ttf").unlink()  # 정말 빠진 글꼴은 계속 알린다
+    assert font_files.pack_status()["missing"] == 1
+    (pack / "catalog.json").unlink()  # 묶음의 목록이 없으면 프로그램 목록대로
+    assert font_files.pack_status()["missing"] == 2
 
 
 def test_program_build_stages_only_bundled_fonts(tmp_path):
@@ -97,7 +132,7 @@ def test_font_names_are_listed_once_and_follow_a_new_pack(tmp_path, monkeypatch)
     """이름을 물을 때마다 글꼴 폴더를 훑지 않는다. 글꼴 묶음을 새로 설치하면(목록 파일이 바뀜) 다시 만든다."""
     from app import font_plan
 
-    pack = _pack(tmp_path, monkeypatch)
+    pack = _pack(tmp_path, monkeypatch, version=NEWER)
     calls, real = [], font_plan.catalog
     monkeypatch.setattr(font_plan, "catalog", lambda: calls.append(1) or real())
     for c in service.font_choices():

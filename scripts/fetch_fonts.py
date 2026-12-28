@@ -16,6 +16,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -32,6 +33,7 @@ def download(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     url, _, member = url.partition("#")
+    url = urllib.parse.quote(url, safe=":/?&=%")  # file names with Korean letters and spaces
     with urllib.request.urlopen(url, timeout=120) as r:
         data = r.read()
     if member:
