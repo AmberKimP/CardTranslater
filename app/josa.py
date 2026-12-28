@@ -4,7 +4,7 @@
 - 보는 자리는 확정 용어의 번역 바로 뒤와 [[아이콘]] 바로 뒤뿐이다 (닫는 서식 태그 뒤에 붙은 조사 포함).
   문장 전체의 맞춤법을 보지 않는다: 맞는 글을 틀렸다고 하지 않는 것이 먼저다.
 - ‘을/를’·‘(으)로’처럼 둘을 함께 적은 조사는 어디에 있든 찾는다 (카드에 그대로 인쇄되면 안 된다). 용어집 문구
-  ‘을/를 얻는다’를 작은 모델이 그대로 옮기면 생긴다.
+  ‘을/를 얻는다’를 작은 모델이 그대로 옮기면 생긴다. 이름을 모르는 아이콘 뒤에서는 받침 없는 쪽(를·는·가·와·로)을 쓴다.
 """
 
 from __future__ import annotations
@@ -80,6 +80,7 @@ _DIGIT_READING = dict(zip("0123456789", "영일이삼사오육칠팔구"))  # 0:
 _LETTER_READING = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (
     "에이 비 시 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 제트").split()))
 _COUNTERS = {"枚": "장", "個": "개", "人": "명"}  # 수 뒤의 세는 말 (カード2枚): 게임과 상관없이 정해진다
+_UNKNOWN_ICON = "그"  # 이름을 모르는 아이콘(icon_1, 뜻 없음)은 받침 없는 말로 읽는다: ‘을(를)’이 그대로 찍히는 것보다 낫다
 _TRAILER = re.compile(r"</?[a-z]+\d*>$|[(（][^()（）]*[)）]$|[」』”’\"'\]］】〕]$")  # 조사와 앞말 사이의 태그·괄호 설명·닫는 부호
 
 
@@ -188,13 +189,14 @@ def _icon_endings_of(icons: dict | None, terms: list[dict]) -> dict[str, str]:
 
 
 def _word_before(text: str, end: int, endings: dict[str, str]) -> tuple[str, str]:
-    """end 바로 앞의 (보여 줄 말, 받침을 볼 말). 정할 수 없으면 뒤엣것이 "". 줄이 바뀐 자리는 앞이 아이콘일 때만 본다."""
+    """end 바로 앞의 (보여 줄 말, 받침을 볼 말). 정할 수 없으면 뒤엣것이 "". 줄이 바뀐 자리는 앞이 아이콘일 때만 본다.
+    이름을 모르는 아이콘은 받침 없는 말로 본다 (아직 정하지 않은 [[?]]는 정할 수 없음)."""
     before = text[:end].rstrip()
     new_line = "\n" in text[len(before):end]
     while True:
         icon = re.search(_ICON + "$", before)
         if icon:
-            return icon.group(0), endings.get(icon.group(1), "")
+            return icon.group(0), endings.get(icon.group(1), _UNKNOWN_ICON)
         cut = _TRAILER.search(before)
         if not cut:
             break
@@ -284,6 +286,25 @@ def pick_doubled(ko: str, terms: list[dict], icons: dict | None) -> tuple[str, l
     for e in reversed(picked):
         ko = ko[:e["pos"]] + e["expected"] + ko[e["pos"] + len(e["found"]):]
     return ko, picked
+
+
+def refit_picked(ko: str, fixed: list[str], terms: list[dict], icons: dict | None) -> tuple[str, list[dict]]:
+    """앱이 고른 아이콘 뒤 조사(fixed: describe의 글)가 나중에 적은 아이콘 뜻과 안 맞으면 다시 맞춘다: (글, 고친 자리들).
+    사람이나 모델이 쓴 조사는 건드리지 않는다."""
+    wrong = []
+    endings = _icon_endings(icons, terms) if fixed and "[[" in ko else {}  # 고를 때와 같은 이름 (剣3 -> 삼)
+    for mo in re.finditer(_ICON, ko):
+        word = endings.get(mo.group(1))
+        tags, josa = josa_after(ko, mo.end())
+        pos = mo.end() + len(tags)
+        if josa == "" and ko[pos:pos + 1] == "\n":  # 아이콘 다음 줄의 조사도 골랐다
+            pos += 1
+            josa = josa_after(ko, pos)[1]
+        if word and josa and fit_josa(word, josa) != josa and any(f.endswith(f" → {mo.group(0)}{josa}") for f in fixed):
+            wrong.append({"word": mo.group(0), "found": josa, "expected": fit_josa(word, josa), "pos": pos})
+    for e in reversed(wrong):
+        ko = ko[:e["pos"]] + e["expected"] + ko[e["pos"] + len(e["found"]):]
+    return ko, wrong
 
 
 def picked_cards(cards: dict, terms_icons) -> dict:

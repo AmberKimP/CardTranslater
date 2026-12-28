@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.josa import check_particles, describe, fit_josa, fix_particles, icon_words, pick_doubled
+from app.josa import check_particles, describe, fit_josa, fix_particles, icon_words, pick_doubled, refit_picked
 
 
 def _t(ko, source="X", **kw):
@@ -59,7 +59,7 @@ def test_korean_name_in_the_icon_dictionary_comes_first():
     assert icon_words(icons, terms) == {"star": "별", "hurt": "피해"}
     for name, want in (("star", "을"), ("two", "를"), ("three", "을"), ("p", "를"), ("hurt", "를")):
         assert pick_doubled(f"[[{name}]]을(를) 얻는다", terms, icons)[0] == f"[[{name}]]{want} 얻는다"
-    assert pick_doubled("[[box]]을(를)", terms, icons)[0] == "[[box]]을(를)"  # 읽는 법을 모른다
+    assert pick_doubled("[[box]]을(를)", terms, icons)[0] == "[[box]]를"  # 읽는 법을 모르면 받침 없는 쪽
 
 
 def test_doubled_particle_after_a_single_letter():
@@ -140,12 +140,34 @@ def test_doubled_particle_becomes_the_one_that_fits(ko, want):
     assert check_particles(want, [], DOUBLE_ICONS) == []
 
 
-@pytest.mark.parametrize("ko", ["[[coin]]을/를 얻는다", "[[coin_5]]을/를 얻는다", "[[?]]을/를 얻는다", "HP을/를 잃는다",
-                                "을/를 얻는다", "플레이 시 효과\n을/를 얻는다"])
+@pytest.mark.parametrize("ko", ["[[?]]을/를 얻는다", "HP을/를 잃는다", "을/를 얻는다",
+ "플레이 시 효과\n을/를 얻는다"])
 def test_doubled_particle_without_a_known_word_is_only_flagged(ko):
     [e] = check_particles(ko, [], DOUBLE_ICONS)
     assert e["expected"] == "" and "하나로 고르기" in describe([e])[0]
     assert fix_particles(ko, [], DOUBLE_ICONS) == ko == pick_doubled(ko, [], DOUBLE_ICONS)[0]
+
+
+@pytest.mark.parametrize("icons", [None, {}, {"icon_1": {"meaning": ""}}, {"icon_1": {"meaning": "5のコイン"}}])
+def test_doubled_particle_after_an_unknown_icon_takes_the_vowel_form(icons):
+    """번호 이름뿐이고 뜻이 빈 아이콘: ‘을(를)’을 카드에 그대로 찍지 않는다."""
+    ko, want = "조건: [[icon_1]]을(를) 포함하고 5 이상", "조건: [[icon_1]]를 포함하고 5 이상"
+    assert pick_doubled(ko, [], icons)[0] == want == fix_particles(ko, [], icons, sure_only=True)
+    assert check_particles(want, [], icons) == []
+    for found, one in (("은(는)", "는"), ("이/가", "가"), ("과/와", "와"), ("(으)로", "로"), ("(이)나", "나")):
+        assert pick_doubled(f"[[icon_1]]{found} 5", [], icons)[0] == f"[[icon_1]]{one} 5"
+
+
+def test_only_the_particle_the_app_picked_is_refitted_when_the_icon_gets_a_name():
+    icons = {"icon_1": {"meaning": "칼"}}
+    ko, fixed = "[[icon_1]]를 낸다", ["[[icon_1]]을(를) → [[icon_1]]를"]
+    new, wrong = refit_picked(ko, fixed, [], icons)
+    assert new == "[[icon_1]]을 낸다" and describe(wrong) == ["[[icon_1]]를 → [[icon_1]]을"]
+    assert refit_picked("<b>[[icon_1]]</b>\n를 낸다", fixed, [], icons)[0] == "<b>[[icon_1]]</b>\n을 낸다"
+    for meaning in ("剣3", "カード2枚"):  # 고를 때와 같은 읽기로 다시 맞춘다
+        assert refit_picked(ko, fixed, [], {"icon_1": {"meaning": meaning}})[0] == "[[icon_1]]을 낸다"
+    assert refit_picked(ko, [], [], icons) == (ko, [])  # 앱이 고른 것이 아니면 그대로
+    assert refit_picked(ko, fixed, [], {"icon_1": {"meaning": "빼기"}}) == (ko, [])
 
 
 def test_slashes_and_parentheses_that_are_not_particles_stay():

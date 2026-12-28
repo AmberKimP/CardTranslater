@@ -270,7 +270,7 @@ def test_saved_translation_loses_added_brackets_without_asking_again(tmp_path, m
 
 
 def test_doubled_particles_are_resolved_in_new_and_saved_translations(tmp_path):
-    """‘을/를’: 새 번역도 저장된 번역도 하나로 고른다. 앞 아이콘의 뜻을 모르면 ‘조사 확인’으로 남긴다."""
+    """‘을/를’: 새 번역도 저장된 번역도 하나로 고른다. 앞 아이콘의 뜻을 모르면 받침 없는 쪽으로 고르고, 뜻을 적으면 다시 맞춘다."""
     from app.translate import _judge_new, ko_term_used, save_cache
 
     card, coin = "[[card]]を得る", "[[coin]]を得る"
@@ -283,14 +283,15 @@ def test_doubled_particles_are_resolved_in_new_and_saved_translations(tmp_path):
     r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
     assert r.state == "done" and run.calls == []
     cache = load_cache(info.dir)
-    assert [cache[s]["ko"] for s in (card, coin)] == ["[[card]]을 얻는다", "[[coin]]을/를 얻는다"]
+    assert [cache[s]["ko"] for s in (card, coin)] == ["[[card]]을 얻는다", "[[coin]]를 얻는다"]
     assert cache[card]["status"] == ["조사 보정"]
     assert cache[card]["josa_fixed"] == ["[[card]]을/를 → [[card]]을"]
-    assert cache[coin]["status"] == ["조사 확인"] and r.josa_wrong == [coin]
-    assert r.josa_fixed == list(r.cleaned) == [card]
-    _icon_dictionary(info, card="カード２枚", coin="코인")  # 아이콘 뜻을 적으면 다음 번역 때 고른다
-    service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
+    assert cache[coin]["status"] == ["조사 보정"] and r.josa_wrong == []
+    assert r.josa_fixed == list(r.cleaned) == [card, coin]
+    _icon_dictionary(info, card="カード２枚", coin="코인")  # 아이콘 뜻을 적으면 다음 번역 때 다시 맞춘다
+    r = service.translate_project(info.dir, client=ClaudeCodeClient(exe="claude", runner=run))
     assert run.calls == [] and load_cache(info.dir)[coin]["ko"] == "[[coin]]을 얻는다"
+    assert r.josa_fixed == [coin] and load_cache(info.dir)[coin]["status"] == ["조사 보정"]
     assert not ko_term_used("을/를 얻는다", "금화를 잃는다")
     new = _judge_new("金貨を得る", "금화을/를 얻는다", terms, {})  # ‘용어 불일치’로 다시 묻지 않는다
     assert (new["ko"], new["status"]) == ("금화를 얻는다", ["조사 보정"])

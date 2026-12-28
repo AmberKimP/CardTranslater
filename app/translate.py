@@ -413,6 +413,9 @@ def run_translate(project_dir: Path, sources, glossary: list[dict], client, mode
                 old = cache[text]["ko"]
                 new = drop_added_brackets(text, keep_brackets(text, old), glossary)
                 new, picked = josa.pick_doubled(new, glossary, icons)
+                # 이름을 모를 때 고른 아이콘 뒤 조사는 뜻을 적은 뒤 다시 맞춘다
+                new, refit = josa.refit_picked(new, cache[text].get("josa_fixed") or [], glossary, icons)
+                picked += refit
                 if new != old and clean_saved:
                     cache[text]["ko"] = new
                     if picked:

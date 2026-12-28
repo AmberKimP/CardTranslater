@@ -191,7 +191,8 @@ def test_doubled_particles_left_in_the_cards_are_picked_before_composing():
              2: {"본문": {"ko": "[[what]]을/를"}}, 3: {"본문": {"ko": None}}}
     out = josa.picked_cards(cards, known)
     assert out[1] == {"본문": {"ko": "[[feet]]을 놓는다", "source": "s"}, "태그": {"ko": ["검을", "성"]}, "x": 3}
-    assert out[2] is cards[2] and out[3] is cards[3] and calls == [1]  # 모르는 아이콘은 그대로
+    assert out[2]["본문"]["ko"] == "[[what]]를"  # 모르는 아이콘은 받침 없는 쪽
+    assert out[3] is cards[3] and calls == [1]
     assert cards[1]["본문"]["ko"] == "[[feet]]을(를) 놓는다"
     plain = {1: {"본문": {"ko": "[[feet]]을 놓는다"}}}
     assert josa.picked_cards(plain, known) is plain and calls == [1]  # 볼 것이 없으면 사전을 읽지 않는다
